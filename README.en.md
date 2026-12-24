@@ -8,7 +8,7 @@
 - **Low latency**: GPU-native rendering; control and transfer sessions are separated so browsing stays responsive during transfers
 - **Reliable**: KeepAlive, automatic reconnect that restores the current directory, retry with resume (`.rfmpart`) for transfers
 
-> Current version **0.1.0** (early development). The P0 connection loop is complete; remote browsing, file operations, and transfers are being implemented milestone by milestone.
+> Current version **0.1.0** (early development). The P0 connection loop, remote browsing, and remote file operations are complete; transfers, reconnect, and stability features are being implemented milestone by milestone.
 
 ## Preview
 
@@ -20,7 +20,7 @@ See [`docs/design/`](docs/design/) for all 16 design boards (connection dialog, 
 
 ## Status
 
-**Implemented (M1: connection loop)**
+**Implemented (connections, remote browsing, and file operations)**
 
 - Home connection list: connect, edit, duplicate profile, delete; empty state; context menu
 - New/edit connection dialog: inline validation, password / private key toggle, remember credentials, native key-file picker
@@ -28,11 +28,13 @@ See [`docs/design/`](docs/design/) for all 16 design boards (connection dialog, 
 - Credentials stored in Windows Credential Manager; profiles stored in `%APPDATA%\RemoteFileManager\profiles.json`
 - Host key first-use confirmation (TOFU, no credentials sent before confirmation) and change warning (disconnect by default; updating requires a second confirmation)
 - Home "Connect" rule: passphrase-less keys connect directly; passphrase required/wrong falls back to a prefilled dialog
-- Remote view shell (connection status pill, disconnect, home placeholder) and toasts
+- Remote browsing: directory list (name / size / modified / permissions / type, folders first, symlink targets), virtual scrolling, draggable remembered column widths; back/forward/up/refresh, breadcrumbs, Ctrl+L / Alt+D path jump (validated before switching)
+- Filter as you type, column-header sorting, hidden-files toggle, multi-select (click / Ctrl / Shift / Ctrl+A), selection count and size in the status bar; preferences stored in `settings.json`
+- Context menus and keyboard shortcuts; new folder (auto-numbered when the default name is taken, then inline naming), inline rename, delete confirmation with per-item feedback
+- Native dialog entry points: upload files / upload folder / choose download directory (last download folder remembered; the transfer engine lands in a later milestone)
 
 **Planned**
 
-- M2 Remote browsing and file operations: directory list, navigation/breadcrumbs/address bar, refresh, sort, filter, hidden files, multi-select; new folder, rename, delete confirmation
 - M3 Transfers: upload/download (recursive folders), drag-and-drop from Explorer, bottom transfer panel, live aggregate transfer speed in the status bar, conflict policy, cancel, retry, resume, reconnect recovery
 - M4 Stability and UX: reconnect banner and recovery, connection status indicator, crash fallback page, startup recovery, preferences persistence, keyboard shortcuts
 - M5 Acceptance and release

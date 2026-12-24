@@ -32,17 +32,22 @@ use gpui_kit::component::{TitleBar, v_flex};
 use gpui_kit::*;
 
 use crate::config::{
-    AuthMethod, AuthMethodKind, Profile, ProfileId, ProfileStore, StoreNotice, system_clock,
+    AuthMethod, AuthMethodKind, Profile, ProfileId, ProfileStore, SettingsStore, StoreNotice,
+    system_clock,
 };
 use crate::credentials::{CredentialStore, KeyringCredentialStore, MemoryCredentialStore};
 use crate::launch::{AppPaths, AutomationScenario};
+use crate::logging::AppLog;
+use crate::sftp::FsService;
 use crate::ssh::{
     ConnectCredential, ConnectRequest, ConnectedInfo, ConnectionState, DisconnectReason, Event,
     HostKeyDecision, HostKeyPrompt, HostKeyPromptKind, SshService, SshServiceConfig,
 };
 use crate::theme::APP_NAME;
 use crate::ui::connect_dialog::{ConnectDialog, DialogMode};
+use crate::ui::files::RemoteBrowser;
 use crate::ui::palette::{TEXT, WHITE, WINDOW_HEIGHT, WINDOW_WIDTH};
+use crate::ui::remote::{RemoteDeleteConfirm, RemoteToolbarAction, RemoteUi};
 use crate::ui::state::{
     ConnectSource, ConnectionUi, HomeConnectAction, Screen, ToastKind, ToastQueue, UiSignal,
     home_connect_action, should_reopen_connect_dialog,
@@ -74,8 +79,11 @@ pub fn window_options(cx: &mut App) -> WindowOptions {
 /// Services opened from the resolved data paths before the window exists.
 pub struct AppServices {
     store: ProfileStore,
+    settings: SettingsStore,
     ssh: SshService,
+    fs: FsService,
     store_notice: Option<StoreNotice>,
+    settings_notice: Option<StoreNotice>,
 }
 
 impl AppServices {
@@ -101,13 +109,19 @@ impl AppServices {
         );
         let config =
             SshServiceConfig::new(paths.known_hosts_path.clone(), Some(paths.log_path.clone()))
-                .with_clock(clock)
+                .with_clock(clock.clone())
                 .with_credentials(credentials);
         let ssh = SshService::new(config).map_err(|error| error.user_message())?;
+        let fs = FsService::new(Some(AppLog::new(paths.log_path.clone(), clock.clone())))
+            .map_err(|error| error.user_message())?;
+        let (settings, settings_notice) = SettingsStore::open(paths.settings_path.clone(), clock);
         Ok(Self {
             store,
+            settings,
             ssh,
+            fs,
             store_notice,
+            settings_notice,
         })
     }
 }
@@ -119,6 +133,10 @@ pub(crate) enum MenuKind {
     Profile(ProfileId),
     /// The remote view connection pill.
     Pill,
+    /// A file row in the remote list (`path` = the right-clicked entry).
+    FileRow { path: String },
+    /// Empty area of the remote list.
+    Blank,
 }
 
 /// Open context menu (window-space anchor, clamped when rendered).
@@ -144,6 +162,24 @@ pub(crate) enum MenuAction {
     NewConnection,
     /// Pill: disconnect the active session.
     Disconnect,
+    /// Remote file row: open the native download-directory picker.
+    DownloadTo,
+    /// Remote file row: download into the user's Downloads folder.
+    DownloadToDownloads,
+    /// Remote file row: copy the selected remote path(s).
+    CopyRemotePath,
+    /// Remote file row: inline rename.
+    RenameFile,
+    /// Remote file row: delete with confirmation.
+    DeleteFiles,
+    /// Remote list blank area: upload files.
+    UploadFile,
+    /// Remote list blank area: upload a folder.
+    UploadFolder,
+    /// Remote list blank area: create a new folder.
+    NewFolder,
+    /// Remote list blank area: refresh the directory.
+    RefreshRemote,
 }
 
 /// Pending delete confirmation.
@@ -169,6 +205,16 @@ pub struct AppShell {
     pub(crate) menu: Option<OpenMenu>,
     /// Delete confirmation modal, if any.
     pub(crate) delete_confirm: Option<DeleteConfirm>,
+    /// Pending remote delete confirmation, if any.
+    pub(crate) remote_delete: Option<RemoteDeleteConfirm>,
+    /// User preferences (`settings.json`).
+    pub(crate) settings: SettingsStore,
+    /// Background SFTP operations service.
+    pub(crate) fs: FsService,
+    /// Remote directory browser state (pure).
+    pub(crate) remote: RemoteBrowser,
+    /// Remote-view GPUI inputs, scroll state and editor handles.
+    pub(crate) remote_ui: RemoteUi,
     /// A home-originated failure that should open the prefilled connection
     /// dialog (profile + message to show in the form error area). Filled by
     /// the engine-event handler (which has no `Window`) and consumed on the
@@ -178,7 +224,7 @@ pub struct AppShell {
     pub(crate) toasts: ToastQueue,
     /// Root focus target: focused whenever no text input owns focus (e.g. a
     /// context menu is open) so the root Esc handler still receives keys.
-    root_focus: FocusHandle,
+    pub(crate) root_focus: FocusHandle,
     /// Default (safe) button focus of the host-key modal.
     pub(crate) hostkey_focus: FocusHandle,
     pub(crate) hostkey_focus_pending: bool,
@@ -201,21 +247,42 @@ impl AppShell {
     ) -> Self {
         let AppServices {
             store,
+            settings,
             ssh,
+            fs,
             store_notice,
+            settings_notice,
         } = services;
         let root_focus = cx.focus_handle();
         let hostkey_focus = cx.focus_handle();
         let delete_cancel_focus = cx.focus_handle();
 
-        // Engine events (and toast expiry) are polled on a foreground timer;
-        // the UI thread never blocks on the network.
+        // Remote-view inputs exist for the lifetime of the window; they are
+        // only rendered and focused while a session is connected.
+        let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("过滤当前目录"));
+        let path_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("输入绝对路径或以 ~ 开头的路径"));
+        let input_subscriptions = vec![
+            cx.subscribe_in(&filter_input, window, |this, _, event, window, cx| {
+                this.on_filter_input_event(event, window, cx)
+            }),
+            cx.subscribe_in(&path_input, window, |this, _, event, window, cx| {
+                this.on_path_input_event(event, window, cx)
+            }),
+        ];
+        let remote_ui = RemoteUi::new(filter_input, path_input, input_subscriptions, &settings);
+
+        // Engine and file-operation events (and toast expiry) are polled on a
+        // foreground timer; the UI thread never blocks on the network.
         let poll_task = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(POLL_INTERVAL_MS))
                     .await;
-                if this.update(cx, |this, cx| this.poll_engine(cx)).is_err() {
+                if this
+                    .update_in(cx, |this, window, cx| this.poll_engine(window, cx))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -234,15 +301,26 @@ impl AppShell {
             })
         });
 
+        let remote = RemoteBrowser::new(
+            "/",
+            settings.settings().sort,
+            settings.settings().show_hidden,
+            settings.settings().column_widths,
+        );
         let mut this = Self {
             store,
+            settings,
             ssh,
+            fs,
+            remote,
+            remote_ui,
             ui: ConnectionUi::new(),
             dialog: None,
             dialog_subscriptions: Vec::new(),
             dialog_focus_pending: false,
             menu: None,
             delete_confirm: None,
+            remote_delete: None,
             toasts: ToastQueue::new(),
             root_focus,
             hostkey_focus,
@@ -260,6 +338,10 @@ impl AppShell {
             this.toasts
                 .push(ToastKind::Warning, notice.message, Instant::now());
         }
+        if let Some(notice) = settings_notice {
+            this.toasts
+                .push(ToastKind::Warning, notice.message, Instant::now());
+        }
 
         if let Some(scenario) = scenario {
             this.apply_scenario(scenario, window, cx);
@@ -269,14 +351,22 @@ impl AppShell {
 
     // -- engine events -----------------------------------------------------
 
-    /// Drains queued engine events and expires toasts (poll timer).
-    fn poll_engine(&mut self, cx: &mut Context<Self>) {
+    /// Drains queued engine / file-operation events and expires toasts (poll
+    /// timer).
+    fn poll_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut changed = false;
         while let Some(event) = self.ssh.try_recv_event() {
             changed = true;
-            self.handle_ssh_event(event, cx);
+            self.handle_ssh_event(event, window, cx);
+        }
+        while let Some(event) = self.fs.try_recv_event() {
+            changed = true;
+            self.handle_fs_event(event, window, cx);
         }
         if self.toasts.expire(Instant::now()) {
+            changed = true;
+        }
+        if self.remote_ui.tick_loading_indicator(&self.remote) {
             changed = true;
         }
         if changed {
@@ -286,7 +376,12 @@ impl AppShell {
 
     /// Folds one engine event into the UI state and applies the side effects
     /// (dialogs, toasts, `last_used_at`, screen switches).
-    pub(crate) fn handle_ssh_event(&mut self, event: Event, cx: &mut Context<Self>) {
+    pub(crate) fn handle_ssh_event(
+        &mut self,
+        event: Event,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let is_prompt = matches!(event, Event::HostKeyPrompt(_));
         let signals = self.ui.on_event(&event);
         if is_prompt && self.ui.host_key.is_some() {
@@ -311,6 +406,7 @@ impl AppShell {
                     self.menu = None;
                     self.delete_confirm = None;
                     self.delete_focus_pending = false;
+                    self.begin_remote_session(&session, window, cx);
                 }
                 UiSignal::ConnectFailed { failure, source } => {
                     if should_reopen_connect_dialog(source, &failure.error) {
@@ -344,6 +440,7 @@ impl AppShell {
                     // Passive end of a live session: back to home + reason.
                     self.menu = None;
                     self.delete_confirm = None;
+                    self.end_remote_session(window, cx);
                     let kind = match &info.reason {
                         DisconnectReason::UserRequested
                         | DisconnectReason::ReplacedByNewConnection => ToastKind::Info,
@@ -544,6 +641,33 @@ impl AppShell {
             (MenuAction::Disconnect, MenuKind::Pill) => {
                 self.disconnect(cx);
             }
+            (MenuAction::DownloadTo, MenuKind::FileRow { .. }) => {
+                self.pick_download_dir(window, cx);
+            }
+            (MenuAction::DownloadToDownloads, MenuKind::FileRow { .. }) => {
+                self.download_to_downloads_folder(cx);
+            }
+            (MenuAction::CopyRemotePath, MenuKind::FileRow { path }) => {
+                self.copy_remote_path(Some(&path), cx);
+            }
+            (MenuAction::RenameFile, MenuKind::FileRow { .. }) => {
+                self.begin_rename_selected(window, cx);
+            }
+            (MenuAction::DeleteFiles, MenuKind::FileRow { .. }) => {
+                self.request_delete_selected(window, cx);
+            }
+            (MenuAction::UploadFile, MenuKind::Blank) => {
+                self.on_remote_toolbar(RemoteToolbarAction::UploadFile, window, cx);
+            }
+            (MenuAction::UploadFolder, MenuKind::Blank) => {
+                self.on_remote_toolbar(RemoteToolbarAction::UploadFolder, window, cx);
+            }
+            (MenuAction::NewFolder, MenuKind::Blank) => {
+                self.start_new_folder(window, cx);
+            }
+            (MenuAction::RefreshRemote, MenuKind::Blank) => {
+                self.remote_refresh(window, cx);
+            }
             _ => {}
         }
         cx.notify();
@@ -643,6 +767,10 @@ impl AppShell {
         if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
             self.handle_escape(window, cx);
             cx.stop_propagation();
+            return;
+        }
+        if self.on_remote_shortcut(event, window, cx) {
+            cx.stop_propagation();
         }
     }
 
@@ -659,11 +787,15 @@ impl AppShell {
             self.cancel_delete(cx);
             return;
         }
+        if self.remote_delete.is_some() {
+            self.cancel_remote_delete(window, cx);
+            return;
+        }
         if self.dialog.is_some() {
             self.close_connect_dialog(cx);
             return;
         }
-        let _ = window;
+        self.remote_escape(window, cx);
     }
 
     // -- automation scenarios (screenshots / visual checks only) -------------
@@ -732,6 +864,7 @@ impl AppShell {
                             .to_string(),
                         kind: HostKeyPromptKind::Unknown,
                     }),
+                    window,
                     cx,
                 );
             }
@@ -754,36 +887,12 @@ impl AppShell {
                             current_algorithm: "ssh-ed25519".to_string(),
                         },
                     }),
+                    window,
                     cx,
                 );
             }
             AutomationScenario::Connected => {
-                // Transient profile that is NOT written to the store; the
-                // same `ConnectionUi` events the engine emits are replayed.
-                let profile = Profile {
-                    id: ProfileId::from("automation-connected"),
-                    name: Some("linux-lab".to_string()),
-                    host: "192.0.2.10".to_string(),
-                    port: 22,
-                    username: "user".to_string(),
-                    auth: AuthMethod::Password,
-                    remember_password: false,
-                    remember_passphrase: false,
-                    last_used_at: None,
-                };
-                self.ui
-                    .start_attempt(&profile, profile.display_name(), ConnectSource::Home);
-                self.handle_ssh_event(
-                    Event::Connected(ConnectedInfo {
-                        profile_id: profile.id.clone(),
-                        host: profile.host.clone(),
-                        port: profile.port,
-                        username: profile.username.clone(),
-                        home_dir: "/home/user".to_string(),
-                    }),
-                    cx,
-                );
-                self.handle_ssh_event(Event::StateChanged(ConnectionState::Connected), cx);
+                self.apply_connected_scenario(window, cx);
             }
             AutomationScenario::Toasts => {
                 // Base time far enough ahead that all four toasts stay on
@@ -798,8 +907,115 @@ impl AppShell {
                     .push(ToastKind::Error, "连接被拒绝，请检查主机地址和端口", base);
                 cx.notify();
             }
+            AutomationScenario::RemoteEmpty => {
+                self.apply_connected_scenario(window, cx);
+                self.remote.path = "/home/user/empty".to_string();
+                self.remote.entries.clear();
+                self.remote.visible.clear();
+                self.remote.selection.clear();
+                self.remote.anchor = None;
+                self.remote.load_error = None;
+                self.remote.loaded_once = true;
+                self.remote.loading = false;
+            }
+            AutomationScenario::RemoteError => {
+                self.apply_connected_scenario(window, cx);
+                self.remote.path = "/root/private".to_string();
+                self.remote.entries.clear();
+                self.remote.visible.clear();
+                self.remote.selection.clear();
+                self.remote.anchor = None;
+                self.remote.load_error = Some(crate::sftp::FsError::new(
+                    crate::sftp::FsErrorKind::PermissionDenied,
+                ));
+                self.remote.loaded_once = true;
+                self.remote.loading = false;
+            }
+            AutomationScenario::RemoteFilterEmpty => {
+                self.apply_connected_scenario(window, cx);
+                self.remote.set_filter("pdf");
+                set_input(&self.remote_ui.filter_input, "pdf", window, cx);
+            }
+            AutomationScenario::RemoteDeleteConfirm => {
+                self.apply_connected_scenario(window, cx);
+                let wanted = [
+                    "/home/user/project/old_config",
+                    "/home/user/project/train.log",
+                    "/home/user/project/notes.md",
+                ];
+                self.remote.selection = wanted.iter().map(|path| path.to_string()).collect();
+                self.remote.anchor = Some(wanted[0].to_string());
+                let entries = self.remote.selected_entries();
+                self.remote_delete = Some(RemoteDeleteConfirm { entries });
+                self.delete_focus_pending = false;
+            }
+            AutomationScenario::RemoteFileMenu => {
+                self.apply_connected_scenario(window, cx);
+                if let Some(index) = self.remote.visible_index_of("/home/user/project/notes.md") {
+                    self.remote.select_only_index(index);
+                    self.open_file_menu(index, px(600.), px(400.), window, cx);
+                }
+            }
+            AutomationScenario::RemoteBlankMenu => {
+                self.apply_connected_scenario(window, cx);
+                self.remote.clear_selection();
+                self.open_blank_menu(px(420.), px(400.), window, cx);
+            }
+            AutomationScenario::RemoteRename => {
+                self.apply_connected_scenario(window, cx);
+                if let Some(entry) = self
+                    .remote
+                    .entries
+                    .iter()
+                    .find(|entry| entry.path == "/home/user/project/notes.md")
+                    .cloned()
+                {
+                    self.remote.selection.clear();
+                    self.remote.selection.insert(entry.path.clone());
+                    self.remote.anchor = Some(entry.path.clone());
+                    self.start_inline_edit(
+                        crate::ui::files::InlineEditKind::Rename,
+                        "/home/user/project",
+                        &entry.path,
+                        &entry.name,
+                        window,
+                        cx,
+                    );
+                }
+            }
         }
         cx.notify();
+    }
+
+    /// Shared setup for the remote-view automation scenarios: replay the
+    /// connected events and seed the deterministic demo directory.
+    fn apply_connected_scenario(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let profile = Profile {
+            id: ProfileId::from("automation-connected"),
+            name: Some("linux-lab".to_string()),
+            host: "192.0.2.10".to_string(),
+            port: 22,
+            username: "user".to_string(),
+            auth: AuthMethod::Password,
+            remember_password: false,
+            remember_passphrase: false,
+            last_used_at: None,
+        };
+        self.ui
+            .start_attempt(&profile, profile.display_name(), ConnectSource::Home);
+        self.handle_ssh_event(
+            Event::Connected(ConnectedInfo {
+                profile_id: profile.id.clone(),
+                host: profile.host.clone(),
+                port: profile.port,
+                username: profile.username.clone(),
+                home_dir: "/home/user".to_string(),
+            }),
+            window,
+            cx,
+        );
+        self.handle_ssh_event(Event::StateChanged(ConnectionState::Connected), window, cx);
+        self.seed_demo_remote(cx);
     }
 }
 
@@ -840,7 +1056,7 @@ impl Render for AppShell {
             content.push(self.render_home(cx).into_any_element());
         } else {
             content.push(self.render_remote_top_bar(cx).into_any_element());
-            content.push(self.render_remote_body(cx).into_any_element());
+            content.push(self.render_remote_body(window, cx).into_any_element());
         }
 
         // Overlays, bottom to top: toasts, context menu, connection dialog,
@@ -857,6 +1073,9 @@ impl Render for AppShell {
             overlays.push(layer);
         }
         if let Some(layer) = self.render_delete_confirm(window, cx) {
+            overlays.push(layer);
+        }
+        if let Some(layer) = self.render_remote_delete_confirm(window, cx) {
             overlays.push(layer);
         }
 

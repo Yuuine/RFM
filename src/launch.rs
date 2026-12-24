@@ -106,11 +106,25 @@ pub enum AutomationScenario {
     Connected,
     /// Show one toast of each kind (success / info / warning / error).
     Toasts,
+    /// Connected remote view with an empty directory.
+    RemoteEmpty,
+    /// Connected remote view showing a permission-denied error state.
+    RemoteError,
+    /// Connected remote view with a filter that matches nothing.
+    RemoteFilterEmpty,
+    /// Connected remote view with the delete-confirmation modal open.
+    RemoteDeleteConfirm,
+    /// Connected remote view with a row context menu open.
+    RemoteFileMenu,
+    /// Connected remote view with the blank-area context menu open.
+    RemoteBlankMenu,
+    /// Connected remote view with inline rename active on a row.
+    RemoteRename,
 }
 
 impl AutomationScenario {
     /// Every accepted scenario name, in help-text order.
-    pub const NAMES: [&'static str; 7] = [
+    pub const NAMES: [&'static str; 14] = [
         "dialog-password",
         "dialog-privatekey",
         "dialog-errors",
@@ -118,6 +132,13 @@ impl AutomationScenario {
         "hostkey-changed",
         "connected",
         "toasts",
+        "remote-empty",
+        "remote-error",
+        "remote-filter-empty",
+        "remote-delete-confirm",
+        "remote-file-menu",
+        "remote-blank-menu",
+        "remote-rename",
     ];
 
     /// Parses a scenario name from the command line.
@@ -130,6 +151,13 @@ impl AutomationScenario {
             "hostkey-changed" => Some(Self::HostKeyChanged),
             "connected" => Some(Self::Connected),
             "toasts" => Some(Self::Toasts),
+            "remote-empty" => Some(Self::RemoteEmpty),
+            "remote-error" => Some(Self::RemoteError),
+            "remote-filter-empty" => Some(Self::RemoteFilterEmpty),
+            "remote-delete-confirm" => Some(Self::RemoteDeleteConfirm),
+            "remote-file-menu" => Some(Self::RemoteFileMenu),
+            "remote-blank-menu" => Some(Self::RemoteBlankMenu),
+            "remote-rename" => Some(Self::RemoteRename),
             _ => None,
         }
     }
@@ -145,6 +173,13 @@ impl AutomationScenario {
             Self::HostKeyChanged => "hostkey-changed",
             Self::Connected => "connected",
             Self::Toasts => "toasts",
+            Self::RemoteEmpty => "remote-empty",
+            Self::RemoteError => "remote-error",
+            Self::RemoteFilterEmpty => "remote-filter-empty",
+            Self::RemoteDeleteConfirm => "remote-delete-confirm",
+            Self::RemoteFileMenu => "remote-file-menu",
+            Self::RemoteBlankMenu => "remote-blank-menu",
+            Self::RemoteRename => "remote-rename",
         }
     }
 }
@@ -190,7 +225,7 @@ mod tests {
             let scenario = AutomationScenario::parse(name).expect(name);
             assert_eq!(scenario.key(), name);
         }
-        assert_eq!(AutomationScenario::NAMES.len(), 7);
+        assert_eq!(AutomationScenario::NAMES.len(), 14);
         assert!(AutomationScenario::parse("nope").is_none());
         assert!(AutomationScenario::parse("").is_none());
     }

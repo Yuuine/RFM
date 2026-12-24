@@ -1,0 +1,1313 @@
+//! Pure remote-file-browser state (no GPUI), unit tested.
+//!
+//! Owns the directory listing of the connected session and every view-level
+//! decision that does not need a window: navigation history, listing
+//! request/race tracking, sorting, filtering, hidden-file visibility,
+//! selection (single / Ctrl / Shift / select-all), breadcrumb segments and
+//! display formatting for the size, modification time, permissions and type
+//! columns. [`RemoteBrowser`] is updated by [`crate::app::AppShell`] when
+//! [`crate::sftp::FsEvent`]s arrive and drives the remote view rendering.
+
+use std::collections::BTreeSet;
+
+use crate::config::{ColumnWidths, SortColumn, SortPreference};
+use crate::sftp::{EntryKind, FsEntry, FsError, is_hidden, normalize_remote, parent_remote};
+use crate::ui::state::format_local_minute;
+
+/// Minimum column width accepted from resizing (px).
+pub const MIN_COLUMN_WIDTH: f32 = 48.0;
+/// Maximum column width accepted from resizing (px).
+pub const MAX_COLUMN_WIDTH: f32 = 1200.0;
+
+/// Request identifier echoed by the SFTP service.
+pub type RequestId = u64;
+
+/// Which column of the remote list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Column {
+    /// Name (with icon).
+    Name,
+    /// Size (right aligned).
+    Size,
+    /// Modification time.
+    Modified,
+    /// Permissions.
+    Permission,
+    /// Entry type.
+    Kind,
+}
+
+impl Column {
+    /// All columns in display order.
+    pub const ALL: [Column; 5] = [
+        Column::Name,
+        Column::Size,
+        Column::Modified,
+        Column::Permission,
+        Column::Kind,
+    ];
+
+    /// Column label in the header.
+    pub fn label(self) -> &'static str {
+        match self {
+            Column::Name => "名称",
+            Column::Size => "大小",
+            Column::Modified => "修改时间",
+            Column::Permission => "权限",
+            Column::Kind => "类型",
+        }
+    }
+
+    /// Width stored in [`ColumnWidths`].
+    pub fn width(self, widths: &ColumnWidths) -> f32 {
+        match self {
+            Column::Name => widths.name,
+            Column::Size => widths.size,
+            Column::Modified => widths.modified,
+            Column::Permission => widths.permission,
+            Column::Kind => widths.kind,
+        }
+    }
+
+    /// Mutable width slot in [`ColumnWidths`].
+    pub fn width_mut(self, widths: &mut ColumnWidths) -> &mut f32 {
+        match self {
+            Column::Name => &mut widths.name,
+            Column::Size => &mut widths.size,
+            Column::Modified => &mut widths.modified,
+            Column::Permission => &mut widths.permission,
+            Column::Kind => &mut widths.kind,
+        }
+    }
+
+    /// Sortable column mapped to its sort key, if any.
+    pub fn sort_column(self) -> Option<SortColumn> {
+        match self {
+            Column::Name => Some(SortColumn::Name),
+            Column::Size => Some(SortColumn::Size),
+            Column::Modified => Some(SortColumn::Modified),
+            Column::Permission => Some(SortColumn::Permission),
+            Column::Kind => None,
+        }
+    }
+}
+
+/// Kind of an active inline editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InlineEditKind {
+    /// Naming a freshly created folder (Esc keeps the folder).
+    NewFolder,
+    /// Renaming an existing entry (F2 / menu).
+    Rename,
+}
+
+/// Inline editor state for one row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineEdit {
+    /// New folder naming or rename.
+    pub kind: InlineEditKind,
+    /// Directory containing the entry.
+    pub parent: String,
+    /// Path of the entry being edited.
+    pub original_path: String,
+    /// Current/original name (shown in the input initially).
+    pub original_name: String,
+    /// Request id of the rename in flight.
+    pub request_id: Option<RequestId>,
+    /// A rename request is in flight.
+    pub pending: bool,
+    /// Validation / server error shown beside the editor.
+    pub error: Option<String>,
+}
+
+/// A directory-listing request in flight.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingList {
+    /// Caller-chosen request id.
+    pub request_id: RequestId,
+    /// Target directory (normalized).
+    pub path: String,
+    /// `true` for path-input probes that must not leave the current directory
+    /// when they fail.
+    pub probe: bool,
+}
+
+/// Result of feeding a listing event into [`RemoteBrowser`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListOutcome {
+    /// A stale response for a request that was superseded; ignored.
+    Ignored,
+    /// The listing was accepted (navigation, refresh or path probe).
+    Listed {
+        /// `true` when a path-input probe succeeded and switched directory.
+        probe: bool,
+    },
+    /// A path-input probe failed; the current directory stays unchanged.
+    ProbeFailed(FsError),
+    /// A navigation/refresh listing failed; the error state is shown.
+    Failed(FsError),
+}
+
+/// Persistent view state of the remote file browser.
+#[derive(Clone, Debug)]
+pub struct RemoteBrowser {
+    /// Remote home directory (`realpath(".")`).
+    pub home_dir: String,
+    /// Current directory (normalized absolute path).
+    pub path: String,
+    /// Back history stack (most recent last).
+    pub back: Vec<String>,
+    /// Forward history stack (most recent last).
+    pub forward: Vec<String>,
+    /// All entries of the current directory in server order.
+    pub entries: Vec<FsEntry>,
+    /// Entries after hidden/filter/sort, paired with display order.
+    pub visible: Vec<FsEntry>,
+    /// A normal listing request is pending.
+    pub loading: bool,
+    /// Failure of the latest listing (shows the error state).
+    pub load_error: Option<FsError>,
+    /// At least one directory listing has completed for the current path.
+    pub loaded_once: bool,
+    /// Selected entry paths (intersected with visible entries).
+    pub selection: BTreeSet<String>,
+    /// Shift-selection anchor path.
+    pub anchor: Option<String>,
+    /// Filter text (case-insensitive substring of the name).
+    pub filter: String,
+    /// Show dot files.
+    pub show_hidden: bool,
+    /// Active sort column and direction.
+    pub sort: SortPreference,
+    /// Column widths.
+    pub column_widths: ColumnWidths,
+    /// Inline rename / new-folder editor.
+    pub inline_edit: Option<InlineEdit>,
+    /// Rows with a delete in flight.
+    pub deleting: BTreeSet<String>,
+    /// Active listing request (normal navigation/refresh or path probe).
+    pub pending_list: Option<PendingList>,
+    /// Request id of the in-flight "新建文件夹" creation.
+    pub pending_new_folder: Option<RequestId>,
+    /// Request id of the in-flight delete operation.
+    pub pending_delete: Option<RequestId>,
+    /// Top-level paths submitted for deletion.
+    pub delete_paths: Vec<String>,
+    /// Accumulated delete failures: `(name, reason)`.
+    pub delete_failures: Vec<(String, String)>,
+    /// Successful deletions in the active batch.
+    pub deleted_count: usize,
+    next_request_id: RequestId,
+}
+
+impl RemoteBrowser {
+    /// Fresh browser for a connected session, opening at `home_dir`.
+    pub fn new(
+        home_dir: &str,
+        sort: SortPreference,
+        show_hidden: bool,
+        column_widths: ColumnWidths,
+    ) -> Self {
+        let home_dir = normalize_remote(home_dir);
+        Self {
+            path: home_dir.clone(),
+            home_dir,
+            back: Vec::new(),
+            forward: Vec::new(),
+            entries: Vec::new(),
+            visible: Vec::new(),
+            loading: false,
+            load_error: None,
+            loaded_once: false,
+            selection: BTreeSet::new(),
+            anchor: None,
+            filter: String::new(),
+            show_hidden,
+            sort,
+            column_widths,
+            inline_edit: None,
+            deleting: BTreeSet::new(),
+            pending_list: None,
+            pending_new_folder: None,
+            pending_delete: None,
+            delete_paths: Vec::new(),
+            delete_failures: Vec::new(),
+            deleted_count: 0,
+            next_request_id: 0,
+        }
+    }
+
+    /// Allocates the next request id.
+    pub fn next_id(&mut self) -> RequestId {
+        self.next_request_id += 1;
+        self.next_request_id
+    }
+
+    /// Whether "后退" is available.
+    pub fn can_back(&self) -> bool {
+        !self.back.is_empty()
+    }
+
+    /// Whether "前进" is available.
+    pub fn can_forward(&self) -> bool {
+        !self.forward.is_empty()
+    }
+
+    /// Parent directory of the current path, if any.
+    pub fn parent_path(&self) -> Option<String> {
+        parent_remote(&self.path)
+    }
+
+    /// Whether "上一级" is available.
+    pub fn can_up(&self) -> bool {
+        self.parent_path().is_some()
+    }
+
+    /// Whether the browser is at the home directory.
+    pub fn is_home(&self) -> bool {
+        self.path == self.home_dir
+    }
+
+    /// Whether the browser is at the filesystem root.
+    pub fn is_root(&self) -> bool {
+        self.path == "/"
+    }
+
+    fn start_list(&mut self, path: String, probe: bool) -> (RequestId, String) {
+        let request_id = self.next_id();
+        self.pending_list = Some(PendingList {
+            request_id,
+            path: path.clone(),
+            probe,
+        });
+        if !probe {
+            self.loading = true;
+            self.load_error = None;
+        }
+        (request_id, path)
+    }
+
+    fn reset_for_navigation(&mut self, target: String) {
+        self.path = target;
+        self.entries.clear();
+        self.visible.clear();
+        self.selection.clear();
+        self.anchor = None;
+        self.filter.clear();
+        self.inline_edit = None;
+        self.load_error = None;
+        self.deleting.clear();
+    }
+
+    /// Navigates to `target` (normalized), pushing the current path to the
+    /// back history and clearing the forward history. Returns the request id
+    /// and path for `FsCommand::ListDir`. Navigating to the current path is
+    /// treated as a refresh.
+    pub fn navigate_request(&mut self, target: &str) -> (RequestId, String) {
+        let target = normalize_remote(target);
+        if target == self.path {
+            return self.refresh_request();
+        }
+        let old = std::mem::replace(&mut self.path, target.clone());
+        self.back.push(old);
+        self.forward.clear();
+        self.reset_for_navigation(target.clone());
+        self.start_list(target, false)
+    }
+
+    /// Back button / Alt+Left / Backspace.
+    pub fn back_request(&mut self) -> Option<(RequestId, String)> {
+        let target = self.back.pop()?;
+        self.forward.push(self.path.clone());
+        self.reset_for_navigation(target.clone());
+        Some(self.start_list(target, false))
+    }
+
+    /// Forward button / Alt+Right.
+    pub fn forward_request(&mut self) -> Option<(RequestId, String)> {
+        let target = self.forward.pop()?;
+        self.back.push(self.path.clone());
+        self.reset_for_navigation(target.clone());
+        Some(self.start_list(target, false))
+    }
+
+    /// Up button / Alt+Up: navigate to the parent directory (pushes history).
+    pub fn up_request(&mut self) -> Option<(RequestId, String)> {
+        let parent = self.parent_path()?;
+        Some(self.navigate_request(&parent))
+    }
+
+    /// Re-lists the current directory, keeping the current rows and selection
+    /// until the response arrives (US-203).
+    pub fn refresh_request(&mut self) -> (RequestId, String) {
+        let path = self.path.clone();
+        self.start_list(path, false)
+    }
+
+    /// Sends a listing probe for a typed path without leaving the current
+    /// directory; used by the path input so a bad path stays put (US-202 AC3).
+    pub fn probe_request(&mut self, target: &str) -> (RequestId, String) {
+        let target = normalize_remote(target);
+        self.start_list(target, true)
+    }
+
+    /// Accepts a successful `ListDir` response. Stale responses return
+    /// [`ListOutcome::Ignored`] so a slow request cannot overwrite a newer
+    /// navigation (US-202 AC4).
+    pub fn on_listed(
+        &mut self,
+        request_id: RequestId,
+        path: &str,
+        entries: Vec<FsEntry>,
+    ) -> ListOutcome {
+        let Some(pending) = self.pending_list.clone() else {
+            return ListOutcome::Ignored;
+        };
+        if pending.request_id != request_id {
+            return ListOutcome::Ignored;
+        }
+        let path = normalize_remote(path);
+        if path != pending.path {
+            return ListOutcome::Ignored;
+        }
+        self.pending_list = None;
+        self.loading = false;
+        self.load_error = None;
+        self.loaded_once = true;
+        self.entries = entries;
+        if pending.probe {
+            let old = std::mem::replace(&mut self.path, path);
+            self.back.push(old);
+            self.forward.clear();
+            self.selection.clear();
+            self.anchor = None;
+            self.filter.clear();
+            self.inline_edit = None;
+            self.deleting.clear();
+            self.rebuild_visible();
+            return ListOutcome::Listed { probe: true };
+        }
+        self.rebuild_visible();
+        // Refresh keeps selection of entries that still exist and are visible.
+        let visible: BTreeSet<&str> = self.visible.iter().map(|e| e.path.as_str()).collect();
+        self.selection.retain(|p| visible.contains(p.as_str()));
+        if let Some(anchor) = &self.anchor
+            && !visible.contains(anchor.as_str())
+        {
+            self.anchor = None;
+        }
+        ListOutcome::Listed { probe: false }
+    }
+
+    /// Feeds a `ListFailed` response. Stale responses are ignored; a failed
+    /// probe keeps the current directory and returns [`ListOutcome::ProbeFailed`].
+    pub fn on_list_failed(
+        &mut self,
+        request_id: RequestId,
+        path: &str,
+        error: FsError,
+    ) -> ListOutcome {
+        let Some(pending) = self.pending_list.clone() else {
+            return ListOutcome::Ignored;
+        };
+        if pending.request_id != request_id || normalize_remote(path) != pending.path {
+            return ListOutcome::Ignored;
+        }
+        self.pending_list = None;
+        if pending.probe {
+            return ListOutcome::ProbeFailed(error);
+        }
+        self.loading = false;
+        self.loaded_once = true;
+        self.load_error = Some(error.clone());
+        ListOutcome::Failed(error)
+    }
+
+    /// Recomputes `visible` from `entries`, `show_hidden`, `filter` and `sort`,
+    /// then drops selected entries that are no longer visible.
+    pub fn rebuild_visible(&mut self) {
+        let needle = self.filter.trim().to_lowercase();
+        let mut visible: Vec<FsEntry> = self
+            .entries
+            .iter()
+            .filter(|entry| self.show_hidden || !is_hidden(&entry.name))
+            .filter(|entry| {
+                needle.is_empty() || entry.name.to_lowercase().contains(needle.as_str())
+            })
+            .cloned()
+            .collect();
+        sort_entries(&mut visible, self.sort);
+        self.visible = visible;
+        let visible_paths: BTreeSet<&str> = self.visible.iter().map(|e| e.path.as_str()).collect();
+        self.selection
+            .retain(|p| visible_paths.contains(p.as_str()));
+        if let Some(anchor) = &self.anchor
+            && !visible_paths.contains(anchor.as_str())
+        {
+            self.anchor = None;
+        }
+    }
+
+    /// Sets the filter text and recomputes the visible row set.
+    pub fn set_filter(&mut self, filter: &str) {
+        self.filter = filter.to_string();
+        self.rebuild_visible();
+    }
+
+    /// Toggles hidden-file visibility and recomputes the visible row set.
+    pub fn set_show_hidden(&mut self, show_hidden: bool) {
+        self.show_hidden = show_hidden;
+        self.rebuild_visible();
+    }
+
+    /// Clicks a column header: switches sort column or flips direction.
+    pub fn toggle_sort(&mut self, column: SortColumn) -> SortPreference {
+        if self.sort.column == column {
+            self.sort.ascending = !self.sort.ascending;
+        } else {
+            self.sort = SortPreference {
+                column,
+                ascending: true,
+            };
+        }
+        self.rebuild_visible();
+        self.sort
+    }
+
+    /// Sets a column width (clamped) and returns the new widths.
+    pub fn set_column_width(&mut self, column: Column, width: f32) -> ColumnWidths {
+        let width = if width.is_finite() {
+            width.clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH)
+        } else {
+            MIN_COLUMN_WIDTH
+        };
+        *column.width_mut(&mut self.column_widths) = width;
+        self.column_widths
+    }
+
+    /// Number of rows currently displayed (after filtering / hidden files).
+    pub fn visible_len(&self) -> usize {
+        self.visible.len()
+    }
+
+    /// Total number of entries in the current directory (before filtering).
+    pub fn total_len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether the filter input is non-empty.
+    pub fn has_filter(&self) -> bool {
+        !self.filter.trim().is_empty()
+    }
+
+    /// Row at a visible index.
+    pub fn row_at(&self, index: usize) -> Option<&FsEntry> {
+        self.visible.get(index)
+    }
+
+    /// Index of a path in the visible rows.
+    pub fn visible_index_of(&self, path: &str) -> Option<usize> {
+        self.visible.iter().position(|entry| entry.path == path)
+    }
+
+    /// Handles a left click on visible row `index` (with Ctrl/Shift modifiers).
+    pub fn click_row(&mut self, index: usize, ctrl: bool, shift: bool) {
+        if index >= self.visible.len() {
+            return;
+        }
+        let path = self.visible[index].path.clone();
+        if shift {
+            let anchor = self.anchor.clone().unwrap_or_else(|| path.clone());
+            let anchor_index = self
+                .visible_index_of(&anchor)
+                .unwrap_or(index)
+                .min(self.visible.len() - 1);
+            let (lo, hi) = if anchor_index <= index {
+                (anchor_index, index)
+            } else {
+                (index, anchor_index)
+            };
+            if !ctrl {
+                self.selection.clear();
+            }
+            for entry in &self.visible[lo..=hi] {
+                self.selection.insert(entry.path.clone());
+            }
+            self.anchor = Some(anchor);
+        } else if ctrl {
+            if !self.selection.remove(&path) {
+                self.selection.insert(path.clone());
+            }
+            self.anchor = Some(path);
+        } else {
+            self.selection.clear();
+            self.selection.insert(path.clone());
+            self.anchor = Some(path);
+        }
+    }
+
+    /// Selects a single row without modifiers (used before a right-click menu).
+    pub fn select_only_index(&mut self, index: usize) {
+        if let Some(entry) = self.visible.get(index) {
+            self.selection.clear();
+            self.selection.insert(entry.path.clone());
+            self.anchor = Some(entry.path.clone());
+        }
+    }
+
+    /// Selects every visible row (Ctrl+A); hidden-by-filter rows are not
+    /// selected (US-205 AC2).
+    pub fn select_all_visible(&mut self) {
+        self.selection = self
+            .visible
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect();
+        if self.anchor.is_none() {
+            self.anchor = self.visible.first().map(|entry| entry.path.clone());
+        }
+    }
+
+    /// Clears the selection (Esc / click on empty area).
+    pub fn clear_selection(&mut self) {
+        self.selection.clear();
+        self.anchor = None;
+    }
+
+    /// Number of selected visible rows.
+    pub fn selected_count(&self) -> usize {
+        self.selection.len()
+    }
+
+    /// Sum of `size` for selected regular files (directories and links do
+    /// not count, per US-208 AC2).
+    pub fn selected_file_bytes(&self) -> u64 {
+        self.entries
+            .iter()
+            .filter(|entry| self.selection.contains(&entry.path) && entry.is_file())
+            .filter_map(|entry| entry.size)
+            .sum()
+    }
+
+    /// Number of selected regular files (used to decide whether a size total
+    /// is meaningful in the status bar).
+    pub fn selected_file_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|entry| self.selection.contains(&entry.path) && entry.is_file())
+            .count()
+    }
+
+    /// The single selected entry, if exactly one is selected.
+    pub fn selected_single(&self) -> Option<FsEntry> {
+        if self.selection.len() != 1 {
+            return None;
+        }
+        let path = self.selection.iter().next()?;
+        self.entries
+            .iter()
+            .find(|entry| &entry.path == path)
+            .cloned()
+    }
+
+    /// Selected entries in current visible order.
+    pub fn selected_entries(&self) -> Vec<FsEntry> {
+        self.visible
+            .iter()
+            .filter(|entry| self.selection.contains(&entry.path))
+            .cloned()
+            .collect()
+    }
+
+    /// Applies a successful inline rename to the local rows and selection.
+    pub fn apply_renamed(&mut self, from: &str, to: &str) {
+        let to = normalize_remote(to);
+        let new_name = to.rsplit('/').next().unwrap_or("").to_string();
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.path == from) {
+            entry.path = to.clone();
+            entry.name = new_name;
+        } else {
+            return;
+        }
+        if self.selection.remove(from) {
+            self.selection.insert(to.clone());
+        }
+        if self.anchor.as_deref() == Some(from) {
+            self.anchor = Some(to.clone());
+        }
+        if let Some(edit) = self.inline_edit.as_mut()
+            && edit.original_path == from
+        {
+            edit.original_path = to;
+        }
+        self.rebuild_visible();
+    }
+
+    /// Adds a freshly created folder placeholder row (metadata arrives on
+    /// the next refresh) and returns its index in the visible rows.
+    pub fn add_created_folder(&mut self, path: &str, name: &str) -> usize {
+        let entry = FsEntry {
+            name: name.to_string(),
+            path: path.to_string(),
+            kind: EntryKind::Directory,
+            size: None,
+            modified: None,
+            mode: None,
+            symlink_target: None,
+            symlink_resolved: None,
+            symlink_is_dir: false,
+        };
+        self.entries.push(entry);
+        self.rebuild_visible();
+        self.visible_index_of(path).unwrap_or(0)
+    }
+
+    /// Removes a successfully deleted row and updates the selection. The
+    /// remaining rows are already sorted, so only the removed paths are
+    /// filtered out (no full re-sort per deleted item in a large batch).
+    pub fn remove_entry(&mut self, path: &str) {
+        self.entries.retain(|entry| entry.path != path);
+        self.visible.retain(|entry| entry.path != path);
+        self.deleting.remove(path);
+        self.selection.remove(path);
+        if self.anchor.as_deref() == Some(path) {
+            self.anchor = None;
+        }
+    }
+}
+
+/// Sorts entries in place: folders (and symlinks to folders) first, then the
+/// chosen column in the chosen direction, then name ascending as a stable
+/// tie-breaker.
+pub fn sort_entries(entries: &mut [FsEntry], sort: SortPreference) {
+    entries.sort_by(|a, b| {
+        let folder_a = is_folder_like(a);
+        let folder_b = is_folder_like(b);
+        folder_b
+            .cmp(&folder_a)
+            .then_with(|| match sort.column {
+                SortColumn::Name => {
+                    if sort.ascending {
+                        compare_names(a, b)
+                    } else {
+                        compare_names(b, a)
+                    }
+                }
+                SortColumn::Size => directional(
+                    compare_u64(a.size.unwrap_or(0), b.size.unwrap_or(0)),
+                    sort.ascending,
+                ),
+                SortColumn::Modified => directional(
+                    compare_u64(a.modified.unwrap_or(0), b.modified.unwrap_or(0)),
+                    sort.ascending,
+                ),
+                SortColumn::Permission => directional(
+                    compare_u64(
+                        u64::from(a.mode.unwrap_or(0)),
+                        u64::from(b.mode.unwrap_or(0)),
+                    ),
+                    sort.ascending,
+                ),
+            })
+            .then_with(|| compare_names(a, b))
+    });
+}
+
+fn directional(ordering: std::cmp::Ordering, ascending: bool) -> std::cmp::Ordering {
+    if ascending {
+        ordering
+    } else {
+        ordering.reverse()
+    }
+}
+
+fn is_folder_like(entry: &FsEntry) -> bool {
+    entry.kind == EntryKind::Directory || (entry.kind == EntryKind::Symlink && entry.symlink_is_dir)
+}
+
+fn compare_names(a: &FsEntry, b: &FsEntry) -> std::cmp::Ordering {
+    a.name
+        .to_lowercase()
+        .cmp(&b.name.to_lowercase())
+        .then_with(|| a.name.cmp(&b.name))
+        .then_with(|| a.path.cmp(&b.path))
+}
+
+fn compare_u64(a: u64, b: u64) -> std::cmp::Ordering {
+    a.cmp(&b)
+}
+
+/// One symbol of the prefix breadcrumb.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CrumbKind {
+    /// The home directory (`主目录`, shows the real path on hover).
+    Home,
+    /// The filesystem root (`根目录`).
+    Root,
+    /// A nested directory segment.
+    Segment,
+}
+
+/// One clickable breadcrumb segment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Breadcrumb {
+    /// Visible label.
+    pub label: String,
+    /// Absolute path this segment navigates to.
+    pub path: String,
+    /// Visual kind (icon).
+    pub kind: CrumbKind,
+}
+
+/// Builds breadcrumb segments for `path` relative to the home directory.
+/// Paths under home start with "主目录"; other positions start with "根目录".
+pub fn breadcrumbs(path: &str, home_dir: &str) -> Vec<Breadcrumb> {
+    let path = normalize_remote(path);
+    let home = normalize_remote(home_dir);
+    let mut crumbs = Vec::new();
+    if path == home {
+        let kind = if home == "/" {
+            CrumbKind::Root
+        } else {
+            CrumbKind::Home
+        };
+        crumbs.push(Breadcrumb {
+            label: if home == "/" {
+                "根目录"
+            } else {
+                "主目录"
+            }
+            .to_string(),
+            path: home,
+            kind,
+        });
+        return crumbs;
+    }
+    let relative = if home != "/" && path.starts_with(&format!("{home}/")) {
+        crumbs.push(Breadcrumb {
+            label: "主目录".to_string(),
+            path: home.clone(),
+            kind: CrumbKind::Home,
+        });
+        path.strip_prefix(&format!("{home}/")).unwrap_or("")
+    } else {
+        crumbs.push(Breadcrumb {
+            label: "根目录".to_string(),
+            path: "/".to_string(),
+            kind: CrumbKind::Root,
+        });
+        path.strip_prefix('/').unwrap_or("")
+    };
+    let base = if crumbs[0].kind == CrumbKind::Home {
+        home.as_str()
+    } else {
+        "/"
+    };
+    let mut current = base.to_string();
+    for segment in relative.split('/').filter(|part| !part.is_empty()) {
+        if current == "/" {
+            current = format!("/{segment}");
+        } else {
+            current = format!("{current}/{segment}");
+        }
+        crumbs.push(Breadcrumb {
+            label: segment.to_string(),
+            path: current.clone(),
+            kind: CrumbKind::Segment,
+        });
+    }
+    crumbs
+}
+
+/// Formats a size in bytes with B / KB / MB / GB / TB (1 decimal for >= KB).
+pub fn format_size_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64;
+    let mut unit = 0usize;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
+}
+
+/// Size column text: bytes for regular files, "—" for everything else/missing.
+pub fn format_entry_size(entry: &FsEntry) -> String {
+    match (entry.kind, entry.size) {
+        (EntryKind::File, Some(size)) => format_size_bytes(size),
+        _ => "—".to_string(),
+    }
+}
+
+/// Formats permission bits as an `ls`-style 10-character rwx string using
+/// `entry.kind` for the type character.
+pub fn format_entry_mode(entry: &FsEntry) -> String {
+    let Some(mode) = entry.mode else {
+        return "—".to_string();
+    };
+    let mut out = String::with_capacity(10);
+    out.push(entry.kind.mode_char());
+    let bits = [
+        (0o400, 'r'),
+        (0o200, 'w'),
+        (0o100, 'x'),
+        (0o040, 'r'),
+        (0o020, 'w'),
+        (0o010, 'x'),
+        (0o004, 'r'),
+        (0o002, 'w'),
+        (0o001, 'x'),
+    ];
+    for (bit, ch) in bits {
+        out.push(if mode & bit != 0 { ch } else { '-' });
+    }
+    // setuid / setgid / sticky replace the execute slot.
+    let mut chars: Vec<char> = out.chars().collect();
+    if mode & 0o4000 != 0 {
+        chars[3] = if chars[3] == 'x' { 's' } else { 'S' };
+    }
+    if mode & 0o2000 != 0 {
+        chars[6] = if chars[6] == 'x' { 's' } else { 'S' };
+    }
+    if mode & 0o1000 != 0 {
+        chars[9] = if chars[9] == 'x' { 't' } else { 'T' };
+    }
+    chars.into_iter().collect()
+}
+
+/// Modification time column text (`YYYY-MM-DD HH:MM` local time).
+pub fn format_entry_modified(entry: &FsEntry, offset_secs: i64) -> String {
+    match entry.modified {
+        Some(secs) => format_local_minute(secs as i64, offset_secs),
+        None => "—".to_string(),
+    }
+}
+
+/// Name text for a row: `name → target` for symlinks, plain name otherwise.
+pub fn display_name(entry: &FsEntry) -> String {
+    match (&entry.kind, &entry.symlink_target) {
+        (EntryKind::Symlink, Some(target)) if !target.is_empty() => {
+            format!("{} → {}", entry.name, target)
+        }
+        _ => entry.name.clone(),
+    }
+}
+
+/// Status-bar selection summary: `已选 N 项 (<size>)` or `已选 N 项` when no
+/// regular files contribute a size.
+pub fn selection_summary(browser: &RemoteBrowser) -> String {
+    let count = browser.selected_count();
+    if count == 0 {
+        return String::new();
+    }
+    let bytes = browser.selected_file_bytes();
+    if browser.selected_file_count() > 0 {
+        format!("已选 {count} 项 ({})", format_size_bytes(bytes))
+    } else {
+        format!("已选 {count} 项")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sftp::FsErrorKind;
+
+    fn entry(name: &str, kind: EntryKind, size: Option<u64>, mtime: Option<u64>) -> FsEntry {
+        FsEntry {
+            name: name.to_string(),
+            path: format!("/data/{name}"),
+            kind,
+            size,
+            modified: mtime,
+            mode: Some(match kind {
+                EntryKind::Directory => 0o040_755,
+                EntryKind::Symlink => 0o120_777,
+                _ => 0o100_644,
+            }),
+            symlink_target: None,
+            symlink_resolved: None,
+            symlink_is_dir: false,
+        }
+    }
+
+    fn browser() -> RemoteBrowser {
+        RemoteBrowser::new(
+            "/home/user",
+            SortPreference::default(),
+            true,
+            ColumnWidths::default(),
+        )
+    }
+
+    fn listed(browser: &mut RemoteBrowser, entries: Vec<FsEntry>) {
+        let (id, path) = browser.refresh_request();
+        assert!(matches!(
+            browser.on_listed(id, &path, entries),
+            ListOutcome::Listed { probe: false }
+        ));
+    }
+
+    #[test]
+    fn starts_at_home_with_no_history() {
+        let b = browser();
+        assert_eq!(b.path, "/home/user");
+        assert!(b.is_home());
+        assert!(!b.can_back());
+        assert!(!b.can_forward());
+        assert!(b.can_up());
+        assert_eq!(b.parent_path().as_deref(), Some("/home"));
+    }
+
+    #[test]
+    fn navigation_history_back_forward_up() {
+        let mut b = browser();
+        let (id, path) = b.navigate_request("/home/user/project");
+        assert_eq!(path, "/home/user/project");
+        b.on_listed(id, &path, vec![]);
+        assert!(b.can_back());
+        assert!(!b.can_forward());
+
+        let (id, path) = b.navigate_request("/home/user/project/src");
+        b.on_listed(id, &path, vec![]);
+        assert_eq!(b.back, vec!["/home/user", "/home/user/project"]);
+
+        let (id, path) = b.back_request().unwrap();
+        assert_eq!(path, "/home/user/project");
+        b.on_listed(id, &path, vec![]);
+        assert_eq!(b.forward, vec!["/home/user/project/src"]);
+
+        let (id, path) = b.forward_request().unwrap();
+        assert_eq!(path, "/home/user/project/src");
+        b.on_listed(id, &path, vec![]);
+        assert!(!b.can_forward());
+
+        let (id, path) = b.up_request().unwrap();
+        assert_eq!(path, "/home/user/project");
+        b.on_listed(id, &path, vec![]);
+        assert_eq!(
+            b.back,
+            vec!["/home/user", "/home/user/project", "/home/user/project/src"]
+        );
+        assert!(b.forward.is_empty());
+    }
+
+    #[test]
+    fn rapid_navigation_ignores_stale_listing() {
+        let mut b = browser();
+        let (slow_id, slow_path) = b.navigate_request("/slow");
+        let (fast_id, fast_path) = b.navigate_request("/fast");
+        assert_ne!(slow_id, fast_id);
+        assert_eq!(b.path, "/fast");
+        assert!(matches!(
+            b.on_listed(
+                fast_id,
+                &fast_path,
+                vec![entry("a", EntryKind::File, Some(1), None)]
+            ),
+            ListOutcome::Listed { probe: false }
+        ));
+        assert!(matches!(
+            b.on_listed(
+                slow_id,
+                &slow_path,
+                vec![entry("old", EntryKind::File, Some(1), None)]
+            ),
+            ListOutcome::Ignored
+        ));
+        assert_eq!(b.visible_len(), 1);
+        assert_eq!(b.visible[0].name, "a");
+    }
+
+    #[test]
+    fn failed_probe_keeps_current_directory() {
+        let mut b = browser();
+        listed(
+            &mut b,
+            vec![entry("keep.txt", EntryKind::File, Some(4), None)],
+        );
+        let (id, target) = b.probe_request("/missing");
+        assert_eq!(target, "/missing");
+        assert_eq!(b.path, "/home/user");
+        let error = FsError::new(FsErrorKind::NotFound);
+        assert_eq!(
+            b.on_list_failed(id, &target, error.clone()),
+            ListOutcome::ProbeFailed(error)
+        );
+        assert_eq!(b.path, "/home/user");
+        assert_eq!(b.visible_len(), 1);
+        assert!(!b.loading);
+    }
+
+    #[test]
+    fn successful_probe_navigates_and_clears_filter() {
+        let mut b = browser();
+        listed(&mut b, vec![entry("a.txt", EntryKind::File, Some(1), None)]);
+        b.set_filter("a");
+        let (id, target) = b.probe_request("/home/user/docs");
+        assert_eq!(target, "/home/user/docs");
+        assert!(matches!(
+            b.on_listed(
+                id,
+                &target,
+                vec![entry("b.md", EntryKind::File, Some(2), None)]
+            ),
+            ListOutcome::Listed { probe: true }
+        ));
+        assert_eq!(b.path, "/home/user/docs");
+        assert!(b.filter.is_empty());
+        assert_eq!(b.back, vec!["/home/user"]);
+        assert_eq!(b.visible[0].name, "b.md");
+    }
+
+    #[test]
+    fn hidden_filter_and_folder_first_sorting() {
+        let mut b = browser();
+        let entries = vec![
+            entry("b.txt", EntryKind::File, Some(20), Some(100)),
+            entry(".hidden", EntryKind::File, Some(1), Some(300)),
+            entry("adir", EntryKind::Directory, None, Some(200)),
+            entry("a.txt", EntryKind::File, Some(10), Some(50)),
+        ];
+        listed(&mut b, entries);
+        let names: Vec<&str> = b.visible.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["adir", ".hidden", "a.txt", "b.txt"]);
+
+        b.set_show_hidden(false);
+        let names: Vec<&str> = b.visible.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["adir", "a.txt", "b.txt"]);
+
+        b.set_filter("TXT");
+        let names: Vec<&str> = b.visible.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["a.txt", "b.txt"]);
+        assert!(b.has_filter());
+
+        b.set_filter("");
+        b.toggle_sort(SortColumn::Size);
+        let names: Vec<&str> = b.visible.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["adir", "a.txt", "b.txt"]);
+        b.toggle_sort(SortColumn::Size);
+        assert!(!b.sort.ascending);
+        let names: Vec<&str> = b.visible.iter().map(|e| e.name.as_str()).collect();
+        // Folders stay first even in descending order.
+        assert_eq!(names, vec!["adir", "b.txt", "a.txt"]);
+    }
+
+    #[test]
+    fn descending_sort_keeps_name_order_for_ties() {
+        let mut entries = vec![
+            entry("b.txt", EntryKind::File, Some(10), Some(5)),
+            entry("a.txt", EntryKind::File, Some(10), Some(5)),
+            entry("dir_b", EntryKind::Directory, None, Some(5)),
+            entry("dir_a", EntryKind::Directory, None, Some(5)),
+        ];
+        sort_entries(
+            &mut entries,
+            SortPreference {
+                column: SortColumn::Size,
+                ascending: false,
+            },
+        );
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["dir_a", "dir_b", "a.txt", "b.txt"]);
+
+        sort_entries(
+            &mut entries,
+            SortPreference {
+                column: SortColumn::Modified,
+                ascending: false,
+            },
+        );
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["dir_a", "dir_b", "a.txt", "b.txt"]);
+    }
+
+    #[test]
+    fn selection_single_ctrl_shift_and_select_all_visible() {
+        let mut b = browser();
+        listed(
+            &mut b,
+            vec![
+                entry("a", EntryKind::File, Some(10), None),
+                entry("b", EntryKind::File, Some(20), None),
+                entry("c", EntryKind::Directory, None, None),
+                entry("d", EntryKind::File, Some(30), None),
+            ],
+        );
+        // Folder "c" sorts first: c, a, b, d.
+        b.click_row(0, false, false);
+        assert_eq!(b.selected_count(), 1);
+        b.click_row(2, false, true);
+        assert_eq!(b.selected_count(), 3, "range from anchor c to b");
+        assert!(b.selection.contains("/data/c"));
+        assert!(b.selection.contains("/data/a"));
+        assert!(b.selection.contains("/data/b"));
+        assert!(!b.selection.contains("/data/d"));
+        // Only regular files count towards the selected size (10 + 20).
+        assert_eq!(b.selected_file_bytes(), 30);
+        assert_eq!(b.selected_file_count(), 2);
+        assert_eq!(selection_summary(&b), "已选 3 项 (30 B)");
+
+        b.click_row(3, true, false);
+        assert_eq!(b.selected_count(), 4);
+        b.click_row(3, true, false);
+        assert_eq!(b.selected_count(), 3);
+
+        b.set_filter("a");
+        assert_eq!(b.selected_count(), 1, "selection is pruned when filtered");
+        b.select_all_visible();
+        assert_eq!(b.selected_count(), 1);
+        b.clear_selection();
+        assert_eq!(b.selected_count(), 0);
+        assert_eq!(selection_summary(&b), "");
+    }
+
+    #[test]
+    fn shift_click_range_uses_anchor() {
+        let mut b = browser();
+        listed(
+            &mut b,
+            vec![
+                entry("a", EntryKind::File, None, None),
+                entry("b", EntryKind::File, None, None),
+                entry("c", EntryKind::File, None, None),
+                entry("d", EntryKind::File, None, None),
+            ],
+        );
+        b.click_row(1, false, false);
+        b.click_row(3, false, true);
+        let selected = b.selected_entries();
+        let names: Vec<&str> = selected.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["b", "c", "d"]);
+    }
+
+    #[test]
+    fn refresh_keeps_selection_of_existing_items() {
+        let mut b = browser();
+        listed(
+            &mut b,
+            vec![
+                entry("a", EntryKind::File, None, None),
+                entry("b", EntryKind::File, None, None),
+            ],
+        );
+        b.click_row(0, false, false);
+        b.click_row(1, true, false);
+        let (id, path) = b.refresh_request();
+        assert_eq!(path, "/home/user");
+        assert!(b.loading);
+        assert_eq!(b.visible_len(), 2, "old rows stay while refreshing");
+        assert!(matches!(
+            b.on_listed(id, &path, vec![entry("b", EntryKind::File, None, None)]),
+            ListOutcome::Listed { probe: false }
+        ));
+        assert!(b.selection.contains("/data/b"));
+        assert!(!b.selection.contains("/data/a"));
+    }
+
+    #[test]
+    fn breadcrumbs_cover_home_root_and_outside_paths() {
+        let crumb = |path: &str, home: &str| -> Vec<(String, String)> {
+            breadcrumbs(path, home)
+                .into_iter()
+                .map(|c| (c.label, c.path))
+                .collect()
+        };
+        assert_eq!(
+            crumb("/home/user", "/home/user"),
+            vec![("主目录".to_string(), "/home/user".to_string())]
+        );
+        assert_eq!(
+            crumb("/home/user/project/src", "/home/user"),
+            vec![
+                ("主目录".to_string(), "/home/user".to_string()),
+                ("project".to_string(), "/home/user/project".to_string()),
+                ("src".to_string(), "/home/user/project/src".to_string()),
+            ]
+        );
+        assert_eq!(
+            crumb("/", "/home/user"),
+            vec![("根目录".to_string(), "/".to_string())]
+        );
+        assert_eq!(
+            crumb("/etc/nginx", "/home/user"),
+            vec![
+                ("根目录".to_string(), "/".to_string()),
+                ("etc".to_string(), "/etc".to_string()),
+                ("nginx".to_string(), "/etc/nginx".to_string()),
+            ]
+        );
+        assert_eq!(
+            crumb("/var/log", "/"),
+            vec![
+                ("根目录".to_string(), "/".to_string()),
+                ("var".to_string(), "/var".to_string()),
+                ("log".to_string(), "/var/log".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn formats_sizes_and_modes() {
+        assert_eq!(format_size_bytes(0), "0 B");
+        assert_eq!(format_size_bytes(92), "92 B");
+        assert_eq!(format_size_bytes(12_400), "12.1 KB");
+        assert_eq!(format_size_bytes(45_200_000), "43.1 MB");
+        assert_eq!(format_size_bytes(2_000_000_000), "1.9 GB");
+
+        let mut f = entry("x", EntryKind::File, Some(10), Some(1_700_000_000));
+        f.mode = Some(0o100_644);
+        assert_eq!(format_entry_mode(&f), "-rw-r--r--");
+        assert_eq!(format_entry_size(&f), "10 B");
+        f.mode = None;
+        assert_eq!(format_entry_mode(&f), "—");
+        assert_eq!(
+            format_entry_size(&entry("d", EntryKind::Directory, None, None)),
+            "—"
+        );
+        let mut link = entry("latest", EntryKind::Symlink, None, None);
+        link.mode = Some(0o120_777);
+        link.symlink_target = Some("src".to_string());
+        assert_eq!(format_entry_mode(&link), "lrwxrwxrwx");
+        assert_eq!(display_name(&link), "latest → src");
+        assert_eq!(format_entry_modified(&link, 0), "—");
+        assert_eq!(format_entry_modified(&f, 0), "2023-11-14 22:13");
+    }
+
+    #[test]
+    fn rename_updates_row_selection_and_anchor() {
+        let mut b = browser();
+        listed(
+            &mut b,
+            vec![
+                entry("a", EntryKind::File, None, None),
+                entry("b", EntryKind::File, None, None),
+            ],
+        );
+        b.click_row(0, false, false);
+        b.apply_renamed("/data/a", "/data/z");
+        let index = b
+            .visible_index_of("/data/z")
+            .expect("renamed row is visible");
+        assert_eq!(b.visible[index].name, "z");
+        assert_eq!(b.visible_index_of("/data/a"), None);
+        assert!(b.selection.contains("/data/z"));
+        assert_eq!(b.anchor.as_deref(), Some("/data/z"));
+    }
+
+    #[test]
+    fn created_folder_is_added_and_removed_on_delete() {
+        let mut b = browser();
+        listed(&mut b, vec![entry("a", EntryKind::File, None, None)]);
+        let index = b.add_created_folder("/home/user/新建文件夹", "新建文件夹");
+        assert_eq!(b.visible[index].name, "新建文件夹");
+        assert_eq!(b.row_at(index).unwrap().kind, EntryKind::Directory);
+        b.deleting.insert("/home/user/新建文件夹".to_string());
+        b.remove_entry("/home/user/新建文件夹");
+        assert!(!b.deleting.contains("/home/user/新建文件夹"));
+        assert_eq!(b.visible_len(), 1);
+    }
+}
