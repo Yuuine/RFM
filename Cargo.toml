@@ -1,0 +1,79 @@
+[package]
+name = "rfm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "RFM (Remote File Manager): a lightweight Windows SFTP client with a single-window, Explorer-style UI"
+rust-version = "1.100"
+
+# Distribution binary: a single `RFM.exe`.
+[[bin]]
+name = "RFM"
+path = "src/main.rs"
+
+[dependencies]
+# Core UI stack, pinned exactly; see rust-toolchain.toml for the Rust 1.100.1
+# toolchain they require.
+gpui = "=0.3.0"
+gpui-kit = "=1.1.0"
+
+# SSH/SFTP transport, pinned exactly. `default-features = false`
+# drops the aws-lc-rs crypto backend and unused algorithms; the Arke recipe
+# (`ring` + `flate2` only) is NOT sufficient for private-key auth: `key-rsa` signs RSA
+# keys, `key-ecdsa` handles ECDSA keys and `key-encryption` decrypts
+# passphrase-protected keys. `key-rsa` pulls `rsa 0.10.0`, the patched series
+# for RUSTSEC-2023-0071.
+russh = { version = "=0.67.1", default-features = false, features = [
+    "ring",
+    "flate2",
+    "key-rsa",
+    "key-ecdsa",
+    "key-encryption",
+] }
+russh-sftp = "=4.0.0"
+
+# Async runtime for the SSH engine: it runs on its own background runtime and
+# never blocks the GPUI UI thread (M1a). Only the features actually used.
+tokio = { version = "1.55", features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "io-util",
+    "time",
+    "sync",
+] }
+
+# Windows Credential Manager for remembered passwords / key passphrases
+# (US-102 AC3 / US-103 AC2). Service name: `RemoteFileManager`.
+keyring = "=4.2.0"
+
+# Connection profile persistence (`profiles.json`). Exact versions already part
+# of the gpui dependency tree, so no new packages are added by these two.
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+
+# Stable random IDs for connection profiles (uuid v4; already in the tree).
+uuid = { version = "=1.30.0", features = ["v4"] }
+
+# Native Windows file picker for the private-key "浏览…" button (called on a
+# background thread; never from a GPUI callback).
+# Default features are Linux-only (xdg-portal / wayland); disabled as in S-4.
+rfd = { version = "=0.18.0", default-features = false }
+
+# Local-time formatting for "上次连接" (UTC RFC 3339 in profiles.json ->
+# `YYYY-MM-DD HH:MM` in local time). Already in the tree.
+time = { version = "=0.3.55", features = ["local-offset"] }
+
+[profile.release]
+# Single-exe distribution (US-704 AC2: exe <= 25 MiB). Quality order is
+# light > low latency > stable, so the release profile trades build time for a
+# smaller binary with the simplest stock switches only:
+#   - strip = "symbols": validated in Spike S-3/S-4, no codegen change.
+#   - lto = "thin" + codegen-units = 1: cross-crate inlining/dead-code removal
+#     across gpui/russh/rfd; measured 27.58 MiB -> 24.48 MiB, ~6m46s clean build.
+#   - opt-level stays the default 3 and panic stays "unwind": no aggressive
+#     size/speed tweaks or abort behaviour changes (M1b, 2026-12-24).
+strip = "symbols"
+lto = "thin"
+codegen-units = 1

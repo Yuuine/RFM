@@ -1,0 +1,294 @@
+# 技术架构与工程约定 — RFM
+
+> 本文档说明技术栈、模块结构、线程与通信模型、关键实现约定、崩溃与日志设计、依赖与许可、已验证的技术基线、版本锁定策略、开发/发布约定以及新增功能的流程。产品范围见 [`product.md`](product.md)，界面规格见 [`ui-spec.md`](ui-spec.md)，取舍原因见 [`design-notes.md`](design-notes.md)。
+
+## 1. 技术栈
+
+> 产品显示名为 **RFM**（Remote File Manager）；crate 名 `rfm`、数据目录与凭据服务名 `RemoteFileManager` 等内部标识保持不变。
+
+**Rust + GPUI 0.3.x + GPUI Kit 1.x**，SFTP 用 `russh` + `russh-sftp`，原生 Windows 桌面应用，零 WebView / 零 .NET 运行时。
+
+- **GPUI**（Apache-2.0）：Zed 开源的 GPU 加速 GUI 框架。Windows 下使用 **Win32 窗口 + DirectX 11 渲染 + DirectWrite 文本**。
+- **GPUI Kit**（Apache-2.0，原 `gpui-component`，Longbridge 维护）：构建在 GPUI 之上的组件库与应用框架，提供虚拟滚动数据表格、表单、对话框、上下文菜单等组件；可选的 `gpui-wry` WebView 模块**不启用**。
+- **SSH/SFTP**：`russh` + `russh-sftp`（纯 Rust，支持 ed25519/OpenSSH 密钥），异步运行于 `tokio`。
+- **系统集成**：`rfd`（原生文件/文件夹对话框）、`keyring`（Windows 凭据管理器）、GPUI 原生 OLE 拖入（无需 `windows` crate）；`windows` crate 仅在 P1 需要 OLE 拖出时按需引入。
+- **分发**：单个 `RFM.exe`，`+crt-static` 静态 CRT，无附属 DLL、不要求安装 VC++ 运行库。
+
+### 为什么选它
+
+| 方案 | 轻 | 低延迟 | 稳定/成熟 | 许可 | 结论 |
+|---|---|---|---|---|---|
+| **Rust + GPUI + GPUI Kit** | 单 exe 无运行时，实测 ~24.5 MiB、常驻内存 58–62 MB | GPU 渲染 + DirectWrite，原生进程 | 底层有 Zed 验证；组件层较新 | Apache-2.0 | **选定** |
+| WPF + .NET 10 + SSH.NET | 自包含 ~65 MB 或需运行时 | 原生，快 | 非常成熟 | MIT | 备选（未启用） |
+| Tauri 2 + WebView2 | 依赖系统 WebView2，内存偏高 | 中 | 成熟 | MIT/Apache | 排除（WebView） |
+| Qt 6 + libssh2 | 内存较低 | 好 | 成熟 | LGPL/商业 | 排除（成本/许可） |
+| Electron | 重（150–300 MB 内存） | 一般 | 成熟 | MIT | 排除（不符合轻） |
+| egui | 轻 | 快 | 社区较成熟 | MIT/Apache | 次备选（UI 精细度不足） |
+| WinUI 3 | 偏重（Windows App SDK） | 中 | 中 | MIT | 排除 |
+
+关键取舍：选 GPUI 换取更小的分发体积、零运行时依赖与更好的性能上限；选 GPUI Kit 获得虚拟滚动大表格、右键菜单、对话框、输入组件与设计系统，省掉大量自绘控件工作。
+
+## 2. 架构与模块
+
+保持**单个 crate**（不拆 workspace），顶层模块按职责划分；核心逻辑不依赖 UI，UI 不直接操作 russh/tokio 细节。
+
+```mermaid
+flowchart TB
+    UI["UI 线程（GPUI 主线程）<br/>视图 / 输入 / 状态折叠 / 25 ms 事件轮询"]
+
+    subgraph CORE["应用与后台服务"]
+        CONN["ssh/ 连接管理器<br/>支持多物理连接，首版 1 条<br/>认证 / known_hosts / KeepAlive / 重连"]
+        FS["sftp/ 目录与文件操作<br/>命令 + request_id 事件"]
+        XFER["transfer/ 传输引擎<br/>队列 / 并发 2 / 续传 / 速度聚合"]
+        CFG["config/ + credentials<br/>profiles.json / settings.json / 凭据管理器"]
+        LOG["logging/ + 崩溃兜底<br/>app.log / panic hook"]
+    end
+
+    GUARD["看守进程 RFM.exe --crash-guard &lt;pid&gt;<br/>主进程异常退出时显示错误页"]
+
+    UI -->|"Command（非阻塞 send）"| CONN
+    UI -->|"Command"| FS
+    UI -->|"Command"| XFER
+    UI -->|"小文件同步读写（原子写入）"| CFG
+    CONN -->|"Event"| UI
+    FS -->|"Event"| UI
+    XFER -->|"Event"| UI
+    FS -->|"控制连接上的 SFTP 通道"| CONN
+    XFER -->|"传输通道（以后可换独立物理连接）"| CONN
+    CONN -.->|"日志"| LOG
+    FS -.-> LOG
+    XFER -.-> LOG
+    CONN -.->|"崩溃信息"| GUARD
+```
+
+| 模块 | 状态 | 职责 |
+|---|---|---|
+| `ui/` | 已有 | GPUI 视图、交互状态、输入映射；不直接碰 russh/tokio |
+| `app.rs` | 已有 | 组装 `AppServices`、事件分发与折叠、根渲染；保持"薄" |
+| `ssh/` | 已有，M2 起扩展为连接管理器 | 物理连接生命周期、认证、known_hosts、KeepAlive、重连（M4）；只管连接 |
+| `sftp/` | M2 新增 | 基于控制连接的目录列举、元数据、新建/重命名/删除；命令 + 事件 |
+| `transfer/` | M3 新增 | 传输通道、任务队列、并发 2、续传、冲突、进度与速度聚合 |
+| `config/` | 已有 profiles；M4 新增 settings | `profiles.json`、`settings.json` 原子读写与损坏检测 |
+| `credentials.rs` | 已有 | Windows 凭据管理器 + 内存实现 |
+| `logging.rs` | 已有最小版 | 分级日志、轮转、panic 记录（见 §6） |
+| `platform/`（或 `ui/` 内薄封装） | 新增 | rfd 对话框、拖入路径、剪贴板、资源管理器打开日志/定位文件 |
+| 看守进程 | M4 新增 | 同一 exe 的隐藏模式 `--crash-guard <pid>`，见 §5 |
+
+**不做**：多 crate workspace、插件系统、通用事件总线、多窗口/多会话；以后需要扩展（编辑、本地视图、多标签、独立传输连接）时在现有模块边界上增加，不提前搭架子。
+
+### 当前代码布局
+
+| 路径 | 说明 |
+|---|---|
+| `Cargo.toml` / `Cargo.lock` | crate `rfm` 0.1.0（edition 2024，bin `RFM`）；锁定全部依赖 |
+| `rust-toolchain.toml` | Rust 1.100.1（rustfmt、clippy） |
+| `.cargo/config.toml` | `x86_64-pc-windows-msvc` 启用 `+crt-static` |
+| `themes/rfm-light.json` | RFM Light 主题与设计 token |
+| `src/main.rs` | 入口、CLI 参数（`--version`、`--help`、`--exit-after-ms`、`--data-dir`、`--memory-credentials`、`--automation-scenario`；M4 增 `--crash-guard`） |
+| `src/app.rs` | 主窗口外壳与事件处理 |
+| `src/theme.rs` | 主题预置与字体探测（避免启动时字体枚举开销） |
+| `src/launch.rs` | 数据目录解析、自动化场景启动 |
+| `src/assets.rs` | 图标等内嵌资源 |
+| `src/logging.rs` | 日志（`%LOCALAPPDATA%\RemoteFileManager\logs\app.log`） |
+| `src/config/` | `paths.rs`、`profile.rs`、`store.rs`：`profiles.json` 读写 |
+| `src/credentials.rs` | keyring 凭据存储 + 内存测试实现 |
+| `src/ssh/` | `service.rs`（连接引擎/运行时/通道）、`known_hosts.rs`、`auth.rs`、`test_server.rs`、`engine_tests.rs` |
+| `src/ui/` | `state.rs`、`palette.rs`、`widgets.rs`、`home.rs`、`connect_dialog.rs`、`hostkey.rs`、`remote.rs`、`overlays.rs` |
+| `scripts/check-exe.ps1` | Release 独立 exe 门禁（非系统导入 = 0、同目录 DLL = 0） |
+| `scripts/e2e-m1b.ps1` | 连接闭环端到端自动化脚本（截图输出到 `docs/screenshots/`，已被忽略） |
+| `.github/workflows/ci.yml` | CI：fmt / clippy / test / release / 独立 exe 门禁 / `cargo audit` |
+
+## 3. 线程与通信模型
+
+### 3.1 线程模型
+
+| 线程 / 进程 | 职责 | 约束 |
+|---|---|---|
+| **UI 线程**（GPUI 主线程） | 渲染、输入、把事件折叠进 UI 状态；小文件配置读写（毫秒级原子写） | 不做网络/长阻塞 I/O；不直接调用 russh/tokio API |
+| **`rfm-ssh` 运行时**（单后台线程，已有） | 所有物理 SSH 连接（连接管理器）、认证、known_hosts、KeepAlive、重连（M4）；`sftp/` 的目录与文件操作任务 | 通过命令/事件与 UI 通信 |
+| **`rfm-transfer` 运行时**（单后台线程，M3） | 传输调度、`RawSftpSession` pipeline、进度/速度聚合 | 网络收发通过连接管理器提供的 SFTP 通道/连接句柄 |
+| **短阻塞任务** | 私钥解密（`spawn_blocking`）、rfd 原生对话框（独立后台线程 + channel） | 绝不在 UI 线程或异步 worker 上执行 |
+| **看守进程**（M4） | `RFM.exe --crash-guard <pid>`，普通运行时只等待主进程，不加载界面 | 正常退出时随主进程结束，不留孤儿 |
+
+### 3.2 连接模型（设计支持多物理连接，首版只建立一条）
+
+- **逻辑会话**与**物理连接**分开：用户界面上一个"已连接"的 profile 是逻辑会话（单窗口单会话）；底层由 `ssh/` 连接管理器维护一个或多个物理 SSH 连接。
+- `ConnectionManager` 以 `ConnectionId` 标识物理连接，带用途标签 `Purpose::{Control, Transfer}`（可扩展）。所有物理连接共享同一套认证、known_hosts、主机指纹决策、KeepAlive 与错误分类代码。
+- **首版（M1~M3）**：一个逻辑会话只建立**一条物理连接**（`Control`）。传输模块不新建 SSH 连接，而是向连接管理器申请同一连接上的独立 SFTP 通道/会话（满足 US-604 的"独立通道"口径）。
+- **以后需要隔离带宽**：只让传输模块向连接管理器再申请一条 `Purpose::Transfer` 的物理连接即可（复用认证与 known_hosts），控制连接保持不变；传输模块与 UI 的接口不变。
+- **约束**：`sftp/`、`transfer/` 不得依赖"全局唯一活动连接"，只持有连接/通道句柄；连接关闭后，其上未完成的请求统一以"连接已断开"失败；断线/重连/关闭由连接管理器按逻辑会话统一协调两条连接。
+
+### 3.3 通信约定
+
+- **方向**：命令入（UI → 后台，非阻塞 `send`），事件出（后台 → UI，`try_recv_event`）；UI 的 25 ms 定时器统一 drain 各子系统事件。按子系统划分 `Command`/`Event`（`ssh`、`sftp`、`transfer`），不引入全局事件总线。
+- **请求-响应**：请求带 `request_id: u64`（如 `FsCommand::{ListDir, Mkdir, Rename, Delete}` ↔ `FsEvent::{DirListed, OpFailed, ...}`）；UI 按 id 与目录代次丢弃过期结果，解决快速连续导航的竞态。
+- **用户决策流程**：后台发带 `id` 的 `Prompt` 事件，UI 发带同一 `id` 的回复命令（主机指纹；将来的同名冲突对话框）；取消/超时语义随事件定义。
+- **进度**：每任务 ≤10 次/秒，同 id 只保留最新值；传输速度约 0.5 s 采样后在 UI 侧聚合。
+- **错误模型**：统一为"稳定分类 `kind()` + 阶段 `stage()` + 中文 `user_message()`"（现有 `ConnectError` 模式推广到 Fs/Transfer 错误）；日志记录分类与安全上下文，不记录凭据。
+- **取消**：按 request/task id 发送取消命令（取消令牌）；传输取消靠 1 MiB 在途上限保证 ≤500 ms 生效。
+
+## 4. 关键实现约定
+
+这些是踩过坑或反直觉、改动时容易踩中的约定（代码注释中的同名说明与此一致）：
+
+### 4.1 原生对话框与拖入
+- `rfd 0.18.0` 必须在**后台线程**调用阻塞的 `pick_*`（主线程先 `set_parent(window)`），经 channel/后台任务取回主线程刷新。**禁止在 GPUI 回调内同步调用**（实测 abort），也禁止主线程 `recv()` 阻塞等待（界面卡死）。
+- 资源管理器拖入使用 GPUI 0.3.0 Windows 原生 OLE `IDropTarget`/`CF_HDROP` → `ExternalPaths` + `on_drag_move`/`on_drop`/`on_file_drop_exit`，无需 `windows` crate；只接受真实文件/文件夹（虚拟文件忽略）；升级 GPUI 需回归拖入。
+
+### 4.2 SSH / SFTP
+- 依赖特性：`russh = "=0.67.1"` 需 `default-features = false, features = ["ring","flate2","key-rsa","key-ecdsa","key-encryption"]`（仅 `ring` + `flate2` 不支持 RSA/ECDSA/带口令私钥）；RSA 签名由 `rsa 0.10.0` 完成（RUSTSEC-2023-0071 已修复，`cargo audit` 0 漏洞）；不启用 `aws-lc-rs`。
+- 主机密钥：使用 `russh::keys::known_hosts::{check_known_hosts_path, learn_known_hosts_path}` + `SHA256:` 指纹；应用自管 known_hosts，未知时仅"信任并保存"继续（TOFU）、指纹变化必拒且不覆盖原记录、仅"更新指纹并继续"二次确认后继续；不读写用户 `~/.ssh/known_hosts`。
+- 公钥认证：RSA 哈希用 `best_supported_rsa_hash()` 依服务端 `server-sig-algs` 选择；私钥用 `load_secret_key`，区分 `passphrase_required` / `wrong_passphrase`；带口令私钥解密放阻塞线程（`spawn_blocking`），绝不在 UI 或异步 worker 线程执行。
+- SFTP 会话：`channel.request_subsystem(true, "sftp")` + `into_stream()` 建 `russh-sftp` `SftpSession`；连接后用 `canonicalize(".")`（SFTP `realpath(".")`）得到主目录。
+- 连接参数默认：`client::Config` 中 `keepalive_interval = 10 s`、`keepalive_max = 2`（禁用为 0）、`inactivity_timeout = None`、`nodelay = true`；静默黑洞发现 ≈ `(max + 1) × interval` ≈ 30 s；`russh-sftp` 单请求 10 s 超时视为连接异常信号。
+- 重连状态机：退避 `[0.5, 1, 2, 5, 10]` 秒封顶 10 s；状态 `Disconnected / Connecting / Reconnecting{Waiting, Attempting} / Connected`；快照含 `failures`、`next_retry_at`、`last_disconnect_kind`（`Remote{reason,message}` / `KeepaliveTimeout` / `Error`）；命令 `connect / retry_now / disconnect / set_current_dir`；不并发、不重叠重连。
+- 连接引擎：进程级专用 tokio 运行时（单后台线程 `rfm-ssh`）+ 命令/事件通道；事件 `StateChanged / HostKeyPrompt / Connected / ConnectFailed / Disconnected` 顺序有保证；等待指纹决策期间暂停连接超时；任何决定前不发送认证凭据；`ConnectError` 稳定分类并给出中文提示；同一时间最多一个逻辑会话，切换连接先断开旧会话；自动重连/退避在 M4 接入。
+
+### 4.3 传输引擎（M3 实现依据）
+- `RawSftpSession` pipeline：上行有序 `write_nowait` 窗口；下行 N worker + 原子偏移 + 主任务连续前缀重排。分块 128 KiB（或 256 KiB，OpenSSH 夹紧 261120 B）、并发 8、在途字节上限 1 MiB、`request_timeout` 10 s、`drain_grace_ms` 250；取消 close 预算 200/250 ms，正常完成 close 等待 = `request_timeout`。`SftpSession::File` 会丢失 `StatusCode`，不用于传输。
+- 续传与错误分类：`.rfmpart` 偏移 = 临时文件当前大小；下载写本地 `<name>.rfmpart`、上传写远端 `<name>.rfmpart`，完成后 rename（冲突拒绝或 `posix-rename` 原子覆盖）；错误分 Permanent（直接失败）/ Transient（自动重试 2 次，间隔 1 s、3 s，并续传）/ ConnectionLost（等待重连）；`SpeedRegistry` 根/子任务聚合、约 0.5 s 采样（文件夹组不重复计子项）。
+
+### 4.4 配置与凭据存储
+- `%APPDATA%\RemoteFileManager\profiles.json`：`{"version":1,"profiles":[...]}`；version 不匹配视为不可用；不含密码/口令/私钥内容；写入为同目录 `.tmp` + rename 原子替换；复制配置不复制已保存凭据；删除配置同步删除凭据。
+- `settings.json`（M4）：窗口、列宽、排序、隐藏文件、传输面板高度与开合、上次连接、上次下载目录等界面偏好，同样原子写入与版本字段。
+- 配置损坏/不可读时不覆盖原文件：M1~M3 启动时自动改名为 `.bak` 并提示；M4 起改为先弹出启动恢复对话框，用户选择"备份并重建"才改名（见 §5）。
+- Windows 凭据管理器服务名 `RemoteFileManager`，账号 `<profile-id>:password` / `<profile-id>:passphrase`；选择"记住"且留空表示保持已保存，不勾选"记住"则删除已保存凭据；Windows 上 `keyring` 仅编译 `keyring-core` + `windows-native-keyring-store`。
+
+### 4.5 首页"连接"规则
+- 密码认证：有已保存密码 → 直接连接；否则打开预填连接对话框。
+- 私钥认证：有已保存口令 → 直接连接；无已保存口令 → 直接以无口令尝试（不弹框）；仅当失败原因为"需要口令 / 口令错误 / 已保存凭据缺失"时，自动打开预填连接对话框并在表单错误区显示原因（口令框聚焦）。
+- 其余错误：首页来源 → Toast，对话框来源 → 对话框内错误。
+
+## 5. 崩溃恢复与启动恢复
+
+### 5.1 运行时崩溃（画板 14）
+- **Rust panic（可展开）**：启动时安装全局 `std::panic::set_hook`。钩子先把 `[ERROR] [panic]` 写入日志：panic 文本、线程名、`file:line`、`Backtrace::force_capture()`（release 开了 `strip = "symbols"`，backtrace 函数名为地址，定位以文本 + `file:line` 为主；必要时本地保留 `.pdb` 排查，不随 exe 分发），并记录结构化崩溃信息（错误类型、发生时间、日志路径）供错误页使用。若当前进程还能安全渲染（需在 M4 验证 GPUI 在 panic 后能否继续运行），在进程内切到错误页；否则由看守进程兜底。
+- **硬崩溃**（访问冲突、栈溢出、`abort` 等进程内无法捕获的错误）：由**看守进程**兜底。主程序启动时拉起 `RFM.exe --crash-guard <pid>`（同一 exe 的隐藏模式，等待期间不加载 GPUI）。主进程正常退出时看守进程随之退出；主进程异常退出时，看守进程显示全窗口错误页：错误类型（panic 类型的错误信息来自日志/状态文件；硬崩溃无机会写入时显示"进程异常退出 + 退出码 + 时间"）、发生时间、日志路径，以及「打开日志文件夹」「复制错误信息」「退出程序」「重新启动」（主按钮：启动新的主进程后看守进程退出）。
+- 看守进程相关约束：不留下孤儿进程；自动化/测试运行（`--exit-after-ms`、e2e 脚本）正常退出时同样不留看守进程并需回归；错误页与崩溃信息不含凭据。具体进程间信息传递与重启实现细节在 M4 细化。
+
+### 5.2 启动恢复（画板 15）
+- 启动时读取 `profiles.json`、`settings.json`，区分"不存在（首次启动，使用默认配置）"与"损坏/不可读"；后者不覆盖、不改名原文件，先显示恢复对话框（无关闭按钮，二选一）：
+  - **备份并重建**：原文件重命名为 `<名称>.bak`（已存在则追加时间戳），以默认配置继续启动；
+  - **退出程序**：直接退出。
+- 该流程在 M4 接入；M1~M3 期间启动时自动备份重建的行为届时由对话框流程取代。
+
+## 6. 日志
+
+保留自研 `AppLog`（不引入 `tracing` 整套依赖），目标是收到用户反馈的 `app.log` 就能定位问题：
+
+- **位置**：`%LOCALAPPDATA%\RemoteFileManager\logs\app.log`；`--data-dir` 时写入 `<dir>\logs\app.log`。
+- **格式**：`<RFC3339 UTC> [级别] [模块] 消息`，级别 `ERROR / WARN / INFO / DEBUG`；消息用 `event=... key=value` 便于 grep（如 `[ERROR] [ssh] event=failed stage=auth kind=...`）。
+- **级别与开关**：默认 `INFO`；排查时用环境变量 `RFM_LOG=debug` 打开细节（目录/传输/UI 动作）；固定优先级规则写清楚，错误日志始终记录。
+- **记录范围**：启动（版本、系统、数据目录）与正常退出；连接各阶段结果（带可读错误文本，不只 kind）；主机指纹事件；目录/文件操作失败；传输任务失败/重试/取消/续传；配置损坏与恢复动作、凭据读写失败、主题/字体降级、对话框校验失败；panic 与看守进程检测到的异常退出。
+- **不记录**：密码、口令、令牌、私钥内容、文件内容；默认不记每次进度或每次点击，避免日志膨胀。
+- **轮转**：写入前检查文件大小（如 1~2 MiB），超过则 `app.log → app.log.1`、依次保留 3 份；单文件追加由进程内互斥锁串行化。
+- **降级**：写日志失败（磁盘满、无权限等）不得影响主流程，也不得导致 panic；行内换行符替换为空格，保证一条事件一行。
+- M4 与画板 14 的「打开日志文件夹」「复制错误信息」配合；当前最小版仅接入 SSH 连接/指纹事件，其余随 M2/M4 补齐。
+
+## 7. 依赖与许可
+
+| 组件 | 版本 | 许可证 | 用途 |
+|---|---|---|---|
+| `gpui` | =0.3.0 | Apache-2.0 | 窗口/渲染/文本/输入 |
+| `gpui-kit` | =1.1.0 | Apache-2.0 | 应用框架门面（含 gpui-base / gpui-component 等） |
+| `russh` | =0.67.1 | Apache-2.0 | SSH 传输层（特性 `ring`、`flate2`、`key-rsa`、`key-ecdsa`、`key-encryption`；RSA 签名由 `rsa 0.10.0` 完成） |
+| `russh-sftp` | =4.0.0 | Apache-2.0 | SFTP 客户端协议 |
+| `tokio` | 1.55 | MIT | 异步运行时（`rt-multi-thread`、`macros`、`net`、`io-util`、`time`、`sync`） |
+| `rfd` | =0.18.0 | MIT | 原生文件/文件夹对话框（`default-features = false`） |
+| `keyring` | =4.2.0 | MIT OR Apache-2.0 | 凭据存储（Windows Credential Manager） |
+| `serde` / `serde_json` | 1.0.230 / =1.0.157 | MIT OR Apache-2.0 | 配置序列化 |
+| `uuid` | =1.30.0 | Apache-2.0 / MIT | 连接配置 ID（v4） |
+| `time` | =0.3.55 | MIT OR Apache-2.0 | 本地时间显示（`local-offset`） |
+| `windows` | 0.101（按需） | MIT OR Apache-2.0 | P1 OLE 拖出等原生能力，当前未引入 |
+
+- 许可策略：仅允许 MIT / Apache-2.0 / BSD 类宽松许可；禁止引入 GPL/AGPL（除非单独决策）。
+- 安全审计：`cargo audit`（运维缓存可用 `--no-fetch`）当前 0 漏洞；存在 5 条来自 GPUI 依赖树的 unmaintained 提示（`paste`、`ttf-parser`、`zbus_names`、`zvariant`、`zvariant_derive`），已评估接受。
+- `rsa 0.10.0` 已修复 RUSTSEC-2023-0071（计时侧信道），无需规避 `key-rsa` 特性。
+
+## 8. 已验证的技术基线
+
+以下为立项前技术验证的实测结论，作为性能与体积的基线参考：
+
+| 主题 | 实测结果 |
+|---|---|
+| 体积与独立运行 | 单 exe 不依赖 Rust 运行时、同目录 0 DLL；`+crt-static` 消除 `VCRUNTIME140.dll` 依赖（+约 1% 体积）；系统基线 Windows 10 1903+ / Windows 11（`icuuc.dll`） |
+| 当前 Release 构建 | `RFM.exe` 约 24.48 MiB（25,670,656 B，`strip = "symbols"` + `lto = "thin"` + `codegen-units = 1`），27 个导入全为系统 DLL，`check-exe.ps1` STANDALONE OK；全新构建约 7 分钟 |
+| 虚拟表格（1 万行） | 每帧仅渲染约 14 行；打开 15–17 ms、排序 ≤4.5 ms、过滤 ≤1.4 ms、滚动中位 144 FPS；内存 58–62 MB WS（1k 与 10k 仅差约 1 MB） |
+| 主题与中文 | RFM Light 浅色主题与设计 token；`Microsoft YaHei UI` + `Cascadia Mono` 中文显示；Input/Textarea 中文键入、粘贴与真实微软拼音 IME 组合输入正常；预置主题 + 字体探测把 `gpui_kit::init` 从 270–416 ms 降到 3.5–5.7 ms；热启动快档 0.17–0.25 s / 慢档 0.67–0.82 s（全新系统首次冷启动 1.27–2.49 s） |
+| 原生对话框与拖入 | `rfd 0.18.0` 后台线程 + mpsc 回主线程；GPUI 0.3.0 原生 OLE `CF_HDROP` → `ExternalPaths`，真实资源管理器拖入/取消正常 |
+| SSH/SFTP 认证 | 密码 + RSA/ECDSA/Ed25519（含口令）认证通过；known_hosts TOFU / 变更拒绝不覆盖；真实机密码认证不可测（`PasswordAuthentication no`），由进程内 russh 服务端覆盖 |
+| 空闲保持与重连 | KeepAlive 10 s × max 2；空闲 16 分钟不断链；退避 0.5→1→2→5→10 s；短断线恢复后 0.45–1.78 s 重连成功，长断线最坏约 10.2 s；重连后恢复原目录 |
+| 传输吞吐 | `RawSftpSession` pipeline 128 KiB × 8、在途上限 1 MiB；吞吐达同链路 `exec` 基线 76–128%（64/256 MiB）；取消 22–95 ms（双并发取消其一 228–384 ms）；`.rfmpart` 续传重传字节 = 剩余字节 100%；并发 2 聚合速度 ≈ 两任务之和 |
+
+已知限制与待复测项：
+- 传输吞吐在真实测试机上经用户自建加密组网测得，**有线千兆内网需复测**。
+- 休眠唤醒事件尚未接入 Windows 唤醒通知触发重连探测（以 KeepAlive 超时近似）。
+- 独立 exe 尚未在真正全新、无任何开发工具的 Windows 系统上实测；"全新系统首次冷启动"为主要已知风险。
+
+## 9. 正式工程配置
+
+- 根 crate `rfm` 0.1.0，edition 2024，`rust-version = "1.100"`，`[[bin]] RFM`（分发物 `RFM.exe`）。
+- `rust-toolchain.toml`：`channel = "1.100.1"`，`components = ["rustfmt", "clippy"]`。
+- `.cargo/config.toml`：`[target.x86_64-pc-windows-msvc] rustflags = ["-C", "target-feature=+crt-static"]`。
+- `[profile.release]`：`strip = "symbols"`、`lto = "thin"`、`codegen-units = 1`（保持默认 `opt-level = 3` 与 `panic = "unwind"`，不做激进压榨；单 exe ≤ 25 MiB）。
+- 自动化/测试专用 CLI：`--data-dir <DIR>`（或 `RFM_DATA_DIR`）、`--memory-credentials`、`--automation-scenario <NAME>`、`--exit-after-ms <MS>`；另有 `--version`、`--help`；M4 增 `--crash-guard <pid>`（内部使用，不出现在正常界面）。
+
+## 10. 版本锁定与依赖策略
+
+原则：**锁定 + 计划内更新 + 安全审计**，兼顾可复现构建与安全补丁。
+
+1. **`Cargo.lock` 入库**，构建、测试、发布统一加 `--locked`：
+   ```bash
+   cargo build --release --locked
+   cargo test --locked
+   ```
+2. **核心直接依赖用精确版本（`=`）**：`gpui`、`gpui-kit`、`russh`、`russh-sftp` 等；其余成熟库用 caret，实际版本由 `Cargo.lock` 锁定。用 `cargo tree -i gpui` 确认只有一份已测的 GPUI 版本。
+3. **锁定 Rust 工具链**：`rust-toolchain.toml` 固定 1.100.1（原 1.94.0 无法编译 `gpui-macros 0.3.0`，其使用未稳定的 `str::trim_prefix_suffix`）。MSVC Build Tools 作为环境要求。
+4. **禁止项**：不使用 `*` 版本、git 分支或本地路径依赖，只用 crates.io 发布版本；确需 patch 上游时 fork 并固定 commit 并在文档说明；不手动钉死间接依赖。
+5. **更新流程**：仅在计划内（里程碑前）或安全公告时更新；先阅读上游 changelog；更新后执行 `cargo test --locked`、关键回归与体积/性能复测，再提交新的 `Cargo.lock`。
+6. **安全与许可审计**：定期 `cargo audit`（每两周或每里程碑前至少一次；SSH/SFTP 或网络层公告立即评估）；新依赖核验许可证（MIT / Apache-2.0 / BSD 类）。
+
+## 11. 开发与发布约定
+
+### 构建与检查
+
+```bash
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo build --release --locked
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-exe.ps1 -Exe target/release/RFM.exe
+cargo audit --no-fetch
+```
+
+- 环境：Windows 10 1903+ / Windows 11 x64、Rust 1.100.1（`rustup`，`rust-toolchain.toml` 自动选择）、MSVC 工具链与 VS Build Tools。
+- CI（`.github/workflows/ci.yml`）：`windows-latest` 上执行 fmt、clippy（`-D warnings`）、test、release 构建、`check-exe.ps1` 独立 exe 门禁与 `cargo audit`。
+- 发布物：`target/release/RFM.exe`（单文件，无需随带 `.pdb`）。
+- 端到端脚本：`scripts/e2e-m1b.ps1`（PowerShell；使用 `--data-dir` 与 `--memory-credentials` 隔离，截图默认写入 `docs/screenshots/`，该目录被 `.gitignore` 忽略）。
+
+### 安全与隐私
+
+- 仓库、文档与设计稿中不写入真实主机地址、用户名、密码、密钥或令牌；示例统一使用 RFC 5737 文档专用地址 `192.0.2.x`。
+- 日志与错误提示不包含密码、口令、令牌或私钥内容；凭据只通过 Windows 凭据管理器（或测试用内存实现）保存。
+- 不读写用户 `~/.ssh/known_hosts`；应用自管 `%APPDATA%\RemoteFileManager\known_hosts`，指纹变化默认拒绝且不覆盖原记录。
+- 依赖只使用宽松许可（MIT / Apache-2.0 / BSD 类）；参考开源实现（如 Arke，AGPL-3.0）时只借鉴思路，不复制代码、不引入 AGPL 依赖。
+- 产品命名：显示名、窗口标题、`--version` 与可执行文件为 `RFM` / `RFM.exe`（Remote File Manager）；crate 名 `rfm`、数据目录与凭据服务名 `RemoteFileManager` 等内部标识保持不变。
+
+## 12. 新增功能流程
+
+加一个功能（或一个里程碑）按以下顺序走，保证不破坏架构边界：
+
+1. **定行为**：在 `product.md` 写清用户故事与可验证的 AC；涉及界面/交互的更新 `ui-spec.md`，需要时先改 Penpot 设计稿并重新导出；非显而易见的取舍追加到 `design-notes.md`。
+2. **定边界**：属于哪个模块；是否需要新的 `Command`/`Event`（或复用）；线程归属；是否需要 `request_id`；失败路径的 `kind()` / `user_message()` 与日志内容（确认不含凭据）。
+3. **核心实现 + 单测**：核心逻辑不依赖 UI，可直接单测；连接/存储类用进程内测试服务端（参考 `ssh/test_server.rs`）或临时数据目录。
+4. **接 UI**：状态变化写进 `ui/state.rs` 的折叠函数，`app.rs` 只做分发与渲染；业务逻辑不写进渲染函数。
+5. **日志与错误**：新增失败路径都有中文提示和日志记录；必要时补 `RFM_LOG=debug` 细节。
+6. **回归**：`fmt / clippy -D warnings / test / release build / check-exe / cargo audit`；涉及界面的补 e2e 脚本或截图核对（`scripts/e2e-*.ps1`）。
+7. **更新文档**：`architecture.md` 模块表/约定；非显而易见的取舍写 `design-notes.md`；由用户决定是否提交。
+
+示例（M2"打开目录"）：`ui` 发 `FsCommand::ListDir{request_id, path}` → `sftp/` 在 `rfm-ssh` 运行时经控制连接执行 `read_dir` → `FsEvent::DirListed{request_id, entries}` → UI 状态折叠并渲染表格；M3 传输同理走 `transfer/` 的队列与事件。
+
+### 界面与范围变更流程
+
+- `docs/design/` 的 16 张导出图与 `docs/ui-spec.md` 为 P0 界面基线：界面调整须先修改 Penpot 设计稿并重新导出对应 PNG，再同步更新 `docs/ui-spec.md`；已定稿画板不得被随意改动，变更需在文档中说明原因。
+- 产品范围或验收标准变更须同步修订 `docs/product.md`（及 `docs/ui-spec.md`、`docs/architecture.md` 如涉及），并在本地 `CLAUDE.md` 记录缘由。

@@ -1,0 +1,5 @@
+# T-017: statically link the Microsoft C runtime so the single release exe
+# has zero non-system DLL imports (no VCRUNTIME140.dll / UCRT redistributables).
+# Applies to build, test and clippy on the Windows x64 MSVC target.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

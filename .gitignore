@@ -1,0 +1,33 @@
+# Local agent / dev tooling (not part of the project)
+CLAUDE.md
+AGENTS.md
+.claude/
+.cursor/
+.cursorrules
+.windsurf/
+.aider*
+
+# Rust build artifacts
+target/
+
+# IDE / editors
+.idea/
+.openidea/
+.vscode/
+*.iml
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Logs, temp files and local environment
+*.log
+*.pdb
+*.tmp
+*.bak
+.env
+.env.*
+
+# Local test output (scripts/e2e-m1b.ps1 screenshots)
+/docs/screenshots/
