@@ -271,7 +271,7 @@ stateDiagram-v2
 %APPDATA%\RemoteFileManager\
 ├─ profiles.json     # 连接配置（名称、主机、端口、用户名、认证方式、私钥路径；不含密码/口令）
 ├─ known_hosts       # 主机指纹（OpenSSH known_hosts 兼容格式，SHA256；便于用户审计）
-└─ settings.json     # 界面偏好：窗口、列宽、排序、隐藏文件、面板高度、上次连接、上次下载目录
+└─ settings.json     # 界面偏好：列宽、排序、隐藏文件、上次下载目录（窗口、面板高度、上次连接随 M3/M4 接入）
 
 %LOCALAPPDATA%\RemoteFileManager\
 └─ logs\app.log      # 分级滚动日志（保留 3 份，不含密码、口令、令牌）
@@ -279,6 +279,7 @@ stateDiagram-v2
 
 - Windows 凭据管理器：服务名 `RemoteFileManager`；条目按连接 ID 区分为密码与私钥口令；删除连接时一并删除。
 - 配置写入采用"临时文件 + 重命名"避免半写损坏。
+- `settings.json` 带 `version` 字段，当前保存 `show_hidden`、`sort`（列与方向）、`column_widths`（五列宽度，读取时钳制 48–1200 px）与 `last_download_dir`；字符集与字段校验失败时备份为 `.bak`（已存在则追加时间戳）并以默认设置继续。
 - `profiles.json` 带 `version` 字段；文件损坏/不可读时不覆盖原文件：M4 起启动时先显示启动恢复对话框（见 §2.11），用户选「备份并重建」才改名为 `.bak`（已存在则追加时间戳）并以空列表继续（M1~M3 期间为启动时自动备份并提示）；复制配置**不复制**已保存的密码/口令；凭据管理器账号为 `<profile-id>:password` / `<profile-id>:passphrase`；选择"记住"且留空表示"保持已保存"，不勾选"记住"则删除已保存凭据。
 - 自动化/测试可通过 `--data-dir <DIR>`（或 `RFM_DATA_DIR`）隔离数据目录、`--memory-credentials` 使用内存凭据。
 

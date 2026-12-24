@@ -63,12 +63,12 @@ flowchart TB
 
 | 模块 | 状态 | 职责 |
 |---|---|---|
-| `ui/` | 已有 | GPUI 视图、交互状态、输入映射；不直接碰 russh/tokio |
+| `ui/` | 已有（含远程浏览与文件操作） | GPUI 视图、交互状态、输入映射；不直接碰 russh/tokio |
 | `app.rs` | 已有 | 组装 `AppServices`、事件分发与折叠、根渲染；保持"薄" |
 | `ssh/` | 已有，M2 起扩展为连接管理器 | 物理连接生命周期、认证、known_hosts、KeepAlive、重连（M4）；只管连接 |
-| `sftp/` | M2 新增 | 基于控制连接的目录列举、元数据、新建/重命名/删除；命令 + 事件 |
+| `sftp/` | 已有 | 基于控制连接的目录列举、元数据、新建/重命名/删除；命令 + 事件 |
 | `transfer/` | M3 新增 | 传输通道、任务队列、并发 2、续传、冲突、进度与速度聚合 |
-| `config/` | 已有 profiles；M4 新增 settings | `profiles.json`、`settings.json` 原子读写与损坏检测 |
+| `config/` | 已有 profiles / settings | `profiles.json`、`settings.json` 原子读写与损坏检测；窗口与传输面板偏好随 M3/M4 接入 |
 | `credentials.rs` | 已有 | Windows 凭据管理器 + 内存实现 |
 | `logging.rs` | 已有最小版 | 分级日志、轮转、panic 记录（见 §6） |
 | `platform/`（或 `ui/` 内薄封装） | 新增 | rfd 对话框、拖入路径、剪贴板、资源管理器打开日志/定位文件 |
@@ -90,10 +90,10 @@ flowchart TB
 | `src/launch.rs` | 数据目录解析、自动化场景启动 |
 | `src/assets.rs` | 图标等内嵌资源 |
 | `src/logging.rs` | 日志（`%LOCALAPPDATA%\RemoteFileManager\logs\app.log`） |
-| `src/config/` | `paths.rs`、`profile.rs`、`store.rs`：`profiles.json` 读写 |
+| `src/config/` | `paths.rs`、`profile.rs`、`store.rs`、`settings.rs`：`profiles.json` 与 `settings.json` 读写 |
 | `src/credentials.rs` | keyring 凭据存储 + 内存测试实现 |
 | `src/ssh/` | `service.rs`（连接引擎/运行时/通道）、`known_hosts.rs`、`auth.rs`、`test_server.rs`、`engine_tests.rs` |
-| `src/ui/` | `state.rs`、`palette.rs`、`widgets.rs`、`home.rs`、`connect_dialog.rs`、`hostkey.rs`、`remote.rs`、`overlays.rs` |
+| `src/ui/` | `state.rs`、`palette.rs`、`widgets.rs`、`home.rs`、`connect_dialog.rs`、`hostkey.rs`、`remote.rs`（远程视图与交互）、`files.rs`（远程浏览纯状态与格式化）、`overlays.rs`（右键菜单、删除确认） |
 | `scripts/check-exe.ps1` | Release 独立 exe 门禁（非系统导入 = 0、同目录 DLL = 0） |
 | `scripts/e2e-m1b.ps1` | 连接闭环端到端自动化脚本（截图输出到 `docs/screenshots/`，已被忽略） |
 | `.github/workflows/ci.yml` | CI：fmt / clippy / test / release / 独立 exe 门禁 / `cargo audit` |
@@ -121,7 +121,7 @@ flowchart TB
 ### 3.3 通信约定
 
 - **方向**：命令入（UI → 后台，非阻塞 `send`），事件出（后台 → UI，`try_recv_event`）；UI 的 25 ms 定时器统一 drain 各子系统事件。按子系统划分 `Command`/`Event`（`ssh`、`sftp`、`transfer`），不引入全局事件总线。
-- **请求-响应**：请求带 `request_id: u64`（如 `FsCommand::{ListDir, Mkdir, Rename, Delete}` ↔ `FsEvent::{DirListed, OpFailed, ...}`）；UI 按 id 与目录代次丢弃过期结果，解决快速连续导航的竞态。
+- **请求-响应**：请求带 `request_id: u64`（`FsCommand::{Attach, Detach, ListDir, CreateFolder, Rename, Delete}` ↔ `FsEvent::{Listed, ListFailed, FolderCreated, FolderCreateFailed, Renamed, RenameFailed, DeleteItem, DeleteFinished}`）；UI 按 `request_id` 丢弃过期结果，解决快速连续导航的竞态。
 - **用户决策流程**：后台发带 `id` 的 `Prompt` 事件，UI 发带同一 `id` 的回复命令（主机指纹；将来的同名冲突对话框）；取消/超时语义随事件定义。
 - **进度**：每任务 ≤10 次/秒，同 id 只保留最新值；传输速度约 0.5 s 采样后在 UI 侧聚合。
 - **错误模型**：统一为"稳定分类 `kind()` + 阶段 `stage()` + 中文 `user_message()`"（现有 `ConnectError` 模式推广到 Fs/Transfer 错误）；日志记录分类与安全上下文，不记录凭据。
@@ -150,7 +150,7 @@ flowchart TB
 
 ### 4.4 配置与凭据存储
 - `%APPDATA%\RemoteFileManager\profiles.json`：`{"version":1,"profiles":[...]}`；version 不匹配视为不可用；不含密码/口令/私钥内容；写入为同目录 `.tmp` + rename 原子替换；复制配置不复制已保存凭据；删除配置同步删除凭据。
-- `settings.json`（M4）：窗口、列宽、排序、隐藏文件、传输面板高度与开合、上次连接、上次下载目录等界面偏好，同样原子写入与版本字段。
+- `settings.json`：`{"version":1,"show_hidden":true,"sort":{"column":"name|size|modified|permission","ascending":true},"column_widths":{"name":400,"size":92,"modified":136,"permission":108,"kind":88},"last_download_dir":null}`；与 profiles 相同的原子写入、版本校验与损坏备份（`.bak`，已存在则追加时间戳）逻辑。列宽读取时钳制在 48–1200 px；排序、隐藏文件、列宽在交互后立即写入。窗口位置、传输面板高度与开合、上次连接等其余偏好随 M3/M4 接入。
 - 配置损坏/不可读时不覆盖原文件：M1~M3 启动时自动改名为 `.bak` 并提示；M4 起改为先弹出启动恢复对话框，用户选择"备份并重建"才改名（见 §5）。
 - Windows 凭据管理器服务名 `RemoteFileManager`，账号 `<profile-id>:password` / `<profile-id>:passphrase`；选择"记住"且留空表示保持已保存，不勾选"记住"则删除已保存凭据；Windows 上 `keyring` 仅编译 `keyring-core` + `windows-native-keyring-store`。
 
@@ -158,6 +158,17 @@ flowchart TB
 - 密码认证：有已保存密码 → 直接连接；否则打开预填连接对话框。
 - 私钥认证：有已保存口令 → 直接连接；无已保存口令 → 直接以无口令尝试（不弹框）；仅当失败原因为"需要口令 / 口令错误 / 已保存凭据缺失"时，自动打开预填连接对话框并在表单错误区显示原因（口令框聚焦）。
 - 其余错误：首页来源 → Toast，对话框来源 → 对话框内错误。
+
+### 4.6 远程浏览与文件操作
+- **状态与渲染分离**：`ui/files.rs` 的 `RemoteBrowser` 是纯状态（路径与历史、条目、可见行、选区、过滤、排序、行内编辑、删除批次），不依赖 GPUI，可单测；`ui/remote.rs` 负责命令发送、事件折叠与渲染。列表用 `uniform_list` 虚拟滚动（行高 28 px）。
+- **路径跳转先验证再切换**：路径栏输入绝对路径或 `~` 后，先以 probe 请求列举目标目录；成功才切换当前目录、压入历史并清空过滤；失败只显示路径输入框红框与 Toast，停留在原目录与原列表。
+- **防竞态**：每次列举带新的 `request_id`；`RemoteBrowser` 只接受当前挂起请求的响应，其余丢弃。
+- **可见行与选区**：条目按"文件夹（含指向目录的符号链接）优先 → 排序列方向（名称升/降序，其余列升/降序）→ 同值按名称升序"排序；隐藏文件与过滤只影响可见行；选区限定为可见条目，过滤/刷新/删除后自动剔除不可见项。
+- **列宽拖拽**：表头每个列表头右侧有 6 px 拖拽柄（位于单元格内右侧，热区不越出单元格）；释放时若宽度变化则立即写入 `settings.json`。
+- **新建文件夹**：`CreateFolder` 在服务端从 `新建文件夹` 起尝试，若已存在则依次尝试 `新建文件夹 (2)`、`(3)`…（OpenSSH 对已存在目录返回通用 `FAILURE`，服务端重新 `stat` 确认冲突后换名）；成功后 UI 插入占位行（大小/时间/权限未知，待刷新补齐）并立即进入行内命名；Esc 仅退出命名并保留已创建的文件夹，改名确认走 `Rename`。
+- **重命名**：行内编辑；校验名称（非空、不含 `/`、不为 `.`/`..`）；服务端在 `rename` 前检查目标是否存在并返回 `AlreadyExists`；成功后原地更新行、选区与锚点；失败原因显示在行内输入框下方，Esc 取消恢复原名。
+- **删除**：确认框列出条目；确认后为每一项发独立 `Delete` 请求并以 `DeleteItem` 逐项回报：成功立即从列表与选区移除并计数，失败项保留在列表中并记录原因，`DeleteFinished` 汇总后以一条错误 Toast 列出失败项与原因（部分失败不阻塞成功项）。删除期间对应行显示进行态。
+- **原生对话框**：上传文件/文件夹、下载目录选择均通过后台线程 `rfd`（主线程 `set_parent`）完成，结果经 channel 回 UI；期间工具栏操作禁用。下载目录写入 `last_download_dir`；传输引擎在 M3 接入，当前仅记忆目录并提示传输将在后续版本提供。
 
 ## 5. 崩溃恢复与启动恢复
 
@@ -183,7 +194,7 @@ flowchart TB
 - **不记录**：密码、口令、令牌、私钥内容、文件内容；默认不记每次进度或每次点击，避免日志膨胀。
 - **轮转**：写入前检查文件大小（如 1~2 MiB），超过则 `app.log → app.log.1`、依次保留 3 份；单文件追加由进程内互斥锁串行化。
 - **降级**：写日志失败（磁盘满、无权限等）不得影响主流程，也不得导致 panic；行内换行符替换为空格，保证一条事件一行。
-- M4 与画板 14 的「打开日志文件夹」「复制错误信息」配合；当前最小版仅接入 SSH 连接/指纹事件，其余随 M2/M4 补齐。
+- M4 与画板 14 的「打开日志文件夹」「复制错误信息」配合；当前已接入 SSH 连接/指纹与 SFTP 目录/文件操作失败记录，其余随 M4 补齐。
 
 ## 7. 依赖与许可
 
@@ -212,7 +223,7 @@ flowchart TB
 | 主题 | 实测结果 |
 |---|---|
 | 体积与独立运行 | 单 exe 不依赖 Rust 运行时、同目录 0 DLL；`+crt-static` 消除 `VCRUNTIME140.dll` 依赖（+约 1% 体积）；系统基线 Windows 10 1903+ / Windows 11（`icuuc.dll`） |
-| 当前 Release 构建 | `RFM.exe` 约 24.48 MiB（25,670,656 B，`strip = "symbols"` + `lto = "thin"` + `codegen-units = 1`），27 个导入全为系统 DLL，`check-exe.ps1` STANDALONE OK；全新构建约 7 分钟 |
+| 当前 Release 构建 | `RFM.exe` 约 25.44 MiB（26,675,200 B，`strip = "symbols"` + `lto = "thin"` + `codegen-units = 1`），27 个导入全为系统 DLL，`check-exe.ps1` STANDALONE OK；全新构建约 7 分钟 |
 | 虚拟表格（1 万行） | 每帧仅渲染约 14 行；打开 15–17 ms、排序 ≤4.5 ms、过滤 ≤1.4 ms、滚动中位 144 FPS；内存 58–62 MB WS（1k 与 10k 仅差约 1 MB） |
 | 主题与中文 | RFM Light 浅色主题与设计 token；`Microsoft YaHei UI` + `Cascadia Mono` 中文显示；Input/Textarea 中文键入、粘贴与真实微软拼音 IME 组合输入正常；预置主题 + 字体探测把 `gpui_kit::init` 从 270–416 ms 降到 3.5–5.7 ms；热启动快档 0.17–0.25 s / 慢档 0.67–0.82 s（全新系统首次冷启动 1.27–2.49 s） |
 | 原生对话框与拖入 | `rfd 0.18.0` 后台线程 + mpsc 回主线程；GPUI 0.3.0 原生 OLE `CF_HDROP` → `ExternalPaths`，真实资源管理器拖入/取消正常 |
@@ -286,7 +297,7 @@ cargo audit --no-fetch
 6. **回归**：`fmt / clippy -D warnings / test / release build / check-exe / cargo audit`；涉及界面的补 e2e 脚本或截图核对（`scripts/e2e-*.ps1`）。
 7. **更新文档**：`architecture.md` 模块表/约定；非显而易见的取舍写 `design-notes.md`；由用户决定是否提交。
 
-示例（M2"打开目录"）：`ui` 发 `FsCommand::ListDir{request_id, path}` → `sftp/` 在 `rfm-ssh` 运行时经控制连接执行 `read_dir` → `FsEvent::DirListed{request_id, entries}` → UI 状态折叠并渲染表格；M3 传输同理走 `transfer/` 的队列与事件。
+示例（"打开目录"）：`ui` 发 `FsCommand::ListDir{request_id, path}` → `sftp/` 在 `rfm-ssh` 运行时经控制连接执行 `read_dir` → `FsEvent::Listed{request_id, path, entries}` → UI 状态折叠并渲染表格；M3 传输同理走 `transfer/` 的队列与事件。
 
 ### 界面与范围变更流程
 
