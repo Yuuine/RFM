@@ -17,18 +17,25 @@
 
 mod paths;
 mod profile;
+mod settings;
 mod store;
 
 #[allow(unused_imports)] // re-exported for the UI layer (M1b); unused until then
 pub use paths::{
     APP_DIR_NAME, LOG_FILE_NAME, PROFILES_BACKUP_FILE_NAME, PROFILES_FILE_NAME, PathError,
-    default_data_dir, default_known_hosts_path, default_local_data_dir, default_log_path,
-    default_profiles_path, logs_dir, resolve_data_dir, resolve_local_data_dir,
+    SETTINGS_BACKUP_FILE_NAME, SETTINGS_FILE_NAME, default_data_dir, default_known_hosts_path,
+    default_local_data_dir, default_log_path, default_profiles_path, default_settings_path,
+    logs_dir, resolve_data_dir, resolve_local_data_dir,
 };
 #[allow(unused_imports)] // re-exported for the UI layer (M1b); unused until then
 pub use profile::{
     AuthMethod, AuthMethodKind, DEFAULT_SSH_PORT, PROFILES_FORMAT_VERSION, Profile, ProfileDraft,
     ProfileField, ProfileId, ValidatedProfile, ValidationErrors, format_endpoint,
+};
+#[allow(unused_imports)] // re-exported for the UI layer (M2); unused until then
+pub use settings::{
+    ColumnWidths, SETTINGS_FORMAT_VERSION, Settings, SettingsError, SettingsStore, SortColumn,
+    SortPreference,
 };
 #[allow(unused_imports)] // re-exported for the UI layer (M1b); unused until then
 pub use store::{DeleteOutcome, ProfileStore, SecretInput, StoreError, StoreNotice, write_atomic};

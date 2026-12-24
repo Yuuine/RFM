@@ -16,8 +16,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::config::{
-    LOG_FILE_NAME, PROFILES_FILE_NAME, PathError, default_known_hosts_path, default_log_path,
-    default_profiles_path,
+    LOG_FILE_NAME, PROFILES_FILE_NAME, PathError, SETTINGS_FILE_NAME, default_known_hosts_path,
+    default_log_path, default_profiles_path, default_settings_path,
 };
 
 /// Environment variable equivalent to `--data-dir <DIR>` (automation only).
@@ -32,6 +32,8 @@ pub struct AppPaths {
     pub data_dir: PathBuf,
     /// Connection profiles file.
     pub profiles_path: PathBuf,
+    /// User interface preferences file.
+    pub settings_path: PathBuf,
     /// Application-managed OpenSSH-compatible `known_hosts`.
     pub known_hosts_path: PathBuf,
     /// Application log file.
@@ -54,6 +56,7 @@ impl AppPaths {
                 Ok(Self {
                     data_dir,
                     profiles_path,
+                    settings_path: default_settings_path()?,
                     known_hosts_path: default_known_hosts_path()?,
                     log_path: default_log_path()?,
                 })
@@ -67,6 +70,7 @@ impl AppPaths {
         Self {
             data_dir: dir.to_path_buf(),
             profiles_path: dir.join(PROFILES_FILE_NAME),
+            settings_path: dir.join(SETTINGS_FILE_NAME),
             known_hosts_path: dir.join(KNOWN_HOSTS_FILE_NAME),
             log_path: dir.join("logs").join(LOG_FILE_NAME),
         }
@@ -155,6 +159,7 @@ mod tests {
         let paths = AppPaths::resolve(Some(dir)).unwrap();
         assert_eq!(paths.data_dir, dir);
         assert_eq!(paths.profiles_path, dir.join("profiles.json"));
+        assert_eq!(paths.settings_path, dir.join("settings.json"));
         assert_eq!(paths.known_hosts_path, dir.join("known_hosts"));
         assert_eq!(paths.log_path, dir.join("logs").join("app.log"));
         assert_eq!(AppPaths::under(dir), paths);
@@ -164,6 +169,7 @@ mod tests {
     fn default_layout_uses_the_production_directories() {
         let paths = AppPaths::resolve(None).unwrap();
         assert_eq!(paths.profiles_path, default_profiles_path().unwrap());
+        assert_eq!(paths.settings_path, default_settings_path().unwrap());
         assert_eq!(paths.known_hosts_path, default_known_hosts_path().unwrap());
         assert_eq!(paths.log_path, default_log_path().unwrap());
         assert_eq!(
@@ -175,6 +181,7 @@ mod tests {
             paths.known_hosts_path.parent(),
             Some(paths.data_dir.as_path())
         );
+        assert_eq!(paths.settings_path.parent(), Some(paths.data_dir.as_path()));
     }
 
     #[test]
