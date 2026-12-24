@@ -234,6 +234,19 @@ pub fn format_local_minute(unix_secs: i64, offset_secs: i64) -> String {
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}")
 }
 
+/// Formats Unix seconds as local `HH:MM:SS` using `offset_secs` (seconds east
+/// of UTC) for the log console.
+pub fn format_local_clock(unix_secs: u64, offset_secs: i64) -> String {
+    let local = unix_secs as i64 + offset_secs;
+    let secs = local.rem_euclid(86_400);
+    format!(
+        "{:02}:{:02}:{:02}",
+        secs / 3_600,
+        (secs % 3_600) / 60,
+        secs % 60
+    )
+}
+
 /// Text shown in the home connection list: the stored UTC timestamp rendered
 /// in local time as `YYYY-MM-DD HH:MM`, or `从未连接` when absent/unreadable.
 pub fn format_last_used(last_used_at: Option<&str>, offset_secs: i64) -> String {
@@ -1252,6 +1265,14 @@ mod tests {
         };
         assert!(info.reason.user_message().contains("服务器长时间无响应"));
         assert_eq!(ui.screen, Screen::Home);
+    }
+
+    #[test]
+    fn local_clock_formats_hh_mm_ss_with_offset() {
+        assert_eq!(format_local_clock(0, 0), "00:00:00");
+        assert_eq!(format_local_clock(3_661, 0), "01:01:01");
+        assert_eq!(format_local_clock(0, 8 * 3_600), "08:00:00");
+        assert_eq!(format_local_clock(0, -5 * 3_600), "19:00:00");
     }
 
     #[test]

@@ -17,7 +17,7 @@ use gpui_kit::*;
 use crate::app::{AppShell, MenuAction, MenuKind};
 use crate::assets::ExtraIcon;
 use crate::ui::palette::*;
-use crate::ui::state::{Screen, ToastKind};
+use crate::ui::state::ToastKind;
 use crate::ui::widgets::*;
 
 impl AppShell {
@@ -28,12 +28,12 @@ impl AppShell {
             return div().into_any_element();
         }
         let view = cx.entity();
-        let remote = matches!(self.ui.screen, Screen::Remote(_));
-        let bottom = if remote {
-            STATUS_BAR_HEIGHT + 12.0
+        let log_height = if self.log_console.open {
+            self.log_console.height
         } else {
-            24.0
+            0.0
         };
+        let bottom = STATUS_BAR_HEIGHT + log_height + 12.0;
         let toasts = self.toasts.items().iter().map(|toast| {
             let (icon, color) = match toast.kind {
                 ToastKind::Success => (IconName::CircleCheck, SUCCESS),

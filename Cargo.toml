@@ -65,6 +65,10 @@ rfd = { version = "=0.18.0", default-features = false }
 # `YYYY-MM-DD HH:MM` in local time). Already in the tree.
 time = { version = "=0.3.55", features = ["local-offset"] }
 
+# Raw engine logs from russh / russh-sftp (`log` facade). Same exact version
+# already in Cargo.lock; bridged into app.log only.
+log = "=0.4.35"
+
 [profile.release]
 # Single-exe distribution (US-704 AC2: exe <= 25 MiB). Quality order is
 # light > low latency > stable, so the release profile trades build time for a

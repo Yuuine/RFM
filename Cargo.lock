@@ -6286,6 +6286,7 @@ dependencies = [
  "gpui",
  "gpui-kit",
  "keyring",
+ "log",
  "rfd",
  "russh",
  "russh-sftp",

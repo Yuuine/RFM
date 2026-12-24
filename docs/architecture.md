@@ -70,7 +70,7 @@ flowchart TB
 | `transfer/` | M3 新增 | 传输通道、任务队列、并发 2、续传、冲突、进度与速度聚合 |
 | `config/` | 已有 profiles / settings | `profiles.json`、`settings.json` 原子读写与损坏检测；窗口与传输面板偏好随 M3/M4 接入 |
 | `credentials.rs` | 已有 | Windows 凭据管理器 + 内存实现 |
-| `logging.rs` | 已有最小版 | 分级日志、轮转、panic 记录（见 §6） |
+| `logging.rs` | 已有基础版 | 分级日志、内存环形缓冲、轮转/panic 记录（见 §6） |
 | `platform/`（或 `ui/` 内薄封装） | 新增 | rfd 对话框、拖入路径、剪贴板、资源管理器打开日志/定位文件 |
 | 看守进程 | M4 新增 | 同一 exe 的隐藏模式 `--crash-guard <pid>`，见 §5 |
 
@@ -93,7 +93,7 @@ flowchart TB
 | `src/config/` | `paths.rs`、`profile.rs`、`store.rs`、`settings.rs`：`profiles.json` 与 `settings.json` 读写 |
 | `src/credentials.rs` | keyring 凭据存储 + 内存测试实现 |
 | `src/ssh/` | `service.rs`（连接引擎/运行时/通道）、`known_hosts.rs`、`auth.rs`、`test_server.rs`、`engine_tests.rs` |
-| `src/ui/` | `state.rs`、`palette.rs`、`widgets.rs`、`home.rs`、`connect_dialog.rs`、`hostkey.rs`、`remote.rs`（远程视图与交互）、`files.rs`（远程浏览纯状态与格式化）、`overlays.rs`（右键菜单、删除确认） |
+| `src/ui/` | `state.rs`、`palette.rs`、`widgets.rs`、`home.rs`、`connect_dialog.rs`、`hostkey.rs`、`remote.rs`（远程视图与交互）、`files.rs`（远程浏览纯状态与格式化）、`log_console.rs`（全局状态栏与日志台）、`overlays.rs`（右键菜单、删除确认） |
 | `scripts/check-exe.ps1` | Release 独立 exe 门禁（非系统导入 = 0、同目录 DLL = 0） |
 | `scripts/e2e-m1b.ps1` | 连接闭环端到端自动化脚本（截图输出到 `docs/screenshots/`，已被忽略） |
 | `.github/workflows/ci.yml` | CI：fmt / clippy / test / release / 独立 exe 门禁 / `cargo audit` |
@@ -188,13 +188,18 @@ flowchart TB
 保留自研 `AppLog`（不引入 `tracing` 整套依赖），目标是收到用户反馈的 `app.log` 就能定位问题：
 
 - **位置**：`%LOCALAPPDATA%\RemoteFileManager\logs\app.log`；`--data-dir` 时写入 `<dir>\logs\app.log`。
-- **格式**：`<RFC3339 UTC> [级别] [模块] 消息`，级别 `ERROR / WARN / INFO / DEBUG`；消息用 `event=... key=value` 便于 grep（如 `[ERROR] [ssh] event=failed stage=auth kind=...`）。
-- **级别与开关**：默认 `INFO`；排查时用环境变量 `RFM_LOG=debug` 打开细节（目录/传输/UI 动作）；固定优先级规则写清楚，错误日志始终记录。
-- **记录范围**：启动（版本、系统、数据目录）与正常退出；连接各阶段结果（带可读错误文本，不只 kind）；主机指纹事件；目录/文件操作失败；传输任务失败/重试/取消/续传；配置损坏与恢复动作、凭据读写失败、主题/字体降级、对话框校验失败；panic 与看守进程检测到的异常退出。
+- **格式**：`<RFC3339 UTC> [级别] [模块] 消息`，级别 `ERROR / WARN / INFO / DEBUG`；应用事件消息统一为原始结构化行 `event=<名称> key=value ...`（由 `raw_event()` 生成；值含空白、`=`、引号或反斜杠时用双引号包裹并转义），便于 grep 且无需为每条事件编写中文文案（如 `[ERROR] [connect] event=failed host=192.0.2.10:22 stage=connecting kind=connection_refused`）。错误事件只记录 `kind` / `stage` 等稳定字段；中文 `user_message()` 仅用于 Toast / 对话框，不写入日志。
+- **级别**：`LogLevel` 顺序 `Error < Warn < Info < Debug`，文件与日志台均使用英文标记（`ERROR/WARN/INFO/DEBUG`），日志台按等级着色。
+- **级别与开关**：默认记录 `INFO` 及以上应用事件与 `WARN`/`ERROR` 第三方库日志；设置 `RFM_LOG=debug` 后，`AppLog` 额外接收 `DEBUG` 应用事件，`log` 桥接器把 `russh` / `russh-sftp` 的级别上限提高到 `DEBUG`（含 `INFO`，不含 `TRACE`）。错误始终记录；`DEBUG` 过滤在 `AppLog::log` / `record` 内统一执行。
+- **记录范围**：启动（版本）；连接生命周期（`connecting` / `connected` / `failed` / `disconnected`）；主机指纹事件（`matched` / `unknown_prompt` / `trusted_saved` / `unknown_cancelled` / `changed_prompt` / `changed_accepted` / `changed_rejected` / `store_error` / `lookup_error`）；目录读取与文件操作（`op_failed`、`folder_created`、`renamed`、`delete_finished`）的成功与失败；配置损坏备份（`config_recovered`）；后续传输任务失败/重试/取消/续传；与 M4 panic / 看守进程配合。
+- **写入路径与来源边界**：
+  - `AppLog::record(level, module, message)`：写文件并追加到日志台内存缓冲。用于应用层原始事件，由 SSH 引擎、SFTP 服务和 `AppShell` 在事件源头直接记录（UI 层不再拼中文日志）。
+  - `AppLog::log(level, module, message)`：只写文件，不进入日志台。用于第三方库原始日志的 `log` crate 桥接器：仅接收 target 为 `russh` / `russh::*` / `russh_sftp` / `russh_sftp::*` 的记录，模块名使用 target，默认上限 `Warn`，`RFM_LOG=debug` 时上限 `Debug`；即使开启 debug 也不会挤占日志台的 500 条缓冲。
+- **内存缓冲（日志台）**：`AppLog` 持有共享的 `LogBuffer`（`Arc<Mutex<VecDeque<LogEntry>>>`，容量 500，超出丢最旧；`seq` 单调递增）；`LogEntry { seq, time_secs, level, module, message }`。UI 每 25 ms 轮询按 `last_seen_seq` 增量取新条目到日志台状态；清空只清 UI 列表并推进游标，不修改 `app.log`。日志台为易失性会话视图，不读取历史文件、不持久化。`AppLog` 由 `AppServices` 创建后共享给 SSH、SFTP 服务与 `AppShell`；`AppServices::open` 安装一次性的 `log` 全局桥接器（不新增依赖包，`log = "=0.4.35"` 已在依赖树中）。
 - **不记录**：密码、口令、令牌、私钥内容、文件内容；默认不记每次进度或每次点击，避免日志膨胀。
 - **轮转**：写入前检查文件大小（如 1~2 MiB），超过则 `app.log → app.log.1`、依次保留 3 份；单文件追加由进程内互斥锁串行化。
 - **降级**：写日志失败（磁盘满、无权限等）不得影响主流程，也不得导致 panic；行内换行符替换为空格，保证一条事件一行。
-- M4 与画板 14 的「打开日志文件夹」「复制错误信息」配合；当前已接入 SSH 连接/指纹与 SFTP 目录/文件操作失败记录，其余随 M4 补齐。
+- M4 与画板 14 的「打开日志文件夹」「复制错误信息」配合；当前已接入原始连接生命周期、主机指纹、SFTP 目录/文件操作与第三方库桥接日志，轮转、panic 与看守进程随 M4 补齐。
 
 ## 7. 依赖与许可
 
@@ -210,6 +215,7 @@ flowchart TB
 | `serde` / `serde_json` | 1.0.230 / =1.0.157 | MIT OR Apache-2.0 | 配置序列化 |
 | `uuid` | =1.30.0 | Apache-2.0 / MIT | 连接配置 ID（v4） |
 | `time` | =0.3.55 | MIT OR Apache-2.0 | 本地时间显示（`local-offset`） |
+| `log` | =0.4.35 | MIT OR Apache-2.0 | 第三方库（`russh` / `russh-sftp`）原始日志桥接；原已在依赖树中 |
 | `windows` | 0.101（按需） | MIT OR Apache-2.0 | P1 OLE 拖出等原生能力，当前未引入 |
 
 - 许可策略：仅允许 MIT / Apache-2.0 / BSD 类宽松许可；禁止引入 GPL/AGPL（除非单独决策）。

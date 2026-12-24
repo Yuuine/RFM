@@ -61,7 +61,7 @@ use crate::config::{
     default_log_path, format_endpoint, system_clock,
 };
 use crate::credentials::{CredentialKind, CredentialStore};
-use crate::logging::AppLog;
+use crate::logging::{AppLog, LogLevel, raw_event};
 
 use super::auth::{self, KeyError, KeyErrorKind};
 use super::known_hosts::{self, KnownHostStatus};
@@ -122,7 +122,7 @@ pub enum ConnectStage {
 }
 
 impl ConnectStage {
-    /// Short label for logs and UI details (Simplified Chinese).
+    /// Short label for UI details (Simplified Chinese).
     pub fn label(&self) -> &'static str {
         match self {
             ConnectStage::Preparing => "准备连接",
@@ -130,6 +130,17 @@ impl ConnectStage {
             ConnectStage::HostKey => "主机密钥校验",
             ConnectStage::Authenticating => "身份认证",
             ConnectStage::OpeningSftp => "打开 SFTP 会话",
+        }
+    }
+
+    /// Stable snake_case name for raw log events.
+    pub fn name(&self) -> &'static str {
+        match self {
+            ConnectStage::Preparing => "preparing",
+            ConnectStage::Connecting => "connecting",
+            ConnectStage::HostKey => "host_key",
+            ConnectStage::Authenticating => "authenticating",
+            ConnectStage::OpeningSftp => "opening_sftp",
         }
     }
 }
@@ -659,6 +670,9 @@ pub struct SshServiceConfig {
     pub known_hosts_path: PathBuf,
     /// Application log path for security events; `None` disables logging.
     pub log_path: Option<PathBuf>,
+    /// Shared application logger (with the console buffer); takes precedence
+    /// over `log_path` when set.
+    pub log: Option<AppLog>,
     /// Timestamp source for log lines (injectable for tests).
     pub clock: Arc<dyn Clock>,
     /// Credential store used by [`ConnectCredential::Saved`].
@@ -685,6 +699,7 @@ impl SshServiceConfig {
         Self {
             known_hosts_path: known_hosts_path.into(),
             log_path,
+            log: None,
             clock: system_clock(),
             credentials: None,
             connect_timeout: Duration::from_secs(15),
@@ -707,6 +722,12 @@ impl SshServiceConfig {
     /// Attaches the credential store used for `ConnectCredential::Saved`.
     pub fn with_credentials(mut self, credentials: Arc<dyn CredentialStore>) -> Self {
         self.credentials = Some(credentials);
+        self
+    }
+
+    /// Uses a shared logger (file + console buffer).
+    pub fn with_log(mut self, log: AppLog) -> Self {
+        self.log = Some(log);
         self
     }
 
@@ -798,10 +819,12 @@ impl SshService {
     /// runtime and the worker task. Does not touch the network.
     pub fn new(config: SshServiceConfig) -> Result<Self, SshServiceError> {
         let runtime = ssh_runtime()?;
-        let log = config
-            .log_path
-            .clone()
-            .map(|path| AppLog::new(path, config.clock.clone()));
+        let log = config.log.clone().or_else(|| {
+            config
+                .log_path
+                .clone()
+                .map(|path| AppLog::new(path, config.clock.clone()))
+        });
         let worker_config = WorkerConfig {
             known_hosts_path: config.known_hosts_path,
             log,
@@ -922,9 +945,10 @@ enum Wake {
     SessionEnded(DisconnectReason),
 }
 
-fn log_line(log: &Option<AppLog>, category: &str, message: &str) {
+/// Records a raw SSH event for both `app.log` and the in-app log console.
+fn record_line(log: &Option<AppLog>, level: LogLevel, category: &str, message: &str) {
     if let Some(log) = log {
-        let _ = log.event(category, message);
+        let _ = log.record(level, category, message);
     }
 }
 
@@ -981,14 +1005,16 @@ async fn run_worker(
                     let _ = event_tx.send(Event::StateChanged(ConnectionState::Disconnecting));
                     let info = session.info.clone();
                     close_session(session).await;
-                    log_line(
+                    record_line(
                         &config.log,
+                        LogLevel::Info,
                         "connect",
-                        &format!(
-                            "event=disconnected host={}:{} reason={}",
-                            info.host,
-                            info.port,
-                            DisconnectReason::ReplacedByNewConnection.kind()
+                        &raw_event(
+                            "disconnected",
+                            &[
+                                ("host", &format_endpoint(&info.host, info.port)),
+                                ("reason", DisconnectReason::ReplacedByNewConnection.kind()),
+                            ],
                         ),
                     );
                     let _ = event_tx.send(Event::Disconnected(DisconnectedInfo {
@@ -998,6 +1024,15 @@ async fn run_worker(
                         reason: DisconnectReason::ReplacedByNewConnection,
                     }));
                 }
+                record_line(
+                    &config.log,
+                    LogLevel::Info,
+                    "connect",
+                    &raw_event(
+                        "connecting",
+                        &[("host", &format_endpoint(&request.host, request.port))],
+                    ),
+                );
                 let _ = event_tx.send(Event::StateChanged(ConnectionState::Connecting));
                 let gate = Arc::new(HostKeyGate::new());
                 let ctx = ConnectContext {
@@ -1034,14 +1069,16 @@ async fn run_worker(
                     let _ = event_tx.send(Event::StateChanged(ConnectionState::Disconnecting));
                     let info = session.info.clone();
                     close_session(session).await;
-                    log_line(
+                    record_line(
                         &config.log,
+                        LogLevel::Info,
                         "connect",
-                        &format!(
-                            "event=disconnected host={}:{} reason={}",
-                            info.host,
-                            info.port,
-                            DisconnectReason::UserRequested.kind()
+                        &raw_event(
+                            "disconnected",
+                            &[
+                                ("host", &format_endpoint(&info.host, info.port)),
+                                ("reason", DisconnectReason::UserRequested.kind()),
+                            ],
                         ),
                     );
                     let _ = event_tx.send(Event::Disconnected(DisconnectedInfo {
@@ -1070,12 +1107,13 @@ async fn run_worker(
                             home_dir: info.home_dir.clone(),
                             sftp: parts.sftp.clone(),
                         });
-                        log_line(
+                        record_line(
                             &config.log,
+                            LogLevel::Info,
                             "connect",
-                            &format!(
-                                "event=connected host={}:{} algorithm=n/a",
-                                info.host, info.port
+                            &raw_event(
+                                "connected",
+                                &[("host", &format_endpoint(&info.host, info.port))],
                             ),
                         );
                         let _ = event_tx.send(Event::Connected(info));
@@ -1088,15 +1126,20 @@ async fn run_worker(
                         });
                     }
                     Ok(Err(error)) => {
-                        log_line(
+                        record_line(
                             &config.log,
+                            LogLevel::Error,
                             "connect",
-                            &format!(
-                                "event=failed host={}:{} stage={} kind={}",
-                                attempt.ctx.host,
-                                attempt.ctx.port,
-                                error.stage().label(),
-                                error.kind()
+                            &raw_event(
+                                "failed",
+                                &[
+                                    (
+                                        "host",
+                                        &format_endpoint(&attempt.ctx.host, attempt.ctx.port),
+                                    ),
+                                    ("stage", error.stage().name()),
+                                    ("kind", error.kind()),
+                                ],
                             ),
                         );
                         let _ = event_tx.send(Event::ConnectFailed(ConnectFailure::new(
@@ -1109,12 +1152,20 @@ async fn run_worker(
                         // The connect task panicked or was cancelled unexpectedly.
                         let error =
                             ConnectError::Transport(format!("连接任务异常结束：{join_error}"));
-                        log_line(
+                        record_line(
                             &config.log,
+                            LogLevel::Error,
                             "connect",
-                            &format!(
-                                "event=failed host={}:{} kind=task_join_error",
-                                attempt.ctx.host, attempt.ctx.port
+                            &raw_event(
+                                "failed",
+                                &[
+                                    (
+                                        "host",
+                                        &format_endpoint(&attempt.ctx.host, attempt.ctx.port),
+                                    ),
+                                    ("stage", "connecting"),
+                                    ("kind", "task_join_error"),
+                                ],
                             ),
                         );
                         let _ = event_tx.send(Event::ConnectFailed(ConnectFailure::new(
@@ -1131,14 +1182,24 @@ async fn run_worker(
                 };
                 *lock(&active_sftp) = None;
                 let info = session.info;
-                log_line(
+                let level = match &reason {
+                    DisconnectReason::UserRequested | DisconnectReason::ReplacedByNewConnection => {
+                        LogLevel::Info
+                    }
+                    DisconnectReason::KeepaliveTimeout
+                    | DisconnectReason::Remote { .. }
+                    | DisconnectReason::Transport(_) => LogLevel::Warn,
+                };
+                record_line(
                     &config.log,
+                    level,
                     "connect",
-                    &format!(
-                        "event=disconnected host={}:{} reason={}",
-                        info.host,
-                        info.port,
-                        reason.kind()
+                    &raw_event(
+                        "disconnected",
+                        &[
+                            ("host", &format_endpoint(&info.host, info.port)),
+                            ("reason", reason.kind()),
+                        ],
                     ),
                 );
                 drop(session.sftp);
@@ -1724,7 +1785,18 @@ struct HostKeyHandler {
 
 impl HostKeyHandler {
     fn log_event(&self, event: &str, detail: &str) {
-        log_line(&self.log, "hostkey", &format!("event={event} {detail}"));
+        let level = match event {
+            "matched" => LogLevel::Debug,
+            "changed_prompt" | "changed_accepted" | "changed_rejected" => LogLevel::Warn,
+            "store_error" | "lookup_error" => LogLevel::Error,
+            _ => LogLevel::Info,
+        };
+        record_line(
+            &self.log,
+            level,
+            "hostkey",
+            &format!("event={event} {detail}"),
+        );
     }
 
     fn send_prompt(&self, algorithm: &str, fingerprint: &str, kind: HostKeyPromptKind) {

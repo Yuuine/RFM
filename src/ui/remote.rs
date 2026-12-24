@@ -28,7 +28,7 @@ use crate::ssh::ConnectionState;
 use crate::ui::files::{
     Column, CrumbKind, InlineEdit, InlineEditKind, ListOutcome, MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH,
     RemoteBrowser, breadcrumbs, display_name, format_entry_mode, format_entry_modified,
-    format_entry_size, selection_summary,
+    format_entry_size,
 };
 use crate::ui::home::click_position;
 use crate::ui::palette::*;
@@ -1823,7 +1823,7 @@ fn state_button(
         })
 }
 
-fn match_count(browser: &RemoteBrowser) -> String {
+pub(crate) fn match_count(browser: &RemoteBrowser) -> String {
     format!(
         "匹配 {} / 共 {} 项",
         browser.visible_len(),
@@ -2251,14 +2251,7 @@ impl AppShell {
             .child(sidebar)
             .child(main);
 
-        let status = self.render_status_bar(&session, &mono);
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .w_full()
-            .child(middle)
-            .child(status)
+        v_flex().flex_1().min_w_0().min_h_0().w_full().child(middle)
     }
 
     fn render_remote_toolbar(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -2932,78 +2925,6 @@ impl AppShell {
                     .text_color(rgb(TEXT_MUTED))
                     .child("错误码与原始信息已写入日志（不含凭据）"),
             )
-    }
-
-    /// Status bar (28 px, #F3F3F3): connection state + display name, current
-    /// path, item count and selection summary on the left.
-    fn render_status_bar(&self, session: &RemoteSession, mono: &SharedString) -> Div {
-        let disconnecting = self.ui.state == ConnectionState::Disconnecting;
-        let total = self.remote.total_len();
-        let selected = selection_summary(&self.remote);
-        let filter_text = self.remote.has_filter().then(|| match_count(&self.remote));
-        h_flex()
-            .items_center()
-            .w_full()
-            .h(px(STATUS_BAR_HEIGHT))
-            .flex_shrink_0()
-            .bg(rgb(BAR_BG))
-            .border_t_1()
-            .border_color(rgb(BORDER))
-            .pl(px(16.))
-            .pr(px(16.))
-            .gap(px(8.))
-            .child(dot(
-                7.,
-                if disconnecting {
-                    TEXT_DISABLED
-                } else {
-                    SUCCESS
-                },
-            ))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(TEXT))
-                    .whitespace_nowrap()
-                    .child(format!("已连接 {}", session.display_name)),
-            )
-            .child(
-                div()
-                    .ml(px(8.))
-                    .min_w_0()
-                    .font_family(mono.clone())
-                    .text_size(px(12.))
-                    .text_color(rgb(TEXT_SECONDARY))
-                    .whitespace_nowrap()
-                    .truncate()
-                    .child(self.remote.path.clone()),
-            )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(TEXT_SECONDARY))
-                    .whitespace_nowrap()
-                    .child(format!("· {total} 项")),
-            )
-            .when(!selected.is_empty(), |el| {
-                el.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .whitespace_nowrap()
-                        .child(format!("· {selected}")),
-                )
-            })
-            .when_some(filter_text, |el, text| {
-                el.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .whitespace_nowrap()
-                        .child(format!("· {text}")),
-                )
-            })
-            .child(div().flex_1())
     }
 }
 

@@ -33,11 +33,11 @@ use gpui_kit::*;
 
 use crate::config::{
     AuthMethod, AuthMethodKind, Profile, ProfileId, ProfileStore, SettingsStore, StoreNotice,
-    system_clock,
+    format_endpoint, system_clock,
 };
 use crate::credentials::{CredentialStore, KeyringCredentialStore, MemoryCredentialStore};
 use crate::launch::{AppPaths, AutomationScenario};
-use crate::logging::AppLog;
+use crate::logging::{AppLog, LogLevel, install_raw_log_bridge, raw_event};
 use crate::sftp::FsService;
 use crate::ssh::{
     ConnectCredential, ConnectRequest, ConnectedInfo, ConnectionState, DisconnectReason, Event,
@@ -46,6 +46,7 @@ use crate::ssh::{
 use crate::theme::APP_NAME;
 use crate::ui::connect_dialog::{ConnectDialog, DialogMode};
 use crate::ui::files::RemoteBrowser;
+use crate::ui::log_console::LogConsoleState;
 use crate::ui::palette::{TEXT, WHITE, WINDOW_HEIGHT, WINDOW_WIDTH};
 use crate::ui::remote::{RemoteDeleteConfirm, RemoteToolbarAction, RemoteUi};
 use crate::ui::state::{
@@ -82,6 +83,7 @@ pub struct AppServices {
     settings: SettingsStore,
     ssh: SshService,
     fs: FsService,
+    log: AppLog,
     store_notice: Option<StoreNotice>,
     settings_notice: Option<StoreNotice>,
 }
@@ -107,19 +109,22 @@ impl AppServices {
             credentials.clone(),
             clock.clone(),
         );
+        let log = AppLog::new(paths.log_path.clone(), clock.clone());
+        install_raw_log_bridge(log.clone());
         let config =
             SshServiceConfig::new(paths.known_hosts_path.clone(), Some(paths.log_path.clone()))
                 .with_clock(clock.clone())
-                .with_credentials(credentials);
+                .with_credentials(credentials)
+                .with_log(log.clone());
         let ssh = SshService::new(config).map_err(|error| error.user_message())?;
-        let fs = FsService::new(Some(AppLog::new(paths.log_path.clone(), clock.clone())))
-            .map_err(|error| error.user_message())?;
+        let fs = FsService::new(Some(log.clone())).map_err(|error| error.user_message())?;
         let (settings, settings_notice) = SettingsStore::open(paths.settings_path.clone(), clock);
         Ok(Self {
             store,
             settings,
             ssh,
             fs,
+            log,
             store_notice,
             settings_notice,
         })
@@ -211,6 +216,10 @@ pub struct AppShell {
     pub(crate) settings: SettingsStore,
     /// Background SFTP operations service.
     pub(crate) fs: FsService,
+    /// Shared application logger (file + in-memory console buffer).
+    pub(crate) log: AppLog,
+    /// Bottom status-bar log console drawer state.
+    pub(crate) log_console: LogConsoleState,
     /// Remote directory browser state (pure).
     pub(crate) remote: RemoteBrowser,
     /// Remote-view GPUI inputs, scroll state and editor handles.
@@ -250,6 +259,7 @@ impl AppShell {
             settings,
             ssh,
             fs,
+            log,
             store_notice,
             settings_notice,
         } = services;
@@ -312,6 +322,8 @@ impl AppShell {
             settings,
             ssh,
             fs,
+            log,
+            log_console: LogConsoleState::new(),
             remote,
             remote_ui,
             ui: ConnectionUi::new(),
@@ -335,13 +347,44 @@ impl AppShell {
         // A corrupt profiles.json was backed up and replaced: tell the user
         // once (US-106 AC3).
         if let Some(notice) = store_notice {
+            let backup = notice
+                .backup_path
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_default();
+            this.log_event(
+                LogLevel::Warn,
+                "config",
+                raw_event(
+                    "config_recovered",
+                    &[("file", "profiles.json"), ("backup", &backup)],
+                ),
+            );
             this.toasts
                 .push(ToastKind::Warning, notice.message, Instant::now());
         }
         if let Some(notice) = settings_notice {
+            let backup = notice
+                .backup_path
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_default();
+            this.log_event(
+                LogLevel::Warn,
+                "config",
+                raw_event(
+                    "config_recovered",
+                    &[("file", "settings.json"), ("backup", &backup)],
+                ),
+            );
             this.toasts
                 .push(ToastKind::Warning, notice.message, Instant::now());
         }
+        this.log_event(
+            LogLevel::Info,
+            "app",
+            raw_event("app_started", &[("version", env!("CARGO_PKG_VERSION"))]),
+        );
 
         if let Some(scenario) = scenario {
             this.apply_scenario(scenario, window, cx);
@@ -367,6 +410,9 @@ impl AppShell {
             changed = true;
         }
         if self.remote_ui.tick_loading_indicator(&self.remote) {
+            changed = true;
+        }
+        if self.poll_logs(cx) && self.log_console.open {
             changed = true;
         }
         if changed {
@@ -511,6 +557,18 @@ impl AppShell {
         if !self.ssh.connect(request) {
             self.ui.cancel_pending();
             let message = "无法启动连接：连接引擎不可用".to_string();
+            self.log_event(
+                LogLevel::Error,
+                "ssh",
+                raw_event(
+                    "failed",
+                    &[
+                        ("host", &format_endpoint(&profile.host, profile.port)),
+                        ("stage", "preparing"),
+                        ("kind", "engine_unavailable"),
+                    ],
+                ),
+            );
             match source {
                 ConnectSource::Home => {
                     self.toasts.push(ToastKind::Error, message, Instant::now());
@@ -795,6 +853,9 @@ impl AppShell {
             self.close_connect_dialog(cx);
             return;
         }
+        if self.close_log_console(cx) {
+            return;
+        }
         self.remote_escape(window, cx);
     }
 
@@ -961,6 +1022,41 @@ impl AppShell {
                 self.remote.clear_selection();
                 self.open_blank_menu(px(420.), px(400.), window, cx);
             }
+            AutomationScenario::LogConsole => {
+                self.log_event(
+                    LogLevel::Info,
+                    "connect",
+                    raw_event("connecting", &[("host", "192.0.2.10:22")]),
+                );
+                self.apply_connected_scenario(window, cx);
+                self.log_event(
+                    LogLevel::Info,
+                    "connect",
+                    raw_event("connected", &[("host", "192.0.2.10:22")]),
+                );
+                self.log_event(
+                    LogLevel::Warn,
+                    "connect",
+                    raw_event(
+                        "disconnected",
+                        &[("host", "192.0.2.10:22"), ("reason", "keepalive_timeout")],
+                    ),
+                );
+                self.log_event(
+                    LogLevel::Error,
+                    "connect",
+                    raw_event(
+                        "failed",
+                        &[
+                            ("host", "192.0.2.10:22"),
+                            ("stage", "connecting"),
+                            ("kind", "connection_refused"),
+                        ],
+                    ),
+                );
+                self.poll_logs(cx);
+                self.toggle_log_console(window, cx);
+            }
             AutomationScenario::RemoteRename => {
                 self.apply_connected_scenario(window, cx);
                 if let Some(entry) = self
@@ -1057,6 +1153,13 @@ impl Render for AppShell {
         } else {
             content.push(self.render_remote_top_bar(cx).into_any_element());
             content.push(self.render_remote_body(window, cx).into_any_element());
+        }
+
+        // Persistent bottom status bar (all screens) and the upward log
+        // console drawer anchored above it.
+        content.push(self.render_global_status_bar(cx).into_any_element());
+        if let Some(drawer) = self.render_log_console(cx) {
+            content.push(drawer);
         }
 
         // Overlays, bottom to top: toasts, context menu, connection dialog,

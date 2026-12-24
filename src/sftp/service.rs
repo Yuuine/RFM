@@ -13,7 +13,7 @@ use russh_sftp::protocol::StatusCode;
 use tokio::sync::mpsc;
 
 use crate::config::ProfileId;
-use crate::logging::AppLog;
+use crate::logging::{AppLog, LogLevel, raw_event};
 use crate::sftp::entry::{EntryKind, FsEntry};
 use crate::sftp::error::{FsError, FsErrorKind};
 use crate::sftp::path::{join_remote, normalize_remote, resolve_link_target, validate_entry_name};
@@ -226,7 +226,7 @@ async fn run_worker(
             FsCommand::Detach => session = None,
             other => {
                 let Some(active) = session.clone() else {
-                    send_not_connected(&event_tx, other);
+                    send_not_connected(&event_tx, other, &log);
                     continue;
                 };
                 let tx = event_tx.clone();
@@ -239,14 +239,20 @@ async fn run_worker(
     }
 }
 
-fn send_not_connected(event_tx: &mpsc::UnboundedSender<FsEvent>, command: FsCommand) {
+fn send_not_connected(
+    event_tx: &mpsc::UnboundedSender<FsEvent>,
+    command: FsCommand,
+    log: &Option<AppLog>,
+) {
     let error = || FsError::new(FsErrorKind::NotConnected);
     match command {
         FsCommand::ListDir { request_id, path } => {
+            let error = error();
+            log_failure(log, "list_dir", &path, &error);
             let _ = event_tx.send(FsEvent::ListFailed {
                 request_id,
                 path,
-                error: error(),
+                error,
             });
         }
         FsCommand::CreateFolder {
@@ -254,11 +260,13 @@ fn send_not_connected(event_tx: &mpsc::UnboundedSender<FsEvent>, command: FsComm
             parent,
             name,
         } => {
+            let error = error();
+            log_failure(log, "create_folder", &parent, &error);
             let _ = event_tx.send(FsEvent::FolderCreateFailed {
                 request_id,
                 parent,
                 requested_name: name,
-                error: error(),
+                error,
             });
         }
         FsCommand::Rename {
@@ -266,21 +274,32 @@ fn send_not_connected(event_tx: &mpsc::UnboundedSender<FsEvent>, command: FsComm
             from,
             to,
         } => {
+            let error = error();
+            log_failure(log, "rename", &from, &error);
             let _ = event_tx.send(FsEvent::RenameFailed {
                 request_id,
                 from,
                 to,
-                error: error(),
+                error,
             });
         }
         FsCommand::Delete { request_id, paths } => {
+            let failed = paths.len().to_string();
             for path in paths {
+                let error = error();
+                log_failure(log, "delete", &path, &error);
                 let _ = event_tx.send(FsEvent::DeleteItem {
                     request_id,
                     path,
-                    result: Err(error()),
+                    result: Err(error),
                 });
             }
+            record_event(
+                log,
+                LogLevel::Error,
+                "delete_finished",
+                &[("deleted", "0"), ("failed", &failed)],
+            );
             let _ = event_tx.send(FsEvent::DeleteFinished { request_id });
         }
         FsCommand::Attach(_) | FsCommand::Detach => {}
@@ -288,14 +307,22 @@ fn send_not_connected(event_tx: &mpsc::UnboundedSender<FsEvent>, command: FsComm
 }
 
 fn log_failure(log: &Option<AppLog>, operation: &str, path: &str, error: &FsError) {
+    record_event(
+        log,
+        LogLevel::Error,
+        "op_failed",
+        &[
+            ("op", operation),
+            ("path", path),
+            ("kind", error.kind_name()),
+        ],
+    );
+}
+
+/// Records a raw FS event for both `app.log` and the in-app log console.
+fn record_event(log: &Option<AppLog>, level: LogLevel, event: &str, fields: &[(&str, &str)]) {
     if let Some(log) = log {
-        let _ = log.event(
-            "fs",
-            &format!(
-                "event=op_failed op={operation} path={path} kind={}",
-                error.kind_name()
-            ),
-        );
+        let _ = log.record(level, "fs", &raw_event(event, fields));
     }
 }
 
@@ -334,6 +361,7 @@ async fn handle_command(
             let parent = normalize_remote(&parent);
             match create_folder(&session, &parent, &name).await {
                 Ok((path, final_name)) => {
+                    record_event(&log, LogLevel::Info, "folder_created", &[("path", &path)]);
                     let _ = event_tx.send(FsEvent::FolderCreated {
                         request_id,
                         parent,
@@ -361,6 +389,12 @@ async fn handle_command(
             let to = normalize_remote(&to);
             match rename(&session, &from, &to).await {
                 Ok(()) => {
+                    record_event(
+                        &log,
+                        LogLevel::Info,
+                        "renamed",
+                        &[("from", &from), ("to", &to)],
+                    );
                     let _ = event_tx.send(FsEvent::Renamed {
                         request_id,
                         from,
@@ -379,17 +413,37 @@ async fn handle_command(
             }
         }
         FsCommand::Delete { request_id, paths } => {
+            let mut deleted = 0u32;
+            let mut failed = 0u32;
             for path in paths {
                 let normalized = normalize_remote(&path);
                 let result = delete_item(&session, &normalized).await;
-                if let Err(error) = &result {
-                    log_failure(&log, "delete", &normalized, error);
+                match &result {
+                    Ok(()) => deleted += 1,
+                    Err(error) => {
+                        failed += 1;
+                        log_failure(&log, "delete", &normalized, error);
+                    }
                 }
                 let _ = event_tx.send(FsEvent::DeleteItem {
                     request_id,
                     path: normalized,
                     result,
                 });
+            }
+            if deleted > 0 || failed > 0 {
+                let deleted_text = deleted.to_string();
+                let failed_text = failed.to_string();
+                record_event(
+                    &log,
+                    if failed == 0 {
+                        LogLevel::Info
+                    } else {
+                        LogLevel::Error
+                    },
+                    "delete_finished",
+                    &[("deleted", &deleted_text), ("failed", &failed_text)],
+                );
             }
             let _ = event_tx.send(FsEvent::DeleteFinished { request_id });
         }
