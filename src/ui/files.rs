@@ -296,6 +296,7 @@ impl RemoteBrowser {
         self.filter.clear();
         self.inline_edit = None;
         self.load_error = None;
+        self.loaded_once = false;
         self.deleting.clear();
     }
 
@@ -998,6 +999,46 @@ mod tests {
             vec!["/home/user", "/home/user/project", "/home/user/project/src"]
         );
         assert!(b.forward.is_empty());
+    }
+
+    #[test]
+    fn navigation_enters_loading_state_until_listing_arrives() {
+        let mut b = browser();
+        listed(&mut b, vec![entry("a.txt", EntryKind::File, Some(1), None)]);
+        assert!(b.loaded_once);
+        let (id, path) = b.navigate_request("/home/user/docs");
+        assert_eq!(path, "/home/user/docs");
+        assert!(b.loading);
+        assert!(!b.loaded_once, "a fresh navigation is loading, not empty");
+        assert!(b.load_error.is_none());
+        assert!(b.entries.is_empty());
+        assert!(matches!(
+            b.on_listed(
+                id,
+                &path,
+                vec![entry("b.md", EntryKind::File, Some(2), None)]
+            ),
+            ListOutcome::Listed { probe: false }
+        ));
+        assert!(b.loaded_once);
+        assert!(!b.loading);
+
+        // Back/forward/up also enter the loading state for the target path.
+        let (back_id, back_path) = b.back_request().unwrap();
+        assert!(b.loading && !b.loaded_once);
+        let _ = b.on_listed(back_id, &back_path, vec![]);
+        let (fwd_id, fwd_path) = b.forward_request().unwrap();
+        assert!(b.loading && !b.loaded_once);
+        let _ = b.on_listed(fwd_id, &fwd_path, vec![]);
+        let (up_id, up_path) = b.up_request().unwrap();
+        assert!(b.loading && !b.loaded_once);
+        let error = FsError::new(FsErrorKind::PermissionDenied);
+        assert_eq!(
+            b.on_list_failed(up_id, &up_path, error.clone()),
+            ListOutcome::Failed(error)
+        );
+        assert!(b.loaded_once && !b.loading);
+        assert!(b.load_error.is_some());
     }
 
     #[test]
