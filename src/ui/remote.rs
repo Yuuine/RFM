@@ -1,30 +1,1696 @@
-//! Remote-view shell (M1b): 02-remote-view.png top bar, left navigation,
-//! connection pill with its menu and the 28 px status bar.
+//! Remote view: top bar (history navigation, breadcrumbs / path input,
+//! filter box, connection pill), left navigation, view toolbar, virtualised
+//! file list, empty/loading/error states and the status bar.
 //!
-//! M1b draws the shell only — M2 mounts the GPUI Kit `DataTable` (virtualised
-//! file list), the toolbar actions and the directory navigation here. The
-//! main area shows an honest placeholder instead of fake file rows, and the
-//! navigation buttons / path bar / filter box are inert placeholders (no
-//! click handlers) so nothing misfires before the file browser exists. The
-//! two live controls are the connection pill menu (新建连接… / 断开连接) and
-//! the status bar, which reflects the engine's connected session.
+//! The pure browser state lives in [`crate::ui::files`]; this module owns the
+//! GPUI inputs, scrolling and event handlers (`impl AppShell`), forwarding
+//! directory listings to [`crate::sftp::FsService`] and folding its events
+//! back into the browser state.
 
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, TitleBar, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::AppShell;
+use crate::app::{AppShell, MenuKind, OpenMenu};
 use crate::assets::ExtraIcon;
+use crate::config::{ColumnWidths, SettingsStore, SortColumn};
+use crate::sftp::{
+    EntryKind, FsCommand, FsEntry, FsError, FsErrorKind, expand_path_input, file_name_remote,
+    join_remote, validate_entry_name,
+};
 use crate::ssh::ConnectionState;
+use crate::ui::files::{
+    Column, CrumbKind, InlineEdit, InlineEditKind, ListOutcome, MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH,
+    RemoteBrowser, breadcrumbs, display_name, format_entry_mode, format_entry_modified,
+    format_entry_size, selection_summary,
+};
 use crate::ui::home::click_position;
 use crate::ui::palette::*;
-use crate::ui::state::{RemoteSession, Screen};
+use crate::ui::state::{RemoteSession, Screen, ToastKind};
 use crate::ui::widgets::*;
 
+/// Row height of the file list (design 02 / §3: 28 px).
+const FILE_ROW_HEIGHT: f32 = 28.0;
+/// Toolbar height below the top bar.
+const REMOTE_TOOLBAR_HEIGHT: f32 = 52.0;
+/// Delay before the loading indicator appears, to avoid flicker.
+const LOADING_INDICATOR_DELAY: Duration = Duration::from_millis(100);
+/// Folder icon tint in the list (matches design 02's warm folder colour).
+const FOLDER_ICON: u32 = 0xE5A11C;
+/// File icon tint.
+const FILE_ICON: u32 = 0x7A7A7A;
+
+/// Which toolbar button was clicked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RemoteToolbarAction {
+    UploadFile,
+    UploadFolder,
+    Download,
+    NewFolder,
+    Rename,
+    Delete,
+}
+
+/// Origin of a column-resize drag in the list header.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ColumnResizeOrigin {
+    pub(crate) column: Column,
+    pub(crate) start_x: f32,
+    pub(crate) start_width: f32,
+}
+
+/// Pending confirmation of a remote delete.
+#[derive(Clone, Debug)]
+pub(crate) struct RemoteDeleteConfirm {
+    pub(crate) entries: Vec<FsEntry>,
+}
+
+/// GPUI-side state of the remote view (inputs, scrolling, editor handles).
+pub(crate) struct RemoteUi {
+    pub(crate) filter_input: Entity<InputState>,
+    pub(crate) path_input: Entity<InputState>,
+    pub(crate) inline_input: Option<Entity<InputState>>,
+    /// Subscriptions of the persistent filter/path inputs.
+    _subscriptions: Vec<Subscription>,
+    /// Subscription of the current inline editor (dropped when it closes).
+    pub(crate) inline_subscription: Option<Subscription>,
+    pub(crate) path_editing: bool,
+    pub(crate) path_error: Option<String>,
+    pub(crate) inline_focus_pending: bool,
+    pub(crate) focus_root_pending: bool,
+    pub(crate) scroll: UniformListScrollHandle,
+    pub(crate) loading_since: Option<Instant>,
+    pub(crate) loading_spinner_shown: bool,
+    pub(crate) column_resize: Option<ColumnResizeOrigin>,
+    /// Native file dialog is open (rfd background thread).
+    pub(crate) file_dialog_pending: bool,
+}
+
+impl RemoteUi {
+    pub(crate) fn new(
+        filter_input: Entity<InputState>,
+        path_input: Entity<InputState>,
+        subscriptions: Vec<Subscription>,
+        _settings: &SettingsStore,
+    ) -> Self {
+        Self {
+            filter_input,
+            path_input,
+            inline_input: None,
+            _subscriptions: subscriptions,
+            inline_subscription: None,
+            path_editing: false,
+            path_error: None,
+            inline_focus_pending: false,
+            focus_root_pending: false,
+            scroll: UniformListScrollHandle::new(),
+            loading_since: None,
+            loading_spinner_shown: false,
+            column_resize: None,
+            file_dialog_pending: false,
+        }
+    }
+
+    /// Called by the poll timer: returns `true` when the delayed loading
+    /// indicator just became visible.
+    pub(crate) fn tick_loading_indicator(&mut self, browser: &RemoteBrowser) -> bool {
+        if !browser.loading {
+            self.loading_since = None;
+            self.loading_spinner_shown = false;
+            return false;
+        }
+        if let Some(since) = self.loading_since
+            && !self.loading_spinner_shown
+            && since.elapsed() >= LOADING_INDICATOR_DELAY
+        {
+            self.loading_spinner_shown = true;
+            return true;
+        }
+        false
+    }
+
+    fn mark_loading_started(&mut self) {
+        self.loading_since = Some(Instant::now());
+        self.loading_spinner_shown = false;
+    }
+
+    fn mark_loading_finished(&mut self) {
+        self.loading_since = None;
+        self.loading_spinner_shown = false;
+    }
+
+    fn clear_inputs(&mut self, window: &mut Window, cx: &mut Context<AppShell>) {
+        self.filter_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.path_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.path_editing = false;
+        self.path_error = None;
+    }
+
+    fn close_inline_input(&mut self) {
+        self.inline_input = None;
+        self.inline_subscription = None;
+        self.inline_focus_pending = false;
+    }
+}
+
 impl AppShell {
-    /// Remote top bar (design 02, 48 px, #F3F3F3): inert navigation icons,
-    /// the "主目录" path bar, the filter placeholder and the connection pill.
-    /// The pill carries `.occlude()` so its clicks are not swallowed by the
-    /// title-bar drag area on Windows.
+    // -- session lifecycle --------------------------------------------------
+
+    /// Called when the engine reports a connected session: bind the live
+    /// SFTP session, reset the browser preferences from settings and request
+    /// the home directory listing.
+    pub(crate) fn begin_remote_session(
+        &mut self,
+        session: &RemoteSession,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let settings = self.settings.settings();
+        self.remote = RemoteBrowser::new(
+            &session.home_dir,
+            settings.sort,
+            settings.show_hidden,
+            settings.column_widths,
+        );
+        self.remote_ui.clear_inputs(window, cx);
+        self.remote_ui.close_inline_input();
+        self.remote_ui.scroll = UniformListScrollHandle::new();
+        self.remote_ui.column_resize = None;
+        self.remote_ui.mark_loading_finished();
+        self.remote_ui.focus_root_pending = true;
+        self.remote_delete = None;
+
+        if let Some(active) = self.ssh.active_sftp() {
+            self.fs.attach(active);
+            self.request_refresh(cx);
+        } else {
+            self.remote.load_error = Some(FsError::new(FsErrorKind::NotConnected));
+            self.remote.loaded_once = true;
+        }
+        cx.notify();
+    }
+
+    /// Called when a session ends: detach the SFTP worker and drop transient
+    /// remote-view UI state.
+    pub(crate) fn end_remote_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.fs.detach();
+        self.remote_delete = None;
+        self.remote.pending_list = None;
+        self.remote.loading = false;
+        self.remote.inline_edit = None;
+        self.remote.pending_new_folder = None;
+        self.remote.pending_delete = None;
+        self.remote.deleting.clear();
+        self.remote_ui.close_inline_input();
+        self.remote_ui.clear_inputs(window, cx);
+        self.remote_ui.mark_loading_finished();
+        self.remote_ui.column_resize = None;
+        self.remote_ui.focus_root_pending = true;
+        cx.notify();
+    }
+
+    /// Seeds the remote view with deterministic RFC 5737 demo data for the
+    /// `--automation-scenario connected` screenshot path (no server needed).
+    pub(crate) fn seed_demo_remote(&mut self, cx: &mut Context<Self>) {
+        let mut entries = Vec::new();
+        let mut push = |name: &str, kind: EntryKind, size: Option<u64>, mode: u32, mtime: u64| {
+            let path = format!("/home/user/project/{}", name);
+            entries.push(FsEntry {
+                name: name.to_string(),
+                path,
+                kind,
+                size,
+                modified: Some(mtime),
+                mode: Some(mode),
+                symlink_target: None,
+                symlink_resolved: None,
+                symlink_is_dir: false,
+            });
+        };
+        push(".git", EntryKind::Directory, None, 0o040_755, 1_766_209_320);
+        push("src", EntryKind::Directory, None, 0o040_755, 1_766_229_000);
+        push(
+            "tests",
+            EntryKind::Directory,
+            None,
+            0o040_755,
+            1_766_123_500,
+        );
+        push(
+            ".gitignore",
+            EntryKind::File,
+            Some(92),
+            0o100_644,
+            1_766_112_000,
+        );
+        push(
+            "Cargo.lock",
+            EntryKind::File,
+            Some(12_700),
+            0o100_644,
+            1_766_229_000,
+        );
+        push(
+            "Cargo.toml",
+            EntryKind::File,
+            Some(1_230),
+            0o100_644,
+            1_766_229_000,
+        );
+        push(
+            "README.md",
+            EntryKind::File,
+            Some(3_890),
+            0o100_644,
+            1_766_345_100,
+        );
+        push(
+            "Makefile",
+            EntryKind::File,
+            Some(2_150),
+            0o100_644,
+            1_766_068_320,
+        );
+        push(
+            "config.yaml",
+            EntryKind::File,
+            Some(876),
+            0o100_644,
+            1_766_345_800,
+        );
+        push("data", EntryKind::Directory, None, 0o040_755, 1_766_346_000);
+        push(
+            "notes.md",
+            EntryKind::File,
+            Some(2_457),
+            0o100_644,
+            1_766_390_320,
+        );
+        push(
+            "train.log",
+            EntryKind::File,
+            Some(47_400_000),
+            0o100_644,
+            1_766_386_500,
+        );
+        push(
+            "results.csv",
+            EntryKind::File,
+            Some(131_072),
+            0o100_644,
+            1_766_386_500,
+        );
+        push(
+            "old_config",
+            EntryKind::Directory,
+            None,
+            0o040_755,
+            1_765_392_000,
+        );
+        push(
+            "backup.tar.gz",
+            EntryKind::File,
+            Some(1_932_735_283),
+            0o100_644,
+            1_766_250_300,
+        );
+        push(
+            "run.sh",
+            EntryKind::File,
+            Some(620),
+            0o100_755,
+            1_766_257_200,
+        );
+        push(
+            "tokenizer.py",
+            EntryKind::File,
+            Some(8_600),
+            0o100_644,
+            1_766_220_400,
+        );
+        push(".env", EntryKind::File, Some(412), 0o100_600, 1_766_150_800);
+        push(
+            "experiments",
+            EntryKind::Directory,
+            None,
+            0o040_755,
+            1_766_466_500,
+        );
+        let session_path = "/home/user/project";
+        self.remote.home_dir = "/home/user".to_string();
+        self.remote.path = session_path.to_string();
+        self.remote.entries = entries;
+        self.remote.loading = false;
+        self.remote.load_error = None;
+        self.remote.loaded_once = true;
+        self.remote.selection.clear();
+        self.remote
+            .selection
+            .insert("/home/user/project/notes.md".to_string());
+        self.remote
+            .selection
+            .insert("/home/user/project/train.log".to_string());
+        self.remote.anchor = Some("/home/user/project/notes.md".to_string());
+        self.remote.rebuild_visible();
+        self.remote_ui.mark_loading_finished();
+        self.remote_ui.focus_root_pending = true;
+        cx.notify();
+    }
+
+    // -- fs event handling --------------------------------------------------
+
+    /// Folds one [`crate::sftp::FsEvent`] into the browser UI state.
+    pub(crate) fn handle_fs_event(
+        &mut self,
+        event: crate::sftp::FsEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::sftp::FsEvent;
+        match event {
+            FsEvent::Listed {
+                request_id,
+                path,
+                entries,
+            } => match self.remote.on_listed(request_id, &path, entries) {
+                ListOutcome::Ignored => {}
+                ListOutcome::Listed { probe } => {
+                    self.remote_ui.mark_loading_finished();
+                    if probe {
+                        self.remote_ui.path_editing = false;
+                        self.remote_ui.path_error = None;
+                        self.remote_ui.scroll = UniformListScrollHandle::new();
+                        self.clear_filter_input(window, cx);
+                        self.focus_root(window, cx);
+                    } else if !self.remote.has_filter() {
+                        self.clear_filter_input(window, cx);
+                    }
+                    cx.notify();
+                }
+                ListOutcome::ProbeFailed(error) | ListOutcome::Failed(error) => {
+                    self.remote_ui.mark_loading_finished();
+                    if self.remote_ui.path_editing {
+                        self.remote_ui.path_error = Some(error.user_message());
+                        self.toasts
+                            .push(ToastKind::Error, error.user_message(), Instant::now());
+                    }
+                    cx.notify();
+                }
+            },
+            FsEvent::ListFailed {
+                request_id,
+                path,
+                error,
+            } => match self.remote.on_list_failed(request_id, &path, error) {
+                ListOutcome::Ignored => {}
+                ListOutcome::ProbeFailed(error) => {
+                    self.remote_ui.mark_loading_finished();
+                    self.remote_ui.path_error = Some(error.user_message());
+                    self.toasts
+                        .push(ToastKind::Error, error.user_message(), Instant::now());
+                    cx.notify();
+                }
+                ListOutcome::Listed { .. } => {}
+                ListOutcome::Failed(_) => {
+                    self.remote_ui.mark_loading_finished();
+                    self.remote_ui.close_inline_input();
+                    self.remote.inline_edit = None;
+                    cx.notify();
+                }
+            },
+            FsEvent::FolderCreated {
+                request_id,
+                parent,
+                path,
+                name,
+            } => {
+                if self.remote.pending_new_folder == Some(request_id) {
+                    self.remote.pending_new_folder = None;
+                }
+                if parent == self.remote.path {
+                    self.remote.add_created_folder(&path, &name);
+                    self.start_inline_edit(
+                        InlineEditKind::NewFolder,
+                        &parent,
+                        &path,
+                        &name,
+                        window,
+                        cx,
+                    );
+                }
+                cx.notify();
+            }
+            FsEvent::FolderCreateFailed {
+                request_id,
+                parent: _,
+                requested_name: _,
+                error,
+            } => {
+                if self.remote.pending_new_folder == Some(request_id) {
+                    self.remote.pending_new_folder = None;
+                }
+                self.toasts.push(
+                    ToastKind::Error,
+                    format!("新建文件夹失败：{}", error.user_message()),
+                    Instant::now(),
+                );
+                cx.notify();
+            }
+            FsEvent::Renamed {
+                request_id,
+                from,
+                to,
+            } => {
+                let matches_edit = self
+                    .remote
+                    .inline_edit
+                    .as_ref()
+                    .is_some_and(|edit| edit.request_id == Some(request_id))
+                    || self
+                        .remote
+                        .inline_edit
+                        .as_ref()
+                        .is_some_and(|edit| edit.original_path == from);
+                self.remote.apply_renamed(&from, &to);
+                if matches_edit {
+                    self.remote_ui.close_inline_input();
+                    self.remote.inline_edit = None;
+                    self.focus_root(window, cx);
+                }
+                cx.notify();
+            }
+            FsEvent::RenameFailed {
+                request_id,
+                from: _,
+                to: _,
+                error,
+            } => {
+                let matches_edit = self
+                    .remote
+                    .inline_edit
+                    .as_ref()
+                    .is_some_and(|edit| edit.request_id == Some(request_id));
+                if matches_edit {
+                    if let Some(edit) = self.remote.inline_edit.as_mut() {
+                        edit.pending = false;
+                        edit.error = Some(error.user_message());
+                    }
+                } else {
+                    self.toasts.push(
+                        ToastKind::Error,
+                        format!("重命名失败：{}", error.user_message()),
+                        Instant::now(),
+                    );
+                }
+                cx.notify();
+            }
+            FsEvent::DeleteItem {
+                request_id,
+                path,
+                result,
+            } => {
+                if self.remote.pending_delete != Some(request_id) {
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        self.remote.deleted_count += 1;
+                        self.remote.remove_entry(&path);
+                    }
+                    Err(error) => {
+                        self.remote.deleting.remove(&path);
+                        let name = file_name_remote(&path);
+                        let name = if name.is_empty() { path } else { name };
+                        self.remote
+                            .delete_failures
+                            .push((name, error.user_message()));
+                    }
+                }
+                cx.notify();
+            }
+            FsEvent::DeleteFinished { request_id } => {
+                if self.remote.pending_delete.take() != Some(request_id) {
+                    return;
+                }
+                self.remote.deleting.clear();
+                self.remote.delete_paths.clear();
+                let failures = std::mem::take(&mut self.remote.delete_failures);
+                let deleted = std::mem::take(&mut self.remote.deleted_count);
+                if failures.is_empty() {
+                    if deleted > 0 {
+                        self.toasts.push(
+                            ToastKind::Success,
+                            format!("已删除 {deleted} 项"),
+                            Instant::now(),
+                        );
+                    }
+                } else {
+                    let details: Vec<String> = failures
+                        .iter()
+                        .map(|(name, reason)| format!("{name}：{reason}"))
+                        .collect();
+                    let message = if deleted > 0 {
+                        format!(
+                            "已删除 {deleted} 项，{} 项失败：{}",
+                            failures.len(),
+                            details.join("；")
+                        )
+                    } else {
+                        format!("删除失败（{} 项）：{}", failures.len(), details.join("；"))
+                    };
+                    self.toasts.push(ToastKind::Error, message, Instant::now());
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    // -- navigation actions -------------------------------------------------
+
+    fn send_list_dir(&mut self, request_id: u64, path: String, cx: &mut Context<Self>) {
+        if !self.fs.send(FsCommand::ListDir { request_id, path }) {
+            self.remote.pending_list = None;
+            self.remote.loading = false;
+            self.remote.loaded_once = true;
+            self.remote.load_error = Some(FsError::new(FsErrorKind::NotConnected));
+            self.remote_ui.mark_loading_finished();
+            self.toasts.push(
+                ToastKind::Error,
+                "文件服务不可用".to_string(),
+                Instant::now(),
+            );
+        }
+        cx.notify();
+    }
+
+    fn request_refresh(&mut self, cx: &mut Context<Self>) {
+        let (id, path) = self.remote.refresh_request();
+        self.remote_ui.mark_loading_started();
+        self.send_list_dir(id, path, cx);
+    }
+
+    /// Navigates to a normalized or user-supplied absolute path.
+    pub(crate) fn remote_navigate_to(
+        &mut self,
+        target: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.remote_ui.close_inline_input();
+        self.remote.inline_edit = None;
+        self.remote_ui.path_editing = false;
+        self.remote_ui.path_error = None;
+        let old_path = self.remote.path.clone();
+        let (id, path) = self.remote.navigate_request(target);
+        if path != old_path {
+            self.remote_ui.scroll = UniformListScrollHandle::new();
+        }
+        self.remote_ui.mark_loading_started();
+        self.clear_filter_input(window, cx);
+        self.focus_root(window, cx);
+        self.send_list_dir(id, path, cx);
+    }
+
+    pub(crate) fn remote_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((id, path)) = self.remote.back_request() {
+            self.remote_ui.close_inline_input();
+            self.remote.inline_edit = None;
+            self.remote_ui.scroll = UniformListScrollHandle::new();
+            self.remote_ui.mark_loading_started();
+            self.clear_filter_input(window, cx);
+            self.focus_root(window, cx);
+            self.send_list_dir(id, path, cx);
+        }
+    }
+
+    pub(crate) fn remote_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((id, path)) = self.remote.forward_request() {
+            self.remote_ui.close_inline_input();
+            self.remote.inline_edit = None;
+            self.remote_ui.scroll = UniformListScrollHandle::new();
+            self.remote_ui.mark_loading_started();
+            self.clear_filter_input(window, cx);
+            self.focus_root(window, cx);
+            self.send_list_dir(id, path, cx);
+        }
+    }
+
+    pub(crate) fn remote_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((id, path)) = self.remote.up_request() {
+            self.remote_ui.close_inline_input();
+            self.remote.inline_edit = None;
+            self.remote_ui.scroll = UniformListScrollHandle::new();
+            self.remote_ui.mark_loading_started();
+            self.clear_filter_input(window, cx);
+            self.focus_root(window, cx);
+            self.send_list_dir(id, path, cx);
+        }
+    }
+
+    pub(crate) fn remote_refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remote_ui.close_inline_input();
+        self.remote.inline_edit = None;
+        self.focus_root(window, cx);
+        self.request_refresh(cx);
+    }
+
+    fn clear_filter_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.remote_ui.filter_input.read(cx).value().is_empty() {
+            self.remote_ui
+                .filter_input
+                .update(cx, |state, cx| state.set_value("", window, cx));
+        }
+    }
+
+    fn focus_root(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.root_focus, cx);
+    }
+
+    // -- path input ---------------------------------------------------------
+
+    pub(crate) fn begin_path_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.remote_ui.path_editing {
+            return;
+        }
+        self.remote_ui.close_inline_input();
+        self.remote.inline_edit = None;
+        self.remote_ui.path_editing = true;
+        self.remote_ui.path_error = None;
+        let current = self.remote.path.clone();
+        self.remote_ui.path_input.update(cx, |state, cx| {
+            state.set_value(current, window, cx);
+            state.select_all(window, cx);
+        });
+        let handle = self.remote_ui.path_input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_path_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.remote_ui.path_editing || self.remote_ui.path_error.is_some() {
+            self.remote_ui.path_editing = false;
+            self.remote_ui.path_error = None;
+            self.focus_root(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn on_path_input_event(
+        &mut self,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Change => {
+                if self.remote_ui.path_error.is_some() {
+                    self.remote_ui.path_error = None;
+                    cx.notify();
+                }
+            }
+            InputEvent::PressEnter { .. } => self.submit_path_input(window, cx),
+            InputEvent::Focus | InputEvent::Blur => {}
+        }
+    }
+
+    fn submit_path_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.remote_ui.path_input.read(cx).value().to_string();
+        let target = match expand_path_input(&input, &self.remote.home_dir) {
+            Ok(path) => path,
+            Err(error) => {
+                let message = error.user_message().to_string();
+                self.remote_ui.path_error = Some(message.clone());
+                self.toasts.push(ToastKind::Error, message, Instant::now());
+                cx.notify();
+                return;
+            }
+        };
+        if target == self.remote.path {
+            self.remote_ui.path_editing = false;
+            self.remote_ui.path_error = None;
+            self.focus_root(window, cx);
+            cx.notify();
+            return;
+        }
+        self.remote_ui.path_error = None;
+        let (request_id, path) = self.remote.probe_request(&target);
+        if !self.fs.send(FsCommand::ListDir { request_id, path }) {
+            self.remote.pending_list = None;
+            let message = "文件服务不可用".to_string();
+            self.remote_ui.path_error = Some(message.clone());
+            self.toasts.push(ToastKind::Error, message, Instant::now());
+        }
+        cx.notify();
+    }
+
+    // -- filter / hidden / sort / columns -----------------------------------
+
+    pub(crate) fn on_filter_input_event(
+        &mut self,
+        event: &InputEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(event, InputEvent::Change) {
+            let value = self.remote_ui.filter_input.read(cx).value().to_string();
+            if self.remote.filter != value {
+                self.remote.set_filter(&value);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn toggle_show_hidden(&mut self, cx: &mut Context<Self>) {
+        let show = !self.remote.show_hidden;
+        self.remote.set_show_hidden(show);
+        if let Err(error) = self.settings.update(|settings| settings.show_hidden = show) {
+            self.toasts.push(
+                ToastKind::Warning,
+                format!("无法保存设置：{}", error.user_message()),
+                Instant::now(),
+            );
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_sort(&mut self, column: SortColumn, cx: &mut Context<Self>) {
+        let sort = self.remote.toggle_sort(column);
+        if let Err(error) = self.settings.update(|settings| settings.sort = sort) {
+            self.toasts.push(
+                ToastKind::Warning,
+                format!("无法保存设置：{}", error.user_message()),
+                Instant::now(),
+            );
+        }
+        cx.notify();
+    }
+
+    fn finish_column_resize(&mut self, cx: &mut Context<Self>) {
+        let Some(origin) = self.remote_ui.column_resize.take() else {
+            return;
+        };
+        let current = origin.column.width(&self.remote.column_widths);
+        if (current - origin.start_width).abs() > 0.01 {
+            let widths = self.remote.column_widths;
+            self.persist_column_widths(widths, cx);
+        }
+    }
+
+    pub(crate) fn persist_column_widths(&mut self, widths: ColumnWidths, cx: &mut Context<Self>) {
+        if let Err(error) = self
+            .settings
+            .update(|settings| settings.column_widths = widths)
+        {
+            self.toasts.push(
+                ToastKind::Warning,
+                format!("无法保存设置：{}", error.user_message()),
+                Instant::now(),
+            );
+        }
+        cx.notify();
+    }
+
+    // -- selection / row clicks ---------------------------------------------
+
+    pub(crate) fn on_file_row_click(
+        &mut self,
+        index: usize,
+        ctrl: bool,
+        shift: bool,
+        double_click: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.remote.inline_edit.is_some() {
+            return;
+        }
+        self.focus_root(window, cx);
+        if double_click
+            && !ctrl
+            && !shift
+            && let Some(entry) = self.remote.row_at(index).cloned()
+            && let Some(target) = entry.enter_path()
+        {
+            let target = target.to_string();
+            self.remote_navigate_to(&target, window, cx);
+            return;
+        }
+        self.remote.click_row(index, ctrl, shift);
+        cx.notify();
+    }
+
+    pub(crate) fn on_file_row_right_click(
+        &mut self,
+        index: usize,
+        x: Pixels,
+        y: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.remote.inline_edit.is_some() {
+            return;
+        }
+        let is_selected = self
+            .remote
+            .row_at(index)
+            .is_some_and(|entry| self.remote.selection.contains(&entry.path));
+        if !is_selected {
+            self.remote.select_only_index(index);
+        }
+        self.focus_root(window, cx);
+        self.open_file_menu(index, x, y, window, cx);
+    }
+
+    pub(crate) fn open_file_menu(
+        &mut self,
+        index: usize,
+        x: Pixels,
+        y: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self.remote.row_at(index).map(|entry| entry.path.clone()) else {
+            return;
+        };
+        self.focus_root(window, cx);
+        self.menu = Some(OpenMenu {
+            kind: MenuKind::FileRow { path },
+            x,
+            y,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn open_blank_menu(
+        &mut self,
+        x: Pixels,
+        y: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_root(window, cx);
+        self.menu = Some(OpenMenu {
+            kind: MenuKind::Blank,
+            x,
+            y,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn clear_remote_selection(&mut self, cx: &mut Context<Self>) {
+        if self.remote.selected_count() > 0 {
+            self.remote.clear_selection();
+            cx.notify();
+        }
+    }
+
+    // -- toolbar ------------------------------------------------------------
+
+    pub(crate) fn on_remote_toolbar(
+        &mut self,
+        action: RemoteToolbarAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            RemoteToolbarAction::UploadFile => self.pick_upload_files(window, cx),
+            RemoteToolbarAction::UploadFolder => self.pick_upload_folder(window, cx),
+            RemoteToolbarAction::Download => self.pick_download_dir(window, cx),
+            RemoteToolbarAction::NewFolder => self.start_new_folder(window, cx),
+            RemoteToolbarAction::Rename => self.begin_rename_selected(window, cx),
+            RemoteToolbarAction::Delete => self.request_delete_selected(window, cx),
+        }
+    }
+
+    // -- native file dialogs ------------------------------------------------
+
+    /// Runs a blocking rfd dialog on a background thread and polls its result
+    /// on the UI thread (rfd must never be called synchronously in a GPUI
+    /// callback). While the dialog is open the toolbar buttons are disabled.
+    fn run_native_dialog<T, F, Done>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        work: F,
+        done: Done,
+    ) where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+        Done: FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    {
+        if self.remote_ui.file_dialog_pending {
+            return;
+        }
+        let (tx, rx) = mpsc::channel::<T>();
+        let spawned = std::thread::Builder::new()
+            .name("rfm-rfd".into())
+            .spawn(move || {
+                let result = work();
+                let _ = tx.send(result);
+            });
+        if let Err(error) = spawned {
+            self.toasts.push(
+                ToastKind::Error,
+                format!("无法打开文件选择对话框：{error}"),
+                Instant::now(),
+            );
+            cx.notify();
+            return;
+        }
+        self.remote_ui.file_dialog_pending = true;
+        cx.notify();
+        let view = cx.entity();
+        let mut done = Some(done);
+        cx.spawn_in(window, async move |_this, cx| {
+            loop {
+                match rx.try_recv() {
+                    Ok(value) => {
+                        let _ = cx.update(|window, cx| {
+                            view.update(cx, |this, cx| {
+                                this.remote_ui.file_dialog_pending = false;
+                                if let Some(done) = done.take() {
+                                    done(this, value, window, cx);
+                                }
+                                cx.notify();
+                            });
+                        });
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(10))
+                            .await;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        let _ = cx.update(|_window, cx| {
+                            view.update(cx, |this, cx| {
+                                this.remote_ui.file_dialog_pending = false;
+                                cx.notify();
+                            });
+                        });
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn pick_upload_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.remote_ui.file_dialog_pending {
+            return;
+        }
+        let dialog = rfd::FileDialog::new()
+            .set_title("选择要上传的文件")
+            .set_parent(&*window);
+        self.run_native_dialog(
+            window,
+            cx,
+            move || dialog.pick_files(),
+            |this, picked, _window, cx| {
+                if let Some(paths) = picked
+                    && !paths.is_empty()
+                {
+                    this.toasts.push(
+                        ToastKind::Info,
+                        format!("已选择 {} 个文件（上传将在传输功能中提供）", paths.len()),
+                        Instant::now(),
+                    );
+                    cx.notify();
+                }
+            },
+        );
+    }
+
+    fn pick_upload_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.remote_ui.file_dialog_pending {
+            return;
+        }
+        let dialog = rfd::FileDialog::new()
+            .set_title("选择要上传的文件夹")
+            .set_parent(&*window);
+        self.run_native_dialog(
+            window,
+            cx,
+            move || dialog.pick_folder(),
+            |this, picked, _window, cx| {
+                if let Some(path) = picked {
+                    let name = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.display().to_string());
+                    this.toasts.push(
+                        ToastKind::Info,
+                        format!("已选择文件夹：{name}（上传将在传输功能中提供）"),
+                        Instant::now(),
+                    );
+                    cx.notify();
+                }
+            },
+        );
+    }
+
+    pub(crate) fn pick_download_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.remote_ui.file_dialog_pending || self.remote.selected_count() == 0 {
+            return;
+        }
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("选择下载目录")
+            .set_parent(&*window);
+        if let Some(last) = self.settings.settings().last_download_dir.as_ref() {
+            let path = PathBuf::from(last);
+            if path.is_dir() {
+                dialog = dialog.set_directory(path);
+            }
+        }
+        let count = self.remote.selected_count();
+        self.run_native_dialog(
+            window,
+            cx,
+            move || dialog.pick_folder(),
+            move |this, picked, _window, cx| {
+                if let Some(dir) = picked {
+                    let dir_text = dir.display().to_string();
+                    if let Err(error) = this
+                        .settings
+                        .update(|settings| settings.last_download_dir = Some(dir_text.clone()))
+                    {
+                        this.toasts.push(
+                            ToastKind::Warning,
+                            format!("无法保存设置：{}", error.user_message()),
+                            Instant::now(),
+                        );
+                    }
+                    this.toasts.push(
+                        ToastKind::Info,
+                        format!(
+                            "已选择 {count} 个项目，下载目录：{dir_text}（下载将在传输功能中提供）"
+                        ),
+                        Instant::now(),
+                    );
+                    cx.notify();
+                }
+            },
+        );
+    }
+
+    pub(crate) fn download_to_downloads_folder(&mut self, cx: &mut Context<Self>) {
+        let count = self.remote.selected_count();
+        if count == 0 {
+            return;
+        }
+        let downloads = std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .map(|home| home.join("Downloads"))
+            .filter(|path| path.is_dir());
+        match downloads {
+            Some(dir) => {
+                let dir_text = dir.display().to_string();
+                let _ = self
+                    .settings
+                    .update(|settings| settings.last_download_dir = Some(dir_text.clone()));
+                self.toasts.push(
+                    ToastKind::Info,
+                    format!("已选择 {count} 个项目，下载到：{dir_text}（下载将在传输功能中提供）"),
+                    Instant::now(),
+                );
+            }
+            None => {
+                self.toasts.push(
+                    ToastKind::Info,
+                    format!("已选择 {count} 个项目（下载将在传输功能中提供）"),
+                    Instant::now(),
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn copy_remote_path(&mut self, fallback_path: Option<&str>, cx: &mut Context<Self>) {
+        let mut paths: Vec<String> = self
+            .remote
+            .selected_entries()
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect();
+        if paths.is_empty()
+            && let Some(path) = fallback_path
+        {
+            paths.push(path.to_string());
+        }
+        if paths.is_empty() {
+            return;
+        }
+        let text = paths.join("\n");
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.toasts.push(
+            ToastKind::Success,
+            "已复制远程路径".to_string(),
+            Instant::now(),
+        );
+        cx.notify();
+    }
+
+    // -- keyboard -----------------------------------------------------------
+
+    /// Esc handling when the remote view is active: closes the path input,
+    /// inline editor, leaves the filter box, then clears the selection.
+    pub(crate) fn remote_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !matches!(self.ui.screen, Screen::Remote(_)) {
+            return false;
+        }
+        if self.remote_ui.path_editing {
+            self.cancel_path_edit(window, cx);
+            return true;
+        }
+        if self.remote.inline_edit.is_some() {
+            self.cancel_inline_edit(window, cx);
+            return true;
+        }
+        if self.filter_focused(window, cx) {
+            self.focus_root(window, cx);
+            return true;
+        }
+        if self.remote.selected_count() > 0 {
+            self.remote.clear_selection();
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    fn input_focused(&self, window: &Window, cx: &App) -> bool {
+        let is_focused =
+            |input: &Entity<InputState>| input.read(cx).focus_handle(cx).is_focused(window);
+        if self.remote_ui.path_editing {
+            return true;
+        }
+        if let Some(input) = self.remote_ui.inline_input.as_ref()
+            && is_focused(input)
+        {
+            return true;
+        }
+        is_focused(&self.remote_ui.filter_input) || is_focused(&self.remote_ui.path_input)
+    }
+
+    fn filter_focused(&self, window: &Window, cx: &App) -> bool {
+        self.remote_ui
+            .filter_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+    }
+
+    fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remote_ui.close_inline_input();
+        self.remote.inline_edit = None;
+        self.remote_ui.path_editing = false;
+        let handle = self.remote_ui.filter_input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    /// Remote-view shortcuts (root key handler). Returns `true` when handled.
+    pub(crate) fn on_remote_shortcut(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !matches!(self.ui.screen, Screen::Remote(_)) {
+            return false;
+        }
+        if self.menu.is_some()
+            || self.dialog.is_some()
+            || self.ui.host_key.is_some()
+            || self.delete_confirm.is_some()
+            || self.remote_delete.is_some()
+        {
+            return false;
+        }
+        let key = event.keystroke.key.as_str();
+        let m = event.keystroke.modifiers;
+        let plain = !m.control && !m.alt && !m.shift && !m.platform;
+        let ctrl = m.control && !m.alt && !m.shift && !m.platform;
+        let alt = m.alt && !m.control && !m.shift && !m.platform;
+        let ctrl_shift = m.control && m.shift && !m.alt && !m.platform;
+
+        if (ctrl && key == "l") || (alt && key == "d") {
+            self.begin_path_edit(window, cx);
+            return true;
+        }
+        if ctrl && key == "f" {
+            self.focus_filter(window, cx);
+            return true;
+        }
+        if self.remote_ui.path_editing || self.remote.inline_edit.is_some() {
+            return false;
+        }
+        if self.input_focused(window, cx) {
+            return false;
+        }
+
+        match key {
+            "f5" if plain => {
+                self.remote_refresh(window, cx);
+                true
+            }
+            "f2" if plain => {
+                self.begin_rename_selected(window, cx);
+                true
+            }
+            "delete" if plain => {
+                self.request_delete_selected(window, cx);
+                true
+            }
+            "enter" if plain => {
+                if let Some(entry) = self.remote.selected_single()
+                    && let Some(target) = entry.enter_path()
+                {
+                    let target = target.to_string();
+                    self.remote_navigate_to(&target, window, cx);
+                }
+                true
+            }
+            "backspace" if plain => {
+                self.remote_back(window, cx);
+                true
+            }
+            "left" if alt => {
+                self.remote_back(window, cx);
+                true
+            }
+            "right" if alt => {
+                self.remote_forward(window, cx);
+                true
+            }
+            "up" if alt => {
+                self.remote_up(window, cx);
+                true
+            }
+            "a" if ctrl => {
+                self.remote.select_all_visible();
+                cx.notify();
+                true
+            }
+            "n" if ctrl_shift => {
+                self.start_new_folder(window, cx);
+                true
+            }
+            "u" if ctrl => {
+                self.on_remote_toolbar(RemoteToolbarAction::UploadFile, window, cx);
+                true
+            }
+            "d" if ctrl => {
+                self.on_remote_toolbar(RemoteToolbarAction::Download, window, cx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    // -- file operations ----------------------------------------------------
+
+    pub(crate) fn start_new_folder(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.remote.pending_new_folder.is_some() || self.remote.inline_edit.is_some() {
+            return;
+        }
+        let request_id = self.remote.next_id();
+        if !self.fs.send(FsCommand::CreateFolder {
+            request_id,
+            parent: self.remote.path.clone(),
+            name: "新建文件夹".to_string(),
+        }) {
+            self.toasts.push(
+                ToastKind::Error,
+                "新建文件夹失败：文件服务不可用".to_string(),
+                Instant::now(),
+            );
+            cx.notify();
+            return;
+        }
+        self.remote.pending_new_folder = Some(request_id);
+        cx.notify();
+    }
+
+    pub(crate) fn begin_rename_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.remote.inline_edit.is_some() {
+            return;
+        }
+        let Some(entry) = self.remote.selected_single() else {
+            return;
+        };
+        let parent = self.remote.path.clone();
+        self.start_inline_edit(
+            InlineEditKind::Rename,
+            &parent,
+            &entry.path,
+            &entry.name,
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn start_inline_edit(
+        &mut self,
+        kind: InlineEditKind,
+        parent: &str,
+        path: &str,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.remote_ui.close_inline_input();
+        let value: SharedString = name.to_string().into();
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
+        let subscription = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
+            this.on_inline_input_event(event, window, cx)
+        });
+        self.remote_ui.inline_input = Some(input);
+        self.remote_ui.inline_subscription = Some(subscription);
+        self.remote_ui.inline_focus_pending = true;
+        self.remote.inline_edit = Some(InlineEdit {
+            kind,
+            parent: parent.to_string(),
+            original_path: path.to_string(),
+            original_name: name.to_string(),
+            request_id: None,
+            pending: false,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn on_inline_input_event(
+        &mut self,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Change => {
+                if let Some(edit) = self.remote.inline_edit.as_mut()
+                    && edit.error.is_some()
+                {
+                    edit.error = None;
+                    cx.notify();
+                }
+            }
+            InputEvent::PressEnter { .. } => self.confirm_inline_edit(window, cx),
+            InputEvent::Focus | InputEvent::Blur => {}
+        }
+    }
+
+    pub(crate) fn confirm_inline_edit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.remote.inline_edit.as_ref() else {
+            return;
+        };
+        if edit.pending {
+            return;
+        }
+        let Some(input) = self.remote_ui.inline_input.as_ref() else {
+            self.cancel_inline_edit(_window, cx);
+            return;
+        };
+        let name = input.read(cx).value().to_string();
+        if name == edit.original_name {
+            self.cancel_inline_edit(_window, cx);
+            return;
+        }
+        if let Err(error) = validate_entry_name(&name) {
+            if let Some(edit) = self.remote.inline_edit.as_mut() {
+                edit.error = Some(error.user_message());
+            }
+            cx.notify();
+            return;
+        }
+        let from = edit.original_path.clone();
+        let to = join_remote(&edit.parent, &name);
+        let request_id = self.remote.next_id();
+        if !self.fs.send(FsCommand::Rename {
+            request_id,
+            from,
+            to,
+        }) {
+            if let Some(edit) = self.remote.inline_edit.as_mut() {
+                edit.error = Some("重命名失败：文件服务不可用".to_string());
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(edit) = self.remote.inline_edit.as_mut() {
+            edit.request_id = Some(request_id);
+            edit.pending = true;
+            edit.error = None;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_inline_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remote_ui.close_inline_input();
+        if self.remote.inline_edit.take().is_some() {
+            self.focus_root(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn request_delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.remote_delete.is_some() || self.remote.inline_edit.is_some() {
+            return;
+        }
+        let entries = self.remote.selected_entries();
+        if entries.is_empty() {
+            return;
+        }
+        self.focus_root(window, cx);
+        self.remote_delete = Some(RemoteDeleteConfirm { entries });
+        self.delete_focus_pending = true;
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_remote_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.remote_delete.take().is_some() {
+            self.delete_focus_pending = false;
+            self.focus_root(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn confirm_remote_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(confirm) = self.remote_delete.take() else {
+            return;
+        };
+        self.delete_focus_pending = false;
+        self.focus_root(window, cx);
+        let paths: Vec<String> = confirm
+            .entries
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        self.remote.deleting = paths.iter().cloned().collect();
+        self.remote.delete_paths = paths.clone();
+        self.remote.delete_failures.clear();
+        self.remote.deleted_count = 0;
+        let request_id = self.remote.next_id();
+        if !self.fs.send(FsCommand::Delete { request_id, paths }) {
+            self.remote.deleting.clear();
+            self.remote.delete_paths.clear();
+            self.toasts.push(
+                ToastKind::Error,
+                "删除失败：文件服务不可用".to_string(),
+                Instant::now(),
+            );
+            cx.notify();
+            return;
+        }
+        self.remote.pending_delete = Some(request_id);
+        cx.notify();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+
+/// Small drag payload for resizing a list header column.
+#[derive(Clone)]
+struct ColumnResizeDrag(Column);
+
+impl Render for ColumnResizeDrag {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// Navigation bar button (34×32 hit area, 16 px icon).
+enum NavAction {
+    Back,
+    Forward,
+    Up,
+    Refresh,
+}
+
+fn nav_button(
+    view: Entity<AppShell>,
+    id: &'static str,
+    icon: IconName,
+    enabled: bool,
+    action: NavAction,
+) -> Stateful<Div> {
+    let base = div()
+        .id(id)
+        .size(px(34.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.));
+    if enabled {
+        base.occlude()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(0xE8E8E8)))
+            .active(|s| s.bg(rgb(0xDEDEDE)))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(move |_, window, cx| {
+                view.update(cx, |this, cx| match action {
+                    NavAction::Back => this.remote_back(window, cx),
+                    NavAction::Forward => this.remote_forward(window, cx),
+                    NavAction::Up => this.remote_up(window, cx),
+                    NavAction::Refresh => this.remote_refresh(window, cx),
+                });
+            })
+            .child(Icon::new(icon).size(px(16.)).text_color(rgb(TEXT)))
+    } else {
+        base.child(Icon::new(icon).size(px(16.)).text_color(rgb(TEXT_DISABLED)))
+    }
+}
+
+fn toolbar_button(
+    view: Entity<AppShell>,
+    id: &'static str,
+    icon: Icon,
+    label: &'static str,
+    action: RemoteToolbarAction,
+    enabled: bool,
+    danger: bool,
+) -> Stateful<Div> {
+    let color = if !enabled {
+        TEXT_DISABLED
+    } else if danger {
+        DANGER
+    } else {
+        TEXT
+    };
+    let border = if !enabled {
+        BORDER
+    } else if danger {
+        DANGER_BORDER
+    } else {
+        INPUT_BORDER
+    };
+    let base = h_flex()
+        .id(id)
+        .h(px(28.))
+        .px(px(12.))
+        .gap(px(6.))
+        .items_center()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(rgb(border))
+        .child(Icon::new(icon).size(px(14.)).text_color(rgb(color)))
+        .child(
+            div()
+                .text_size(px(13.))
+                .text_color(rgb(color))
+                .whitespace_nowrap()
+                .child(label),
+        );
+    if enabled {
+        base.bg(rgb(WHITE))
+            .occlude()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(0xF7F7F7)))
+            .active(|s| s.bg(rgb(0xF0F0F0)))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(move |_, window, cx| {
+                view.update(cx, |this, cx| this.on_remote_toolbar(action, window, cx));
+            })
+    } else {
+        base.bg(rgb(DISABLED_BG))
+    }
+}
+
+fn state_button(
+    view: Entity<AppShell>,
+    id: &'static str,
+    icon: Icon,
+    label: &'static str,
+    primary: bool,
+    action: impl Fn(&mut AppShell, &mut Window, &mut Context<AppShell>) + 'static,
+) -> Stateful<Div> {
+    let (bg, bg_hover, bg_active, fg, border, border_color) = if primary {
+        (
+            PRIMARY,
+            PRIMARY_HOVER,
+            PRIMARY_ACTIVE,
+            WHITE,
+            false,
+            INPUT_BORDER,
+        )
+    } else {
+        (WHITE, 0xF7F7F7, 0xF0F0F0, TEXT, true, INPUT_BORDER)
+    };
+    h_flex()
+        .id(id)
+        .h(px(32.))
+        .px(px(16.))
+        .gap(px(6.))
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .bg(rgb(bg))
+        .when(border, |el| el.border_1().border_color(rgb(border_color)))
+        .text_color(rgb(fg))
+        .occlude()
+        .cursor_pointer()
+        .hover(move |s| s.bg(rgb(bg_hover)))
+        .active(move |s| s.bg(rgb(bg_active)))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .child(Icon::new(icon).size(px(14.)).text_color(rgb(fg)))
+        .child(
+            div()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(fg))
+                .whitespace_nowrap()
+                .child(label),
+        )
+        .on_click(move |_, window, cx| {
+            view.update(cx, |this, cx| action(this, window, cx));
+        })
+}
+
+fn match_count(browser: &RemoteBrowser) -> String {
+    format!(
+        "匹配 {} / 共 {} 项",
+        browser.visible_len(),
+        browser.total_len()
+    )
+}
+
+impl AppShell {
+    /// Remote top bar (design 02, 48 px, #F3F3F3): navigation buttons, the
+    /// breadcrumb / path-input bar, the filter box and the connection pill.
     pub(crate) fn render_remote_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut bar = TitleBar::new()
             .h(px(REMOTE_TOP_BAR_HEIGHT))
@@ -33,77 +1699,194 @@ impl AppShell {
             .border_color(rgb(BORDER));
 
         if let Screen::Remote(session) = &self.ui.screen {
+            let view = cx.entity();
             let nav = h_flex()
                 .items_center()
                 .flex_shrink_0()
-                .child(nav_placeholder(
+                .child(nav_button(
+                    view.clone(),
                     "remote-nav-back",
                     IconName::ArrowLeft,
-                    TEXT,
+                    self.remote.can_back(),
+                    NavAction::Back,
                 ))
-                .child(nav_placeholder(
+                .child(nav_button(
+                    view.clone(),
                     "remote-nav-forward",
                     IconName::ArrowRight,
-                    TEXT_DISABLED,
+                    self.remote.can_forward(),
+                    NavAction::Forward,
                 ))
-                .child(nav_placeholder("remote-nav-up", IconName::ArrowUp, TEXT))
-                .child(nav_placeholder(
+                .child(nav_button(
+                    view.clone(),
+                    "remote-nav-up",
+                    IconName::ArrowUp,
+                    self.remote.can_up(),
+                    NavAction::Up,
+                ))
+                .child(nav_button(
+                    view.clone(),
                     "remote-nav-refresh",
                     IconName::RefreshCw,
-                    TEXT,
+                    true,
+                    NavAction::Refresh,
                 ));
 
-            // Path bar: M1b only shows the 主目录 root; breadcrumbs arrive M2.
-            let path_bar = h_flex()
-                .flex_1()
-                .min_w_0()
-                .h(px(32.))
-                .ml(px(12.))
-                .px(px(12.))
-                .gap(px(10.))
-                .items_center()
-                .rounded(px(4.))
-                .bg(rgb(WHITE))
-                .border_1()
-                .border_color(rgb(BORDER))
-                .child(
-                    Icon::new(ExtraIcon::House)
-                        .size(px(16.))
-                        .text_color(rgb(TEXT)),
-                )
-                .child(
+            let path_bar: AnyElement = if self.remote_ui.path_editing {
+                let error = self.remote_ui.path_error.is_some();
+                let input = Input::new(&self.remote_ui.path_input)
+                    .id("remote-path-input")
+                    .w_full()
+                    .rounded(px(4.))
+                    .bg(rgb(WHITE))
+                    .border_color(rgb(if error { DANGER } else { PRIMARY }))
+                    .text_color(rgb(TEXT))
+                    .text_size(px(13.))
+                    .prefix(
+                        Icon::new(ExtraIcon::House)
+                            .size(px(16.))
+                            .text_color(rgb(TEXT)),
+                    );
+                let input = Styled::h(input, px(32.));
+                div()
+                    .id("remote-path-wrap")
+                    .flex_1()
+                    .min_w_0()
+                    .ml(px(12.))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            this.cancel_path_edit(window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(input)
+                    .into_any_element()
+            } else {
+                let bar_view = view.clone();
+                let crumbs = breadcrumbs(&self.remote.path, &self.remote.home_dir);
+                let home_path = self.remote.home_dir.clone();
+                let mut children: Vec<AnyElement> = Vec::new();
+                for (index, crumb) in crumbs.iter().enumerate() {
+                    if index > 0 {
+                        children.push(
+                            Icon::new(IconName::ChevronRight)
+                                .size(px(12.))
+                                .text_color(rgb(TEXT_DISABLED))
+                                .into_any_element(),
+                        );
+                    }
+                    let crumb_view = view.clone();
+                    let target = crumb.path.clone();
+                    let icon = match crumb.kind {
+                        CrumbKind::Home => Some(Icon::new(ExtraIcon::House).size(px(16.))),
+                        CrumbKind::Root => Some(Icon::new(IconName::HardDrive).size(px(15.))),
+                        CrumbKind::Segment => None,
+                    };
+                    let is_home = crumb.kind == CrumbKind::Home;
+                    let is_last = index + 1 == crumbs.len();
+                    let mut seg = h_flex()
+                        .id(format!("remote-crumb-{index}"))
+                        .h(px(24.))
+                        .px(px(6.))
+                        .gap(px(5.))
+                        .items_center()
+                        .rounded(px(3.))
+                        .occlude()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(0xF0F0F0)))
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .when_some(icon, |el, icon| {
+                            el.child(icon.text_color(rgb(if is_last {
+                                TEXT
+                            } else {
+                                TEXT_SECONDARY
+                            })))
+                        })
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .text_color(rgb(if is_last { TEXT } else { TEXT_SECONDARY }))
+                                .whitespace_nowrap()
+                                .child(crumb.label.clone()),
+                        )
+                        .on_click(move |_, window, cx| {
+                            let target = target.clone();
+                            crumb_view.update(cx, |this, cx| {
+                                this.remote_navigate_to(&target, window, cx)
+                            });
+                        });
+                    if is_home {
+                        let tip = home_path.clone();
+                        seg = seg
+                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
+                    }
+                    children.push(seg.into_any_element());
+                }
+                // Blank space after the last crumb switches to the path input.
+                let blank = |view: Entity<AppShell>| {
                     div()
-                        .text_size(px(14.))
-                        .text_color(rgb(TEXT))
-                        .whitespace_nowrap()
-                        .child("主目录"),
-                );
+                        .id("remote-crumb-blank")
+                        .flex_1()
+                        .h_full()
+                        .min_w(px(16.))
+                        .occlude()
+                        .on_click(move |_, window, cx| {
+                            view.update(cx, |this, cx| this.begin_path_edit(window, cx));
+                        })
+                };
+                let _ = bar_view;
+                h_flex()
+                    .id("remote-path-bar")
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(32.))
+                    .ml(px(12.))
+                    .pl(px(6.))
+                    .pr(px(4.))
+                    .gap(px(2.))
+                    .items_center()
+                    .rounded(px(4.))
+                    .bg(rgb(WHITE))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .occlude()
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .children(children)
+                    .child(blank(view.clone()))
+                    .into_any_element()
+            };
 
-            // Filter box placeholder: M2 replaces it with a real input.
-            let filter = h_flex()
-                .items_center()
+            let view_filter = view.clone();
+            let filter = div()
+                .id("remote-filter-wrap")
                 .flex_shrink_0()
                 .w(px(196.))
-                .h(px(32.))
                 .ml(px(14.))
-                .px(px(11.))
-                .gap(px(6.))
-                .rounded(px(16.))
-                .bg(rgb(WHITE))
-                .border_1()
-                .border_color(rgb(BORDER))
-                .child(
-                    Icon::new(IconName::Search)
-                        .size(px(16.))
-                        .text_color(rgb(TEXT_SECONDARY)),
-                )
-                .child(
-                    div()
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.remote_escape(window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child({
+                    let input = Input::new(&self.remote_ui.filter_input)
+                        .id("remote-filter-input")
+                        .w_full()
+                        .rounded(px(16.))
+                        .bg(rgb(WHITE))
+                        .border_color(rgb(BORDER))
+                        .text_color(rgb(TEXT))
                         .text_size(px(13.))
-                        .text_color(rgb(TEXT_MUTED))
-                        .whitespace_nowrap()
-                        .child("过滤当前目录"),
-                );
+                        .cleanable(true)
+                        .prefix(
+                            Icon::new(IconName::Search)
+                                .size(px(15.))
+                                .text_color(rgb(TEXT_SECONDARY)),
+                        );
+                    Styled::h(input, px(32.))
+                });
+            let _ = view_filter;
 
             let disconnecting = self.ui.state == ConnectionState::Disconnecting;
             let (dot_color, pill_label) = if disconnecting {
@@ -166,69 +1949,41 @@ impl AppShell {
 
     /// Below the top bar: 208 px navigation column, white main area and the
     /// 28 px status bar.
-    pub(crate) fn render_remote_body(&mut self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_remote_body(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        if self.remote_ui.focus_root_pending {
+            self.remote_ui.focus_root_pending = false;
+            window.focus(&self.root_focus, cx);
+        }
+        if self.remote_ui.inline_focus_pending {
+            self.remote_ui.inline_focus_pending = false;
+            if let Some(input) = self.remote_ui.inline_input.clone() {
+                let handle = input.read(cx).focus_handle(cx);
+                window.on_next_frame(move |window, cx| {
+                    window.focus(&handle, cx);
+                    input.update(cx, |state, cx| state.select_all(window, cx));
+                });
+            }
+        }
         let Screen::Remote(session) = &self.ui.screen else {
             return div();
         };
         let session = session.clone();
         let mono = cx.theme().mono_font_family.clone();
+        let view = cx.entity();
 
-        // Left navigation (208 px, #F7F7F7): 远程 group, the connection row,
-        // 主目录 (selected) and 根目录 /. The two directory rows are inert
-        // placeholders until M2 wires directory navigation.
-        let selected_home = h_flex()
-            .relative()
-            .ml(px(8.))
-            .w(px(192.))
-            .h(px(30.))
-            .pl(px(16.))
-            .gap(px(8.))
-            .items_center()
-            .rounded(px(4.))
-            .bg(rgb(PRIMARY_SOFT))
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(7.))
-                    .w(px(3.))
-                    .h(px(16.))
-                    .rounded(px(2.))
-                    .bg(rgb(PRIMARY)),
-            )
-            .child(
-                Icon::new(ExtraIcon::House)
-                    .size(px(16.))
-                    .text_color(rgb(PRIMARY)),
-            )
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .text_color(rgb(PRIMARY))
-                    .whitespace_nowrap()
-                    .child("主目录"),
-            );
-        let root_row = h_flex()
-            .ml(px(8.))
-            .w(px(192.))
-            .h(px(30.))
-            .pl(px(16.))
-            .gap(px(8.))
-            .items_center()
-            .rounded(px(4.))
-            .child(
-                Icon::new(IconName::HardDrive)
-                    .size(px(16.))
-                    .text_color(rgb(TEXT_SECONDARY)),
-            )
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .text_color(rgb(TEXT))
-                    .whitespace_nowrap()
-                    .child("根目录 /"),
-            );
-
+        // ---- left navigation (208 px, #F7F7F7) -----------------------------
+        let home_target = self.remote.home_dir.clone();
+        let home_selected = self.remote.is_home()
+            || (self.remote.home_dir != "/"
+                && self
+                    .remote
+                    .path
+                    .starts_with(&format!("{}/", self.remote.home_dir)));
+        let root_selected = self.remote.is_root();
         let sidebar = v_flex()
             .w(px(NAV_WIDTH))
             .h_full()
@@ -266,15 +2021,450 @@ impl AppShell {
                             .child(session.display_name.clone()),
                     ),
             )
-            .child(v_flex().mt(px(6.)).child(selected_home).child(root_row));
+            .child(
+                v_flex()
+                    .mt(px(6.))
+                    .child(sidebar_row(
+                        view.clone(),
+                        "remote-nav-home",
+                        Icon::new(ExtraIcon::House),
+                        "主目录",
+                        home_selected,
+                        home_target,
+                    ))
+                    .child(sidebar_row(
+                        view.clone(),
+                        "remote-nav-root",
+                        Icon::new(IconName::HardDrive),
+                        "根目录 /",
+                        root_selected,
+                        "/".to_string(),
+                    )),
+            );
 
-        // Main area: M2 mounts the GPUI Kit DataTable (virtualised file list)
-        // and toolbar here. M1b shows an honest placeholder, never fake rows.
-        let main = v_flex()
+        // ---- main area ------------------------------------------------------
+        let mut main = v_flex()
             .flex_1()
             .min_w_0()
+            .min_h_0()
             .h_full()
             .bg(rgb(WHITE))
+            .child(self.render_remote_toolbar(cx));
+        if let Some(edit) = self.remote.inline_edit.as_ref()
+            && let Some(error) = edit.error.as_ref()
+        {
+            main = main.child(
+                h_flex()
+                    .id("remote-inline-error")
+                    .w_full()
+                    .h(px(26.))
+                    .flex_shrink_0()
+                    .px(px(16.))
+                    .gap(px(6.))
+                    .items_center()
+                    .bg(rgb(DANGER_BG))
+                    .child(
+                        Icon::new(IconName::CircleAlert)
+                            .size(px(14.))
+                            .text_color(rgb(DANGER)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(DANGER))
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(error.clone()),
+                    ),
+            );
+        }
+        if let Some(error) = self.remote.inline_edit.as_ref().and_then(|e| {
+            if e.pending {
+                Some(match e.kind {
+                    crate::ui::files::InlineEditKind::NewFolder => "正在重命名新建文件夹…",
+                    crate::ui::files::InlineEditKind::Rename => "正在重命名…",
+                })
+            } else {
+                None
+            }
+        }) {
+            main = main.child(
+                div()
+                    .px(px(16.))
+                    .py(px(3.))
+                    .text_size(px(12.))
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .child(error),
+            );
+        }
+        main = main.child(self.render_file_header(cx));
+        main = main.child(self.render_list_area(&mono, window, cx));
+
+        let middle = h_flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .w_full()
+            .child(sidebar)
+            .child(main);
+
+        let status = self.render_status_bar(&session, &mono);
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .w_full()
+            .child(middle)
+            .child(status)
+    }
+
+    fn render_remote_toolbar(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let view = cx.entity();
+        let selected = self.remote.selected_count();
+        let uploading = self.remote_ui.file_dialog_pending;
+        h_flex()
+            .id("remote-toolbar")
+            .h(px(REMOTE_TOOLBAR_HEIGHT))
+            .flex_shrink_0()
+            .w_full()
+            .px(px(16.))
+            .gap(px(8.))
+            .items_center()
+            .child(toolbar_button(
+                view.clone(),
+                "toolbar-upload-file",
+                Icon::new(ExtraIcon::Upload),
+                "上传文件…",
+                RemoteToolbarAction::UploadFile,
+                !uploading,
+                false,
+            ))
+            .child(toolbar_button(
+                view.clone(),
+                "toolbar-upload-folder",
+                Icon::new(ExtraIcon::FolderUp),
+                "上传文件夹…",
+                RemoteToolbarAction::UploadFolder,
+                !uploading,
+                false,
+            ))
+            .child(toolbar_button(
+                view.clone(),
+                "toolbar-download",
+                Icon::new(ExtraIcon::Download),
+                "下载到…",
+                RemoteToolbarAction::Download,
+                selected >= 1,
+                false,
+            ))
+            .child(toolbar_button(
+                view.clone(),
+                "toolbar-new-folder",
+                Icon::new(ExtraIcon::FolderPlus),
+                "新建文件夹",
+                RemoteToolbarAction::NewFolder,
+                self.remote.pending_new_folder.is_none(),
+                false,
+            ))
+            .child(toolbar_button(
+                view.clone(),
+                "toolbar-rename",
+                Icon::new(ExtraIcon::Pencil),
+                "重命名",
+                RemoteToolbarAction::Rename,
+                selected == 1,
+                false,
+            ))
+            .child(toolbar_button(
+                view.clone(),
+                "toolbar-delete",
+                Icon::new(ExtraIcon::Trash),
+                "删除",
+                RemoteToolbarAction::Delete,
+                selected >= 1,
+                true,
+            ))
+            .child(
+                h_flex().flex_1().min_w_0().justify_end().child(
+                    checkbox(
+                        "remote-show-hidden",
+                        "显示隐藏文件",
+                        self.remote.show_hidden,
+                    )
+                    .on_click({
+                        let view = view.clone();
+                        move |_, _window, cx| {
+                            view.update(cx, |this, cx| this.toggle_show_hidden(cx));
+                        }
+                    }),
+                ),
+            )
+    }
+
+    fn render_file_header(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let view = cx.entity();
+        let sort = self.remote.sort;
+        let widths = self.remote.column_widths;
+        let mut header = h_flex()
+            .id("remote-file-header")
+            .w_full()
+            .h(px(FILE_ROW_HEIGHT))
+            .flex_shrink_0()
+            .px(px(24.))
+            .bg(rgb(SECONDARY_BG))
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .items_center()
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if let Some(origin) = this.remote_ui.column_resize.take() {
+                        let widths = this.remote.column_widths;
+                        let _ = origin;
+                        this.persist_column_widths(widths, cx);
+                    }
+                }),
+            )
+            .on_drag_move(cx.listener(
+                |this, event: &DragMoveEvent<ColumnResizeDrag>, _window, cx| {
+                    let Some(origin) = this.remote_ui.column_resize else {
+                        return;
+                    };
+                    if event.drag(cx).0 != origin.column {
+                        return;
+                    }
+                    let delta = f32::from(event.event.position.x) - origin.start_x;
+                    this.remote
+                        .set_column_width(origin.column, origin.start_width + delta);
+                    cx.notify();
+                },
+            ));
+        let columns = Column::ALL;
+        for (index, column) in columns.into_iter().enumerate() {
+            let width = column.width(&widths).max(24.);
+            let sort_col = column.sort_column();
+            let active = sort_col == Some(sort.column);
+            let align_right = column == Column::Size;
+            let mut cell = h_flex()
+                .id(format!("file-col-{index}"))
+                .relative()
+                .w(px(width))
+                .h_full()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(4.))
+                .rounded(px(3.))
+                .when(column != Column::Name, |el| el.px(px(8.)));
+            if align_right {
+                cell = cell.justify_end();
+            }
+            if let Some(sort_col) = sort_col {
+                let view_sort = view.clone();
+                cell = cell
+                    .occlude()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(0xF0F0F0)))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(move |_, _window, cx| {
+                        view_sort.update(cx, |this, cx| this.toggle_sort(sort_col, cx));
+                    });
+            }
+            let color = if active { TEXT } else { TEXT_SECONDARY };
+            let weight = if active {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::NORMAL
+            };
+            cell = cell.child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(weight)
+                    .text_color(rgb(color))
+                    .whitespace_nowrap()
+                    .child(column.label()),
+            );
+            if active {
+                cell = cell.child(
+                    div()
+                        .text_size(px(8.))
+                        .text_color(rgb(TEXT))
+                        .child(if sort.ascending { "▲" } else { "▼" }),
+                );
+            }
+            // Resize handle on the right edge of each column.
+            let resize_col = column;
+            let sort_click_guard = sort_col.is_some();
+            let handle = div()
+                .id(format!("file-col-resize-{index}"))
+                .absolute()
+                .right(px(0.))
+                .top_0()
+                .h_full()
+                .w(px(6.))
+                .flex()
+                .items_center()
+                .justify_end()
+                .occlude()
+                .cursor_col_resize()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _window, _cx| {
+                        let _ = sort_click_guard;
+                        let start_width = resize_col
+                            .width(&this.remote.column_widths)
+                            .clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH);
+                        this.remote_ui.column_resize = Some(ColumnResizeOrigin {
+                            column: resize_col,
+                            start_x: f32::from(event.position.x),
+                            start_width,
+                        });
+                    }),
+                )
+                .on_drag(ColumnResizeDrag(resize_col), |drag, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.new(|_| drag.clone())
+                })
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.finish_column_resize(cx)),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.finish_column_resize(cx)),
+                )
+                .child(div().w(px(1.)).h(px(14.)).bg(rgb(BORDER)));
+            cell = cell.child(handle);
+            header = header.child(cell);
+        }
+        header
+    }
+
+    fn render_list_area(
+        &mut self,
+        mono: &SharedString,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let view = cx.entity();
+        let offset = crate::ui::state::local_offset_secs();
+        let area = div()
+            .id("remote-list-area")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.root_focus, cx);
+                    this.remote_ui.close_inline_input();
+                    this.remote.inline_edit = None;
+                    this.clear_remote_selection(cx);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    window.focus(&this.root_focus, cx);
+                    this.open_blank_menu(event.position.x, event.position.y, window, cx);
+                }),
+            );
+
+        if self.remote.loading && !self.remote.loaded_once {
+            return area.child(v_flex().size_full().items_center().justify_center().when(
+                self.remote_ui.loading_spinner_shown,
+                |el| {
+                    el.child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                Icon::new(IconName::LoaderCircle)
+                                    .size(px(18.))
+                                    .text_color(rgb(PRIMARY)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .child("正在加载…"),
+                            ),
+                    )
+                },
+            ));
+        }
+
+        if let Some(error) = self.remote.load_error.clone() {
+            return area.child(self.render_list_error_state(&error, &view, cx));
+        }
+
+        if self.remote.loaded_once && self.remote.visible.is_empty() {
+            if self.remote.has_filter() {
+                return area.child(self.render_filter_empty_state(&view, cx));
+            }
+            return area.child(self.render_empty_state(&view, cx));
+        }
+
+        let count = self.remote.visible_len();
+        let scroll = self.remote_ui.scroll.clone();
+        let row_view = view.clone();
+        let row_mono = mono.clone();
+        let list = uniform_list("remote-file-list", count, move |range, _window, cx| {
+            let mut rows: Vec<AnyElement> = Vec::with_capacity(range.len());
+            for index in range {
+                let this = row_view.read(cx);
+                let Some(entry) = this.remote.visible.get(index).cloned() else {
+                    continue;
+                };
+                let selected = this.remote.selection.contains(&entry.path);
+                let deleting = this.remote.deleting.contains(&entry.path);
+                let editing = this
+                    .remote
+                    .inline_edit
+                    .as_ref()
+                    .filter(|edit| edit.original_path == entry.path)
+                    .and_then(|edit| {
+                        let input = this.remote_ui.inline_input.clone()?;
+                        Some(InlineRowEdit {
+                            input,
+                            pending: edit.pending,
+                            error: edit.error.is_some(),
+                        })
+                    });
+                let widths = this.remote.column_widths;
+                rows.push(build_file_row(
+                    row_view.clone(),
+                    index,
+                    entry,
+                    selected,
+                    deleting,
+                    editing,
+                    widths,
+                    row_mono.clone(),
+                    offset,
+                ));
+            }
+            rows
+        })
+        .track_scroll(&scroll)
+        .size_full();
+
+        let content = div()
+            .id("remote-list-content")
+            .relative()
+            .size_full()
+            .when(self.remote.loading && self.remote.loaded_once, |el| {
+                el.opacity(0.55)
+            })
+            .child(list);
+        area.child(content)
+    }
+
+    fn render_empty_state(&self, view: &Entity<AppShell>, _cx: &mut Context<Self>) -> Div {
+        v_flex()
+            .size_full()
             .items_center()
             .justify_center()
             .child(
@@ -285,54 +2475,215 @@ impl AppShell {
                     .justify_center()
                     .rounded(px(12.))
                     .bg(rgb(ICON_TILE_BG))
-                    .text_color(rgb(ICON_TILE_FG))
-                    .child(Icon::new(IconName::FolderOpen).size(px(28.))),
+                    .child(
+                        Icon::new(ExtraIcon::Folder)
+                            .size(px(28.))
+                            .text_color(rgb(ICON_TILE_FG)),
+                    ),
             )
             .child(
                 div()
                     .mt(px(16.))
-                    .text_size(px(14.))
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
-                    .child(format!("已连接到 {}", session.display_name)),
+                    .child("此文件夹为空"),
             )
             .child(
                 div()
                     .mt(px(6.))
-                    .font_family(mono.clone())
-                    .text_size(px(12.))
+                    .text_size(px(13.))
                     .text_color(rgb(TEXT_SECONDARY))
-                    .child(format!("远程目录 {}", session.home_dir)),
+                    .child("此远程目录中还没有文件。"),
+            )
+            .child(h_flex().mt(px(18.)).child(state_button(
+                view.clone(),
+                "empty-upload",
+                Icon::new(ExtraIcon::Upload),
+                "上传文件…",
+                true,
+                |this, window, cx| {
+                    this.on_remote_toolbar(RemoteToolbarAction::UploadFile, window, cx)
+                },
+            )))
+            .child(
+                div()
+                    .mt(px(12.))
+                    .text_size(px(12.))
+                    .text_color(rgb(TEXT_MUTED))
+                    .child("也可以把文件从资源管理器拖到窗口中"),
+            )
+    }
+
+    fn render_filter_empty_state(&self, view: &Entity<AppShell>, _cx: &mut Context<Self>) -> Div {
+        let filter = self.remote.filter.trim().to_string();
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .size(px(56.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(rgb(PRIMARY_SOFT))
+                    .child(
+                        Icon::new(IconName::Search)
+                            .size(px(26.))
+                            .text_color(rgb(PRIMARY)),
+                    ),
             )
             .child(
                 div()
-                    .mt(px(10.))
+                    .mt(px(16.))
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT))
+                    .child(format!("没有匹配「{filter}」的项目")),
+            )
+            .child(
+                div()
+                    .mt(px(6.))
+                    .text_size(px(13.))
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .child("试试其他关键词，或清除过滤条件查看全部项目。"),
+            )
+            .child(h_flex().mt(px(18.)).child(state_button(
+                view.clone(),
+                "filter-clear",
+                Icon::new(ExtraIcon::X),
+                "清除过滤",
+                false,
+                move |this, window, cx| {
+                    this.remote_ui
+                        .filter_input
+                        .update(cx, |state, cx| state.set_value("", window, cx));
+                    this.remote.set_filter("");
+                    cx.notify();
+                },
+            )))
+            .child(
+                div()
+                    .mt(px(12.))
                     .text_size(px(12.))
                     .text_color(rgb(TEXT_MUTED))
-                    .child("文件列表将在后续版本中显示。"),
-            );
-
-        let middle = h_flex()
-            .flex_1()
-            .min_w_0()
-            .w_full()
-            .child(sidebar)
-            .child(main);
-
-        let status = self.render_status_bar(&session, &mono);
-
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .w_full()
-            .child(middle)
-            .child(status)
+                    .child(match_count(&self.remote)),
+            )
     }
 
-    /// Status bar (28 px, #F3F3F3): connection state + display name on the
-    /// left, remote home directory next to it. Transfer speed / counts are
-    /// added in M3.
+    fn render_list_error_state(
+        &self,
+        error: &FsError,
+        view: &Entity<AppShell>,
+        _cx: &mut Context<Self>,
+    ) -> Div {
+        let (icon, tile_bg, tile_fg, title, subtitle): (Icon, u32, u32, String, String) =
+            match error.kind() {
+                FsErrorKind::PermissionDenied => (
+                    Icon::new(ExtraIcon::Lock),
+                    DANGER_BG,
+                    DANGER,
+                    "权限不足，无法读取此目录".to_string(),
+                    "请检查该目录的权限设置，或返回上一级后重试。".to_string(),
+                ),
+                FsErrorKind::NotFound => (
+                    Icon::new(IconName::FolderOpen),
+                    ICON_TILE_BG,
+                    ICON_TILE_FG,
+                    "文件夹不存在".to_string(),
+                    "该目录可能已被移动或删除，请返回上一级后重试。".to_string(),
+                ),
+                FsErrorKind::NotConnected | FsErrorKind::ConnectionLost => (
+                    Icon::new(IconName::CircleAlert),
+                    WARNING_BG,
+                    WARNING,
+                    "连接已断开".to_string(),
+                    "请重新连接后再试。".to_string(),
+                ),
+                _ => (
+                    Icon::new(IconName::TriangleAlert),
+                    WARNING_BG,
+                    WARNING,
+                    "无法读取此目录".to_string(),
+                    error.user_message(),
+                ),
+            };
+        let can_up = self.remote.can_up();
+        let view_retry = view.clone();
+        let retry = state_button(
+            view.clone(),
+            "error-retry",
+            Icon::new(IconName::RefreshCw),
+            "重试",
+            true,
+            |this, window, cx| this.remote_refresh(window, cx),
+        );
+        let up = if can_up {
+            Some(state_button(
+                view_retry.clone(),
+                "error-up",
+                Icon::new(IconName::ArrowUp),
+                "上一级",
+                false,
+                |this, window, cx| this.remote_up(window, cx),
+            ))
+        } else {
+            None
+        };
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .size(px(56.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(rgb(tile_bg))
+                    .child(icon.size(px(26.)).text_color(rgb(tile_fg))),
+            )
+            .child(
+                div()
+                    .mt(px(16.))
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .mt(px(6.))
+                    .text_size(px(13.))
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .child(subtitle),
+            )
+            .child(
+                h_flex()
+                    .mt(px(18.))
+                    .gap(px(8.))
+                    .child(retry)
+                    .when_some(up, |el, up| el.child(up)),
+            )
+            .child(
+                div()
+                    .mt(px(12.))
+                    .text_size(px(12.))
+                    .text_color(rgb(TEXT_MUTED))
+                    .child("错误码与原始信息已写入日志（不含凭据）"),
+            )
+    }
+
+    /// Status bar (28 px, #F3F3F3): connection state + display name, current
+    /// path, item count and selection summary on the left.
     fn render_status_bar(&self, session: &RemoteSession, mono: &SharedString) -> Div {
         let disconnecting = self.ui.state == ConnectionState::Disconnecting;
+        let total = self.remote.total_len();
+        let selected = selection_summary(&self.remote);
+        let filter_text = self.remote.has_filter().then(|| match_count(&self.remote));
         h_flex()
             .items_center()
             .w_full()
@@ -342,6 +2693,7 @@ impl AppShell {
             .border_t_1()
             .border_color(rgb(BORDER))
             .pl(px(16.))
+            .pr(px(16.))
             .gap(px(8.))
             .child(dot(
                 7.,
@@ -360,26 +2712,296 @@ impl AppShell {
             )
             .child(
                 div()
-                    .ml(px(16.))
-                    .flex_1()
+                    .ml(px(8.))
                     .min_w_0()
                     .font_family(mono.clone())
                     .text_size(px(12.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .whitespace_nowrap()
                     .truncate()
-                    .child(session.home_dir.clone()),
+                    .child(self.remote.path.clone()),
             )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .whitespace_nowrap()
+                    .child(format!("· {total} 项")),
+            )
+            .when(!selected.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .whitespace_nowrap()
+                        .child(format!("· {selected}")),
+                )
+            })
+            .when_some(filter_text, |el, text| {
+                el.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .whitespace_nowrap()
+                        .child(format!("· {text}")),
+                )
+            })
+            .child(div().flex_1())
     }
 }
 
-/// Inert navigation icon placeholder (34×32 hit box, 16 px icon).
-fn nav_placeholder(id: &'static str, icon: IconName, color: u32) -> Stateful<Div> {
-    div()
+fn sidebar_row(
+    view: Entity<AppShell>,
+    id: &'static str,
+    icon: Icon,
+    label: &'static str,
+    selected: bool,
+    target: String,
+) -> Stateful<Div> {
+    let base = h_flex()
         .id(id)
-        .size(px(34.))
-        .flex()
+        .relative()
+        .ml(px(8.))
+        .w(px(192.))
+        .h(px(30.))
+        .pl(px(16.))
+        .gap(px(8.))
         .items_center()
-        .justify_center()
-        .child(Icon::new(icon).size(px(16.)).text_color(rgb(color)))
+        .rounded(px(4.))
+        .occlude()
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(0xEDEDED)))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
+    let base = if selected {
+        base.bg(rgb(PRIMARY_SOFT)).child(
+            div()
+                .absolute()
+                .left_0()
+                .top(px(7.))
+                .w(px(3.))
+                .h(px(16.))
+                .rounded(px(2.))
+                .bg(rgb(PRIMARY)),
+        )
+    } else {
+        base
+    };
+    base.child(
+        icon.size(px(16.))
+            .text_color(rgb(if selected { PRIMARY } else { TEXT_SECONDARY })),
+    )
+    .child(
+        div()
+            .text_size(px(14.))
+            .text_color(rgb(if selected { PRIMARY } else { TEXT }))
+            .whitespace_nowrap()
+            .child(label),
+    )
+    .on_click(move |_, window, cx| {
+        let target = target.clone();
+        view.update(cx, |this, cx| this.remote_navigate_to(&target, window, cx));
+    })
+}
+
+struct InlineRowEdit {
+    input: Entity<InputState>,
+    pending: bool,
+    error: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_file_row(
+    view: Entity<AppShell>,
+    index: usize,
+    entry: FsEntry,
+    selected: bool,
+    deleting: bool,
+    editing: Option<InlineRowEdit>,
+    widths: ColumnWidths,
+    mono: SharedString,
+    offset: i64,
+) -> AnyElement {
+    let view_down = view.clone();
+    let view_click = view.clone();
+    let view_right = view.clone();
+    let mut row = h_flex()
+        .id(format!("file-row-{index}"))
+        .w_full()
+        .h(px(FILE_ROW_HEIGHT))
+        .px(px(8.));
+    let mut inner = h_flex()
+        .id(format!("file-row-inner-{index}"))
+        .w_full()
+        .h_full()
+        .px(px(16.))
+        .items_center()
+        .rounded(px(3.))
+        .bg(rgb(if selected { PRIMARY_SOFT } else { WHITE }))
+        .when(!selected, |el| el.hover(|s| s.bg(rgb(0xF7F7F7))))
+        .occlude()
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+            view_down.update(cx, |this, cx| {
+                window.focus(&this.root_focus, cx);
+            });
+        })
+        .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+            view_right.update(cx, |this, cx| {
+                this.on_file_row_right_click(index, event.position.x, event.position.y, window, cx)
+            });
+        })
+        .on_click(move |event, window, cx| {
+            let modifiers = event.modifiers();
+            let double = matches!(event, ClickEvent::Mouse(mouse) if mouse.down.click_count == 2);
+            view_click.update(cx, |this, cx| {
+                this.on_file_row_click(
+                    index,
+                    modifiers.control,
+                    modifiers.shift,
+                    double,
+                    window,
+                    cx,
+                );
+            });
+        });
+
+    // ---- name column ------------------------------------------------------
+    let name_width = widths.name.max(24.);
+    let mut name_cell = h_flex()
+        .w(px(name_width))
+        .h_full()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(6.))
+        .min_w_0()
+        .overflow_hidden();
+    if let Some(edit) = editing {
+        let view_esc = view.clone();
+        let input = Input::new(&edit.input)
+            .id("remote-inline-input")
+            .w(px((name_width - 24.).max(80.)))
+            .rounded(px(3.))
+            .bg(rgb(WHITE))
+            .border_color(rgb(if edit.error { DANGER } else { PRIMARY }))
+            .text_color(rgb(TEXT))
+            .text_size(px(13.))
+            .disabled(edit.pending);
+        let input = Styled::h(input, px(24.));
+        name_cell = name_cell.child(
+            div()
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        view_esc.update(cx, |this, cx| this.cancel_inline_edit(window, cx));
+                        cx.stop_propagation();
+                    }
+                })
+                .child(input),
+        );
+    } else {
+        let (icon, icon_color) = match entry.kind {
+            EntryKind::Directory => (Icon::new(ExtraIcon::Folder), FOLDER_ICON),
+            EntryKind::File => (Icon::new(IconName::File), FILE_ICON),
+            EntryKind::Symlink => (Icon::new(ExtraIcon::Link), PRIMARY),
+            EntryKind::Other => (Icon::new(IconName::File), FILE_ICON),
+        };
+        name_cell = name_cell
+            .child(icon.size(px(16.)).text_color(rgb(icon_color)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(13.))
+                    .text_color(rgb(if deleting { TEXT_DISABLED } else { TEXT }))
+                    .whitespace_nowrap()
+                    .truncate()
+                    .child(display_name(&entry)),
+            );
+        if deleting {
+            name_cell = name_cell.child(
+                Icon::new(IconName::LoaderCircle)
+                    .size(px(12.))
+                    .text_color(rgb(PRIMARY)),
+            );
+        }
+    }
+    inner = inner.child(name_cell);
+
+    // ---- size -------------------------------------------------------------
+    inner = inner.child(
+        h_flex()
+            .w(px(widths.size.max(24.)))
+            .h_full()
+            .flex_shrink_0()
+            .items_center()
+            .justify_end()
+            .px(px(8.))
+            .child(
+                div()
+                    .font_family(mono.clone())
+                    .text_size(px(12.))
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .whitespace_nowrap()
+                    .child(format_entry_size(&entry)),
+            ),
+    );
+    // ---- modified ---------------------------------------------------------
+    inner = inner.child(
+        h_flex()
+            .w(px(widths.modified.max(24.)))
+            .h_full()
+            .flex_shrink_0()
+            .items_center()
+            .px(px(8.))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .whitespace_nowrap()
+                    .child(format_entry_modified(&entry, offset)),
+            ),
+    );
+    // ---- permissions ------------------------------------------------------
+    inner = inner.child(
+        h_flex()
+            .w(px(widths.permission.max(24.)))
+            .h_full()
+            .flex_shrink_0()
+            .items_center()
+            .px(px(8.))
+            .child(
+                div()
+                    .font_family(mono.clone())
+                    .text_size(px(12.))
+                    .text_color(rgb(if entry.kind == EntryKind::Symlink {
+                        PRIMARY
+                    } else {
+                        TEXT_SECONDARY
+                    }))
+                    .whitespace_nowrap()
+                    .child(format_entry_mode(&entry)),
+            ),
+    );
+    // ---- type -------------------------------------------------------------
+    inner = inner.child(
+        h_flex()
+            .w(px(widths.kind.max(24.)))
+            .h_full()
+            .flex_shrink_0()
+            .items_center()
+            .px(px(8.))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .whitespace_nowrap()
+                    .child(entry.kind.label()),
+            ),
+    );
+
+    row = row.child(inner);
+    row.into_any_element()
 }

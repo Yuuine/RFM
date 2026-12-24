@@ -110,10 +110,13 @@ impl AppShell {
         let viewport = window.viewport_size();
         let view = cx.entity();
 
-        let is_pill = matches!(menu.kind, MenuKind::Pill);
-        let width = 200.0_f32;
         // 6 px padding top/bottom, 32 px per item, 9 px per separator.
-        let height = if is_pill { 85.0_f32 } else { 149.0_f32 };
+        let (width, height) = match menu.kind {
+            MenuKind::Pill => (200.0_f32, 85.0_f32),
+            MenuKind::Profile(_) => (200.0, 149.0),
+            MenuKind::FileRow { .. } => (212.0, 181.0),
+            MenuKind::Blank => (220.0, 149.0),
+        };
         let x = f32::from(menu.x).clamp(8.0, (f32::from(viewport.width) - width - 8.0).max(8.0));
         let y = f32::from(menu.y).clamp(8.0, (f32::from(viewport.height) - height - 8.0).max(8.0));
 
@@ -134,76 +137,203 @@ impl AppShell {
             });
 
         let mut children: Vec<AnyElement> = Vec::new();
-        if is_pill {
-            children.push(
-                menu_item(
-                    &view,
-                    "new-connection",
-                    MenuAction::NewConnection,
-                    "新建连接…",
-                    Icon::new(IconName::Plus),
-                    false,
-                )
-                .into_any_element(),
-            );
-            children.push(menu_separator().into_any_element());
-            children.push(
-                menu_item(
-                    &view,
-                    "disconnect",
-                    MenuAction::Disconnect,
-                    "断开连接",
-                    Icon::new(ExtraIcon::LogOut),
-                    false,
-                )
-                .into_any_element(),
-            );
-        } else {
-            children.push(
-                menu_item(
-                    &view,
-                    "connect",
-                    MenuAction::Connect,
-                    "连接",
-                    Icon::new(ExtraIcon::Plug),
-                    false,
-                )
-                .into_any_element(),
-            );
-            children.push(
-                menu_item(
-                    &view,
-                    "edit",
-                    MenuAction::Edit,
-                    "编辑连接",
-                    Icon::new(ExtraIcon::Pencil),
-                    false,
-                )
-                .into_any_element(),
-            );
-            children.push(
-                menu_item(
-                    &view,
-                    "duplicate",
-                    MenuAction::Duplicate,
-                    "复制配置",
-                    Icon::new(IconName::Copy),
-                    false,
-                )
-                .into_any_element(),
-            );
-            children.push(menu_separator().into_any_element());
-            children.push(
-                menu_item(
-                    &view,
-                    "delete",
-                    MenuAction::Delete,
-                    "删除连接",
-                    Icon::new(ExtraIcon::Trash),
-                    true,
-                )
-                .into_any_element(),
-            );
+        match &menu.kind {
+            MenuKind::Pill => {
+                children.push(
+                    menu_item(
+                        &view,
+                        "new-connection",
+                        MenuAction::NewConnection,
+                        "新建连接…",
+                        Icon::new(IconName::Plus),
+                        false,
+                    )
+                    .into_any_element(),
+                );
+                children.push(menu_separator().into_any_element());
+                children.push(
+                    menu_item(
+                        &view,
+                        "disconnect",
+                        MenuAction::Disconnect,
+                        "断开连接",
+                        Icon::new(ExtraIcon::LogOut),
+                        false,
+                    )
+                    .into_any_element(),
+                );
+            }
+            MenuKind::Profile(_) => {
+                children.push(
+                    menu_item(
+                        &view,
+                        "connect",
+                        MenuAction::Connect,
+                        "连接",
+                        Icon::new(ExtraIcon::Plug),
+                        false,
+                    )
+                    .into_any_element(),
+                );
+                children.push(
+                    menu_item(
+                        &view,
+                        "edit",
+                        MenuAction::Edit,
+                        "编辑连接",
+                        Icon::new(ExtraIcon::Pencil),
+                        false,
+                    )
+                    .into_any_element(),
+                );
+                children.push(
+                    menu_item(
+                        &view,
+                        "duplicate",
+                        MenuAction::Duplicate,
+                        "复制配置",
+                        Icon::new(IconName::Copy),
+                        false,
+                    )
+                    .into_any_element(),
+                );
+                children.push(menu_separator().into_any_element());
+                children.push(
+                    menu_item(
+                        &view,
+                        "delete",
+                        MenuAction::Delete,
+                        "删除连接",
+                        Icon::new(ExtraIcon::Trash),
+                        true,
+                    )
+                    .into_any_element(),
+                );
+            }
+            MenuKind::FileRow { .. } => {
+                let selected = self.remote.selected_count();
+                children.push(
+                    menu_item_full(
+                        &view,
+                        "file-download",
+                        MenuAction::DownloadTo,
+                        "下载到…",
+                        Icon::new(ExtraIcon::Download),
+                        false,
+                        selected >= 1,
+                        Some("Ctrl+D"),
+                    )
+                    .into_any_element(),
+                );
+                children.push(
+                    menu_item_full(
+                        &view,
+                        "file-download-default",
+                        MenuAction::DownloadToDownloads,
+                        "下载到「下载」文件夹",
+                        Icon::new(ExtraIcon::Download),
+                        false,
+                        selected >= 1,
+                        None,
+                    )
+                    .into_any_element(),
+                );
+                children.push(menu_separator().into_any_element());
+                children.push(
+                    menu_item_full(
+                        &view,
+                        "file-copy-path",
+                        MenuAction::CopyRemotePath,
+                        "复制远程路径",
+                        Icon::new(IconName::Copy),
+                        false,
+                        true,
+                        None,
+                    )
+                    .into_any_element(),
+                );
+                children.push(
+                    menu_item_full(
+                        &view,
+                        "file-rename",
+                        MenuAction::RenameFile,
+                        "重命名",
+                        Icon::new(ExtraIcon::Pencil),
+                        false,
+                        selected == 1,
+                        Some("F2"),
+                    )
+                    .into_any_element(),
+                );
+                children.push(
+                    menu_item_full(
+                        &view,
+                        "file-delete",
+                        MenuAction::DeleteFiles,
+                        "删除",
+                        Icon::new(ExtraIcon::Trash),
+                        true,
+                        selected >= 1,
+                        Some("Del"),
+                    )
+                    .into_any_element(),
+                );
+            }
+            MenuKind::Blank => {
+                children.push(
+                    menu_item_full(
+                        &view,
+                        "blank-upload-file",
+                        MenuAction::UploadFile,
+                        "上传文件…",
+                        Icon::new(ExtraIcon::Upload),
+                        false,
+                        !self.remote_ui.file_dialog_pending,
+                        Some("Ctrl+U"),
+                    )
+                    .into_any_element(),
+                );
+                children.push(
+                    menu_item_full(
+                        &view,
+                        "blank-upload-folder",
+                        MenuAction::UploadFolder,
+                        "上传文件夹…",
+                        Icon::new(ExtraIcon::FolderUp),
+                        false,
+                        !self.remote_ui.file_dialog_pending,
+                        None,
+                    )
+                    .into_any_element(),
+                );
+                children.push(
+                    menu_item_full(
+                        &view,
+                        "blank-new-folder",
+                        MenuAction::NewFolder,
+                        "新建文件夹",
+                        Icon::new(ExtraIcon::FolderPlus),
+                        false,
+                        self.remote.pending_new_folder.is_none(),
+                        Some("Ctrl+Shift+N"),
+                    )
+                    .into_any_element(),
+                );
+                children.push(menu_separator().into_any_element());
+                children.push(
+                    menu_item_full(
+                        &view,
+                        "blank-refresh",
+                        MenuAction::RefreshRemote,
+                        "刷新",
+                        Icon::new(IconName::RefreshCw),
+                        false,
+                        true,
+                        Some("F5"),
+                    )
+                    .into_any_element(),
+                );
+            }
         }
 
         let menu_box = v_flex()
@@ -383,6 +513,217 @@ impl AppShell {
                 .into_any_element(),
         )
     }
+
+    /// Remote delete confirmation modal (design 08).
+    pub(crate) fn render_remote_delete_confirm(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.remote_delete.is_none() {
+            self.delete_focus_pending = false;
+            return None;
+        }
+        if self.delete_focus_pending {
+            // Reuse the shared cancel focus target; the modal opens with its
+            // safe button focused, matching the connection-delete modal.
+            let handle = self.delete_cancel_focus.clone();
+            window.on_next_frame(move |window, cx| window.focus(&handle, cx));
+        }
+        let confirm = self.remote_delete.as_ref()?;
+        let entries = confirm.entries.clone();
+        let count = entries.len();
+        let view = cx.entity();
+        let view_close = view.clone();
+
+        let header = h_flex()
+            .items_center()
+            .justify_between()
+            .pt(px(20.))
+            .px(px(24.))
+            .h(px(44.))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        Icon::new(IconName::TriangleAlert)
+                            .size(px(18.))
+                            .text_color(rgb(DANGER)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT))
+                            .child("删除远程项目"),
+                    ),
+            )
+            .child(
+                icon_btn(
+                    "remote-delete-close",
+                    Icon::new(ExtraIcon::X),
+                    24.,
+                    12.,
+                    TEXT_SECONDARY,
+                    0xF0F0F0,
+                )
+                .on_click(move |_, window, cx| {
+                    view_close.update(cx, |this, cx| this.cancel_remote_delete(window, cx));
+                }),
+            );
+
+        let visible_count = count.min(5);
+        let mut list_rows: Vec<AnyElement> = Vec::new();
+        for entry in entries.iter().take(visible_count) {
+            let (icon, color) = match entry.kind {
+                crate::sftp::EntryKind::Directory => (Icon::new(ExtraIcon::Folder), 0xE5A11C),
+                crate::sftp::EntryKind::Symlink => (Icon::new(ExtraIcon::Link), PRIMARY),
+                _ => (Icon::new(IconName::File), 0x7A7A7A),
+            };
+            let suffix = if entry.kind == crate::sftp::EntryKind::Directory {
+                " (文件夹)"
+            } else {
+                ""
+            };
+            let mut row = h_flex()
+                .h(px(24.))
+                .gap(px(6.))
+                .items_center()
+                .child(icon.size(px(15.)).text_color(rgb(color)))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(rgb(TEXT))
+                        .whitespace_nowrap()
+                        .child(entry.name.clone()),
+                );
+            if !suffix.is_empty() {
+                row = row.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .whitespace_nowrap()
+                        .child(suffix),
+                );
+            }
+            list_rows.push(row.into_any_element());
+        }
+        if count > visible_count {
+            list_rows.push(
+                div()
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .pl(px(21.))
+                    .text_size(px(12.))
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .child(format!("… 等 {} 项", count - visible_count))
+                    .into_any_element(),
+            );
+        }
+
+        let body = v_flex()
+            .w_full()
+            .px(px(24.))
+            .child(
+                div()
+                    .mt(px(20.))
+                    .text_size(px(14.))
+                    .line_height(px(22.))
+                    .text_color(rgb(TEXT))
+                    .child(format!("确定要删除以下 {count} 个项目吗？")),
+            )
+            .child(
+                v_flex()
+                    .mt(px(10.))
+                    .w_full()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .gap(px(2.))
+                    .rounded(px(4.))
+                    .bg(rgb(SECONDARY_BG))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .children(list_rows),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .mt(px(12.))
+                    .px(px(12.))
+                    .py(px(9.))
+                    .gap(px(8.))
+                    .rounded(px(4.))
+                    .bg(rgb(WARNING_BG))
+                    .border_1()
+                    .border_color(rgb(0xF1D08A))
+                    .child(
+                        Icon::new(IconName::TriangleAlert)
+                            .size(px(16.))
+                            .flex_shrink_0()
+                            .text_color(rgb(WARNING)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(13.))
+                            .line_height(px(18.))
+                            .text_color(rgb(TEXT))
+                            .child("文件夹及其中的全部内容将被递归删除，且不可恢复。"),
+                    ),
+            )
+            .child(div().w_full().h(px(1.)).mt(px(24.)).bg(rgb(DIVIDER)));
+
+        let view_cancel = view.clone();
+        let cancel = btn("remote-delete-cancel", "取消", BtnKind::Secondary, 36., 28.)
+            .w(px(84.))
+            .track_focus(&self.delete_cancel_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    this.cancel_remote_delete(window, cx);
+                }
+            }))
+            .on_click(move |_, window, cx| {
+                view_cancel.update(cx, |this, cx| this.cancel_remote_delete(window, cx));
+            });
+        let view_delete = view.clone();
+        let delete = btn("remote-delete-confirm", "删除", BtnKind::Danger, 36., 28.)
+            .w(px(84.))
+            .on_click(move |_, window, cx| {
+                view_delete.update(cx, |this, cx| this.confirm_remote_delete(window, cx));
+            });
+
+        let footer = h_flex()
+            .items_center()
+            .justify_end()
+            .w_full()
+            .px(px(24.))
+            .mt(px(24.))
+            .pb(px(24.))
+            .gap(px(8.))
+            .child(cancel)
+            .child(delete);
+
+        let card = v_flex()
+            .w(px(560.))
+            .bg(rgb(WHITE))
+            .border_1()
+            .border_color(rgb(INPUT_BORDER))
+            .rounded(px(8.))
+            .shadow_lg()
+            .child(header)
+            .child(body)
+            .child(footer);
+
+        Some(
+            modal_layer("remote-delete-modal", true)
+                .child(card)
+                .into_any_element(),
+        )
+    }
 }
 
 /// One 32 px context-menu row (icon 15 + label 14; danger rows in red).
@@ -394,9 +735,30 @@ fn menu_item(
     icon: Icon,
     danger: bool,
 ) -> Stateful<Div> {
-    let color = if danger { DANGER } else { TEXT };
+    menu_item_full(view, key, action, label, icon, danger, true, None)
+}
+
+/// Context-menu row with optional disabled state and right-aligned shortcut.
+#[allow(clippy::too_many_arguments)]
+fn menu_item_full(
+    view: &Entity<AppShell>,
+    key: &'static str,
+    action: MenuAction,
+    label: &'static str,
+    icon: Icon,
+    danger: bool,
+    enabled: bool,
+    shortcut: Option<&'static str>,
+) -> Stateful<Div> {
+    let color = if !enabled {
+        TEXT_DISABLED
+    } else if danger {
+        DANGER
+    } else {
+        TEXT
+    };
     let view = view.clone();
-    h_flex()
+    let mut row = h_flex()
         .id(format!("menu-item-{key}"))
         .h(px(32.))
         .mx(px(6.))
@@ -404,24 +766,40 @@ fn menu_item(
         .gap(px(8.))
         .items_center()
         .rounded(px(4.))
-        .occlude()
-        .cursor_pointer()
-        .hover(|s| s.bg(rgb(PRIMARY_SOFT)))
-        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-            window.prevent_default();
-            cx.stop_propagation();
-        })
         .child(icon.size(px(15.)).flex_shrink_0().text_color(rgb(color)))
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .text_size(px(14.))
                 .text_color(rgb(color))
                 .whitespace_nowrap()
                 .child(label),
-        )
-        .on_click(move |_, window, cx| {
-            view.update(cx, |this, cx| this.on_menu_action(action, window, cx));
-        })
+        );
+    if let Some(shortcut) = shortcut {
+        row = row.child(
+            div()
+                .ml(px(10.))
+                .text_size(px(12.))
+                .text_color(rgb(if enabled { TEXT_MUTED } else { TEXT_DISABLED }))
+                .whitespace_nowrap()
+                .child(shortcut),
+        );
+    }
+    if enabled {
+        row = row
+            .occlude()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(PRIMARY_SOFT)))
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_, window, cx| {
+                view.update(cx, |this, cx| this.on_menu_action(action, window, cx));
+            });
+    }
+    row
 }
 
 /// 1 px divider with the design's 4 px vertical margin.

@@ -10,7 +10,10 @@ use gpui_kit::{AssetSource, SharedString};
 
 icon_assets!(
     ExtraIcons,
-    [Lock, Server, House, Pencil, Trash, LogOut, Plug, X]
+    [
+        Lock, Server, House, Pencil, Trash, LogOut, Plug, X, Upload, Download, FolderPlus,
+        FolderUp, Link
+    ]
 );
 
 /// Application asset source: the default component bundle (TitleBar controls,

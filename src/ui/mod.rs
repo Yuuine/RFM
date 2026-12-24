@@ -15,6 +15,7 @@
 //! modules implement `impl AppShell` blocks that render pieces of it.
 
 pub mod connect_dialog;
+pub mod files;
 pub mod home;
 pub mod hostkey;
 pub mod overlays;
