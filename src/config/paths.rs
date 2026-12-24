@@ -14,6 +14,10 @@ pub const APP_DIR_NAME: &str = "RemoteFileManager";
 pub const PROFILES_FILE_NAME: &str = "profiles.json";
 /// Backup created when `profiles.json` cannot be read or parsed.
 pub const PROFILES_BACKUP_FILE_NAME: &str = "profiles.json.bak";
+/// User interface preferences (sorting, hidden files, column widths, …).
+pub const SETTINGS_FILE_NAME: &str = "settings.json";
+/// Backup created when `settings.json` cannot be read or parsed.
+pub const SETTINGS_BACKUP_FILE_NAME: &str = "settings.json.bak";
 /// Application log file name (inside `<local app data>\RemoteFileManager\logs`).
 pub const LOG_FILE_NAME: &str = "app.log";
 
@@ -114,6 +118,11 @@ pub fn default_profiles_path() -> Result<PathBuf, PathError> {
 /// `%APPDATA%\RemoteFileManager\known_hosts`.
 pub fn default_known_hosts_path() -> Result<PathBuf, PathError> {
     default_data_dir().map(|dir| dir.join("known_hosts"))
+}
+
+/// `%APPDATA%\RemoteFileManager\settings.json`.
+pub fn default_settings_path() -> Result<PathBuf, PathError> {
+    default_data_dir().map(|dir| dir.join(SETTINGS_FILE_NAME))
 }
 
 /// `%LOCALAPPDATA%\RemoteFileManager\logs`.
@@ -217,6 +226,14 @@ mod tests {
             known_hosts.parent().unwrap(),
             profiles.parent().unwrap(),
             "known_hosts and profiles.json share the data directory"
+        );
+
+        let settings = default_settings_path().unwrap();
+        assert_eq!(settings.file_name().unwrap(), "settings.json");
+        assert_eq!(
+            settings.parent().unwrap(),
+            profiles.parent().unwrap(),
+            "settings.json and profiles.json share the data directory"
         );
 
         let log = default_log_path().unwrap();
