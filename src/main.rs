@@ -23,6 +23,8 @@ mod launch;
 #[allow(dead_code)]
 mod logging;
 #[allow(dead_code)]
+mod sftp;
+#[allow(dead_code)]
 mod ssh;
 mod theme;
 mod ui;

@@ -755,6 +755,13 @@ impl std::error::Error for SshServiceError {}
 // SshService handle
 // ---------------------------------------------------------------------------
 
+/// Handle to the shared `rfm-ssh` runtime for sibling services that run work
+/// on the same single background thread (M2: `sftp/` directory and file
+/// operations on the control connection).
+pub(crate) fn runtime_handle() -> Result<tokio::runtime::Handle, SshServiceError> {
+    ssh_runtime().map(|runtime| runtime.handle().clone())
+}
+
 /// Shared process-wide tokio runtime for SSH work (a single dedicated
 /// background thread, never the UI thread).
 fn ssh_runtime() -> Result<&'static tokio::runtime::Runtime, SshServiceError> {
