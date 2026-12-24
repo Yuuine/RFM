@@ -676,15 +676,20 @@ impl RemoteBrowser {
     }
 }
 
-/// Sorts entries in place: folders (and symlinks to folders) first, then the
-/// chosen column in the chosen direction, then name ascending as a stable
-/// tie-breaker.
+/// Sorts entries in place: non-hidden entries first, then hidden dot-entries;
+/// within each group folders (and symlinks to folders) come first, followed by
+/// the chosen column in the chosen direction, then name ascending as a stable
+/// tie-breaker. Keeping hidden entries last means toggling "显示隐藏文件" only
+/// appends or removes them at the bottom without moving ordinary rows.
 pub fn sort_entries(entries: &mut [FsEntry], sort: SortPreference) {
     entries.sort_by(|a, b| {
+        let hidden_a = is_hidden(&a.name);
+        let hidden_b = is_hidden(&b.name);
         let folder_a = is_folder_like(a);
         let folder_b = is_folder_like(b);
-        folder_b
-            .cmp(&folder_a)
+        hidden_a
+            .cmp(&hidden_b)
+            .then_with(|| folder_b.cmp(&folder_a))
             .then_with(|| match sort.column {
                 SortColumn::Name => {
                     if sort.ascending {
@@ -1074,7 +1079,8 @@ mod tests {
         ];
         listed(&mut b, entries);
         let names: Vec<&str> = b.visible.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, vec!["adir", ".hidden", "a.txt", "b.txt"]);
+        // Ordinary entries first, hidden dot-entries last.
+        assert_eq!(names, vec!["adir", "a.txt", "b.txt", ".hidden"]);
 
         b.set_show_hidden(false);
         let names: Vec<&str> = b.visible.iter().map(|e| e.name.as_str()).collect();
@@ -1086,14 +1092,39 @@ mod tests {
         assert!(b.has_filter());
 
         b.set_filter("");
+        b.set_show_hidden(true);
         b.toggle_sort(SortColumn::Size);
         let names: Vec<&str> = b.visible.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, vec!["adir", "a.txt", "b.txt"]);
+        assert_eq!(names, vec!["adir", "a.txt", "b.txt", ".hidden"]);
         b.toggle_sort(SortColumn::Size);
         assert!(!b.sort.ascending);
         let names: Vec<&str> = b.visible.iter().map(|e| e.name.as_str()).collect();
-        // Folders stay first even in descending order.
-        assert_eq!(names, vec!["adir", "b.txt", "a.txt"]);
+        // Folders stay first within the ordinary group and in descending order;
+        // hidden entries remain last.
+        assert_eq!(names, vec!["adir", "b.txt", "a.txt", ".hidden"]);
+    }
+
+    #[test]
+    fn hidden_entries_stay_after_ordinary_folders_and_files() {
+        let mut entries = vec![
+            entry(".hdir", EntryKind::Directory, None, None),
+            entry("hfile", EntryKind::File, Some(20), None),
+            entry("zdir", EntryKind::Directory, None, None),
+            entry("afile", EntryKind::File, Some(10), None),
+        ];
+        sort_entries(&mut entries, SortPreference::default());
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["zdir", "afile", "hfile", ".hdir"]);
+
+        sort_entries(
+            &mut entries,
+            SortPreference {
+                column: SortColumn::Size,
+                ascending: false,
+            },
+        );
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["zdir", "hfile", "afile", ".hdir"]);
     }
 
     #[test]

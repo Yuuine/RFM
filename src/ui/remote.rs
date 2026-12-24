@@ -45,6 +45,13 @@ const LOADING_INDICATOR_DELAY: Duration = Duration::from_millis(100);
 const FOLDER_ICON: u32 = 0xE5A11C;
 /// File icon tint.
 const FILE_ICON: u32 = 0x7A7A7A;
+/// Scrollbar overlay hit width (fits inside the list's 24 px right padding).
+const SCROLLBAR_WIDTH: f32 = 12.0;
+/// Scrollbar thumb width at rest / on hover / while dragging.
+const SCROLLBAR_THUMB_WIDTH: f32 = 6.0;
+const SCROLLBAR_THUMB_WIDTH_ACTIVE: f32 = 8.0;
+/// Minimum thumb height so it stays easy to grab on very long lists.
+const SCROLLBAR_MIN_THUMB: f32 = 28.0;
 
 /// Which toolbar button was clicked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +70,26 @@ pub(crate) struct ColumnResizeOrigin {
     pub(crate) column: Column,
     pub(crate) start_x: f32,
     pub(crate) start_width: f32,
+}
+
+/// Origin of a scrollbar thumb drag.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScrollbarDragOrigin {
+    start_y: f32,
+    start_offset: f32,
+    track_height: f32,
+    thumb_height: f32,
+    max_scroll: f32,
+}
+
+/// Pure scrollbar geometry derived from the list viewport and content sizes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ScrollbarGeometry {
+    viewport: f32,
+    max_scroll: f32,
+    offset: f32,
+    thumb_top: f32,
+    thumb_height: f32,
 }
 
 /// Pending confirmation of a remote delete.
@@ -88,6 +115,8 @@ pub(crate) struct RemoteUi {
     pub(crate) loading_since: Option<Instant>,
     pub(crate) loading_spinner_shown: bool,
     pub(crate) column_resize: Option<ColumnResizeOrigin>,
+    /// Active scrollbar thumb drag.
+    pub(crate) scrollbar_drag: Option<ScrollbarDragOrigin>,
     /// Native file dialog is open (rfd background thread).
     pub(crate) file_dialog_pending: bool,
 }
@@ -113,6 +142,7 @@ impl RemoteUi {
             loading_since: None,
             loading_spinner_shown: false,
             column_resize: None,
+            scrollbar_drag: None,
             file_dialog_pending: false,
         }
     }
@@ -184,6 +214,7 @@ impl AppShell {
         self.remote_ui.close_inline_input();
         self.remote_ui.scroll = UniformListScrollHandle::new();
         self.remote_ui.column_resize = None;
+        self.remote_ui.scrollbar_drag = None;
         self.remote_ui.mark_loading_finished();
         self.remote_ui.focus_root_pending = true;
         self.remote_delete = None;
@@ -213,6 +244,7 @@ impl AppShell {
         self.remote_ui.clear_inputs(window, cx);
         self.remote_ui.mark_loading_finished();
         self.remote_ui.column_resize = None;
+        self.remote_ui.scrollbar_drag = None;
         self.remote_ui.focus_root_pending = true;
         cx.notify();
     }
@@ -816,6 +848,76 @@ impl AppShell {
             );
         }
         cx.notify();
+    }
+
+    /// Current list scrollbar geometry, or `None` when the list fits without
+    /// scrolling (or has not been laid out yet).
+    fn current_scrollbar_geometry(&self) -> Option<ScrollbarGeometry> {
+        let state = self.remote_ui.scroll.0.borrow();
+        let size = state.last_item_size?;
+        scrollbar_geometry(
+            f32::from(size.item.height),
+            f32::from(size.contents.height),
+            -f32::from(state.base_handle.offset().y),
+        )
+    }
+
+    fn set_list_scroll_offset(&mut self, offset: f32, cx: &mut Context<Self>) {
+        let state = self.remote_ui.scroll.0.borrow();
+        state
+            .base_handle
+            .set_offset(point(px(0.), px(-offset.max(0.))));
+        drop(state);
+        cx.notify();
+    }
+
+    /// Clicks above / below the scrollbar thumb page the list by one viewport
+    /// (minus one row of overlap, like Explorer).
+    pub(crate) fn page_list_scroll(&mut self, direction: f32, cx: &mut Context<Self>) {
+        let Some(metrics) = self.current_scrollbar_geometry() else {
+            return;
+        };
+        let page = (metrics.viewport - FILE_ROW_HEIGHT).max(FILE_ROW_HEIGHT);
+        let target = (metrics.offset + direction * page).clamp(0., metrics.max_scroll);
+        if (target - metrics.offset).abs() > 0.01 {
+            self.set_list_scroll_offset(target, cx);
+        }
+    }
+
+    pub(crate) fn begin_scrollbar_drag(&mut self, pointer_y: f32, cx: &mut Context<Self>) {
+        let Some(metrics) = self.current_scrollbar_geometry() else {
+            return;
+        };
+        self.remote_ui.scrollbar_drag = Some(ScrollbarDragOrigin {
+            start_y: pointer_y,
+            start_offset: metrics.offset,
+            track_height: metrics.viewport,
+            thumb_height: metrics.thumb_height,
+            max_scroll: metrics.max_scroll,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn drag_scrollbar_to(&mut self, pointer_y: f32, cx: &mut Context<Self>) {
+        let Some(origin) = self.remote_ui.scrollbar_drag else {
+            return;
+        };
+        let travel = (origin.track_height - origin.thumb_height).max(1.0);
+        let delta = pointer_y - origin.start_y;
+        let target =
+            (origin.start_offset + delta / travel * origin.max_scroll).clamp(0., origin.max_scroll);
+        if self
+            .current_scrollbar_geometry()
+            .is_some_and(|metrics| (target - metrics.offset).abs() > 0.01)
+        {
+            self.set_list_scroll_offset(target, cx);
+        }
+    }
+
+    pub(crate) fn finish_scrollbar_drag(&mut self, cx: &mut Context<Self>) {
+        if self.remote_ui.scrollbar_drag.take().is_some() {
+            cx.notify();
+        }
     }
 
     // -- selection / row clicks ---------------------------------------------
@@ -1531,6 +1633,47 @@ impl Render for ColumnResizeDrag {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
     }
+}
+
+/// Drag payload for the list scrollbar thumb (state lives in `RemoteUi`).
+#[derive(Clone)]
+struct ScrollbarDrag;
+
+impl Render for ScrollbarDrag {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// Computes scrollbar thumb geometry for a vertical list. Returns `None` when
+/// the content fits in the viewport.
+fn scrollbar_geometry(viewport: f32, content: f32, offset: f32) -> Option<ScrollbarGeometry> {
+    if !viewport.is_finite() || !content.is_finite() || viewport <= 0.0 {
+        return None;
+    }
+    if content <= viewport + 0.5 {
+        return None;
+    }
+    let max_scroll = content - viewport;
+    let offset = if offset.is_finite() {
+        offset.clamp(0.0, max_scroll)
+    } else {
+        0.0
+    };
+    let thumb_height = (viewport * viewport / content).clamp(SCROLLBAR_MIN_THUMB, viewport);
+    let travel = (viewport - thumb_height).max(0.0);
+    let thumb_top = if max_scroll > 0.0 {
+        travel * (offset / max_scroll)
+    } else {
+        0.0
+    };
+    Some(ScrollbarGeometry {
+        viewport,
+        max_scroll,
+        offset,
+        thumb_top,
+        thumb_height,
+    })
 }
 
 /// Navigation bar button (34×32 hit area, 16 px icon).
@@ -2370,6 +2513,17 @@ impl AppShell {
                     window.focus(&this.root_focus, cx);
                     this.open_blank_menu(event.position.x, event.position.y, window, cx);
                 }),
+            )
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<ScrollbarDrag>, _window, cx| {
+                    if this.remote_ui.scrollbar_drag.is_some() {
+                        this.drag_scrollbar_to(f32::from(event.event.position.y), cx);
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_scrollbar_drag(cx)),
             );
 
         if self.remote.loading && !self.remote.loaded_once {
@@ -2459,7 +2613,110 @@ impl AppShell {
                 el.opacity(0.55)
             })
             .child(list);
-        area.child(content)
+        let area = area.child(content);
+        match self.render_remote_scrollbar(cx) {
+            Some(bar) => area.child(bar),
+            None => area,
+        }
+    }
+
+    /// Renders the always-visible overlay scrollbar when the list overflows.
+    fn render_remote_scrollbar(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let metrics = self.current_scrollbar_geometry()?;
+        let view = cx.entity();
+        let dragging = self.remote_ui.scrollbar_drag.is_some();
+        let thumb_size = if dragging {
+            SCROLLBAR_THUMB_WIDTH_ACTIVE
+        } else {
+            SCROLLBAR_THUMB_WIDTH
+        };
+        let thumb_color = if dragging {
+            SCROLLBAR_THUMB_ACTIVE
+        } else {
+            SCROLLBAR_THUMB
+        };
+
+        // Clicking above the thumb pages up; clicking below pages down.
+        let mut up = div()
+            .id("remote-scrollbar-up")
+            .w_full()
+            .h(px(metrics.thumb_top));
+        if metrics.thumb_top > 0.5 {
+            let view_up = view.clone();
+            up = up
+                .block_mouse_except_scroll()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
+                    cx.stop_propagation();
+                    view_up.update(cx, |this, cx| this.page_list_scroll(-1.0, cx));
+                });
+        }
+        let mut down = div()
+            .id("remote-scrollbar-down")
+            .w_full()
+            .flex_1()
+            .min_h_0();
+        if metrics.thumb_top + metrics.thumb_height < metrics.viewport - 0.5 {
+            let view_down = view.clone();
+            down = down
+                .block_mouse_except_scroll()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
+                    cx.stop_propagation();
+                    view_down.update(cx, |this, cx| this.page_list_scroll(1.0, cx));
+                });
+        }
+
+        let view_down = view.clone();
+        let view_up = view.clone();
+        let view_up_out = view.clone();
+        let mut thumb = div()
+            .id("remote-scrollbar-thumb")
+            .flex_shrink_0()
+            .w(px(thumb_size))
+            .h(px(metrics.thumb_height))
+            .rounded_full()
+            .bg(rgb(thumb_color))
+            .block_mouse_except_scroll()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, move |event, _window, cx| {
+                cx.stop_propagation();
+                let pointer_y = f32::from(event.position.y);
+                view_down.update(cx, |this, cx| this.begin_scrollbar_drag(pointer_y, cx));
+            })
+            .on_drag(ScrollbarDrag, |drag, _, _, cx| {
+                cx.stop_propagation();
+                cx.new(|_| drag.clone())
+            })
+            .on_mouse_up(MouseButton::Left, move |_, _window, cx| {
+                view_up.update(cx, |this, cx| this.finish_scrollbar_drag(cx));
+            })
+            .on_mouse_up_out(MouseButton::Left, move |_, _window, cx| {
+                view_up_out.update(cx, |this, cx| this.finish_scrollbar_drag(cx));
+            });
+        if !dragging {
+            thumb = thumb.hover(|style| {
+                style
+                    .w(px(SCROLLBAR_THUMB_WIDTH_ACTIVE))
+                    .bg(rgb(SCROLLBAR_THUMB_HOVER))
+            });
+        }
+
+        Some(
+            v_flex()
+                .id("remote-scrollbar")
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right(px(4.))
+                .w(px(SCROLLBAR_WIDTH))
+                .items_center()
+                .rounded_full()
+                .when(dragging, |el| el.bg(rgb(SCROLLBAR_TRACK_ACTIVE)))
+                .child(up)
+                .child(thumb)
+                .child(down),
+        )
     }
 
     fn render_empty_state(&self, view: &Entity<AppShell>, _cx: &mut Context<Self>) -> Div {
@@ -2838,7 +3095,7 @@ fn build_file_row(
         .rounded(px(3.))
         .bg(rgb(if selected { PRIMARY_SOFT } else { WHITE }))
         .when(!selected, |el| el.hover(|s| s.bg(rgb(0xF7F7F7))))
-        .occlude()
+        .block_mouse_except_scroll()
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             window.prevent_default();
@@ -3004,4 +3261,45 @@ fn build_file_row(
 
     row = row.child(inner);
     row.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SCROLLBAR_MIN_THUMB, scrollbar_geometry};
+
+    #[test]
+    fn scrollbar_hidden_when_content_fits() {
+        assert!(scrollbar_geometry(560.0, 560.0, 0.0).is_none());
+        assert!(scrollbar_geometry(560.0, 532.0, 0.0).is_none());
+        assert!(scrollbar_geometry(0.0, 100.0, 0.0).is_none());
+        assert!(scrollbar_geometry(f32::NAN, 100.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn scrollbar_thumb_tracks_offset_and_clamps() {
+        let top = scrollbar_geometry(560.0, 1120.0, 0.0).unwrap();
+        assert_eq!(top.max_scroll, 560.0);
+        assert_eq!(top.offset, 0.0);
+        assert_eq!(top.thumb_height, 280.0);
+        assert_eq!(top.thumb_top, 0.0);
+
+        let half = scrollbar_geometry(560.0, 1120.0, 280.0).unwrap();
+        assert_eq!(half.thumb_top, 140.0);
+
+        let bottom = scrollbar_geometry(560.0, 1120.0, 9999.0).unwrap();
+        assert_eq!(bottom.offset, 560.0);
+        assert_eq!(bottom.thumb_top, 280.0);
+
+        let above = scrollbar_geometry(560.0, 1120.0, -40.0).unwrap();
+        assert_eq!(above.offset, 0.0);
+        assert_eq!(above.thumb_top, 0.0);
+    }
+
+    #[test]
+    fn scrollbar_thumb_has_minimum_height() {
+        let geometry = scrollbar_geometry(560.0, 56_000.0, 0.0).unwrap();
+        assert_eq!(geometry.thumb_height, SCROLLBAR_MIN_THUMB);
+        let bottom = scrollbar_geometry(560.0, 56_000.0, 55_440.0).unwrap();
+        assert_eq!(bottom.thumb_top, 560.0 - SCROLLBAR_MIN_THUMB);
+    }
 }

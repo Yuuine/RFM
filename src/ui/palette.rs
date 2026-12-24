@@ -59,6 +59,14 @@ pub const ICON_TILE_FG: u32 = 0x728092;
 pub const ICON_TILE_ACTIVE_BG: u32 = 0xE3EFFA;
 /// Unchecked checkbox outline.
 pub const CHECKBOX_BORDER: u32 = 0xC8C8C8;
+/// Scrollbar thumb at rest.
+pub const SCROLLBAR_THUMB: u32 = 0xD2D2D2;
+/// Scrollbar thumb hovered.
+pub const SCROLLBAR_THUMB_HOVER: u32 = 0xB8B8B8;
+/// Scrollbar thumb while dragging.
+pub const SCROLLBAR_THUMB_ACTIVE: u32 = 0x8A8A8A;
+/// Scrollbar track while dragging.
+pub const SCROLLBAR_TRACK_ACTIVE: u32 = 0xF3F3F3;
 /// Disabled button/input background.
 pub const DISABLED_BG: u32 = 0xF3F3F3;
 /// Modal overlay (theme `overlay`, #00000033).
