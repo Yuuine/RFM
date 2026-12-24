@@ -22,9 +22,10 @@ use crate::ui::widgets::dot;
 const LOG_CONSOLE_HEIGHT: f32 = 240.0;
 /// Smallest height the drawer can be dragged to.
 const LOG_CONSOLE_MIN_HEIGHT: f32 = 120.0;
-/// Space kept visible at the top of the window (title/top bar) when dragging,
-/// alongside the 28 px status bar sitting directly above the drawer.
-const LOG_CONSOLE_TOP_INSET: f32 = 56.0;
+/// Space kept visible at the top of the window when dragging: the 40 px tab
+/// bar plus the 48 px remote view top bar, alongside the 28 px status bar
+/// sitting directly above the drawer.
+const LOG_CONSOLE_TOP_INSET: f32 = 88.0;
 /// Height of the drag strip along the drawer's top edge.
 const LOG_CONSOLE_RESIZE_HANDLE_HEIGHT: f32 = 6.0;
 /// Height of one log row.
@@ -337,18 +338,35 @@ impl AppShell {
             .pr(px(16.))
             .gap(px(8.));
 
-        match &self.ui.screen {
+        match &self.active.ui.screen {
             Screen::Remote(session) => {
                 bar = bar.children(self.status_bar_remote_left(session, &mono));
             }
             Screen::Home => {
-                bar = bar.child(dot(7., TEXT_DISABLED)).child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .whitespace_nowrap()
-                        .child("未连接"),
-                );
+                if self.active.follow_connecting && self.active.ui.pending.is_some() {
+                    let label = self
+                        .active
+                        .ui
+                        .pending
+                        .as_ref()
+                        .map(|pending| pending.progress_label())
+                        .unwrap_or("正在连接…");
+                    bar = bar.child(dot(7., WARNING)).child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(TEXT_SECONDARY))
+                            .whitespace_nowrap()
+                            .child(label),
+                    );
+                } else {
+                    bar = bar.child(dot(7., TEXT_DISABLED)).child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(TEXT_SECONDARY))
+                            .whitespace_nowrap()
+                            .child("未连接"),
+                    );
+                }
             }
         }
 
@@ -471,10 +489,14 @@ impl AppShell {
         session: &RemoteSession,
         mono: &SharedString,
     ) -> Vec<AnyElement> {
-        let disconnecting = self.ui.state == ConnectionState::Disconnecting;
-        let total = self.remote.total_len();
-        let selected = selection_summary(&self.remote);
-        let filter_text = self.remote.has_filter().then(|| match_count(&self.remote));
+        let disconnecting = self.active.ui.state == ConnectionState::Disconnecting;
+        let total = self.active.remote.total_len();
+        let selected = selection_summary(&self.active.remote);
+        let filter_text = self
+            .active
+            .remote
+            .has_filter()
+            .then(|| match_count(&self.active.remote));
         let mut items: Vec<AnyElement> = vec![
             dot(
                 7.,
@@ -499,7 +521,7 @@ impl AppShell {
                 .text_color(rgb(TEXT_SECONDARY))
                 .whitespace_nowrap()
                 .truncate()
-                .child(self.remote.path.clone())
+                .child(self.active.remote.path.clone())
                 .into_any_element(),
             div()
                 .text_size(px(12.))

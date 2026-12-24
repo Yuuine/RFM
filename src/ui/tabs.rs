@@ -1,0 +1,958 @@
+//! Multi-tab window support: per-tab state (`TabSlot`), tab order helpers and
+//! the 40 px title/tab bar.
+//!
+//! Every tab owns an independent SSH/SFTP session, connection UI state,
+//! remote browser state and GPUI inputs. `AppShell` keeps the active tab's
+//! slot inline (`AppShell::active`) so existing handlers continue to operate
+//! on `self.active.*`; inactive tabs live in `AppShell::tabs` together with
+//! their slot. Only one tab's slot is active at a time and its `TabEntry` has
+//! `slot: None`.
+
+use std::time::Instant;
+
+use gpui_kit::component::input::InputState;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Icon, IconName, TitleBar, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::app::{AppShell, DeleteConfirm, OpenMenu};
+use crate::assets::ExtraIcon;
+use crate::config::{ProfileId, SettingsStore};
+use crate::sftp::FsService;
+use crate::ssh::{ConnectionState, SshService};
+use crate::ui::connect_dialog::ConnectDialog;
+use crate::ui::files::RemoteBrowser;
+use crate::ui::palette::*;
+use crate::ui::remote::{RemoteDeleteConfirm, RemoteUi};
+use crate::ui::state::{ConnectionUi, Screen, ToastKind};
+use crate::ui::widgets::dot;
+
+/// Height of the title/tab bar row (row 1 of the window).
+pub(crate) const TAB_BAR_HEIGHT: f32 = 40.0;
+/// Height of one tab inside the bar.
+const TAB_HEIGHT: f32 = 32.0;
+/// Hard minimum width a tab can shrink to. Tabs keep their preferred 200 px
+/// width while space allows (≈112 px with eight tabs) and compress further
+/// above eight so up to [`MAX_TABS`] tabs stay visible without horizontal
+/// scrolling.
+const TAB_COMPACT_MIN_WIDTH: f32 = 72.0;
+/// Width taken by the 40 px bar's non-tab chrome: 12 px left padding,
+/// 3 × 34 px native window controls, 24 px app mark and an 8 px gap.
+const TAB_BAR_CHROME_WIDTH: f32 = 146.0;
+/// Width taken inside the tab strip by the `+` button (28 px), its 6 px left
+/// margin and the 2 px strip gap.
+const TAB_PLUS_SLOT_WIDTH: f32 = 36.0;
+/// Width of one tab at the current window width: 200 px when few tabs are
+/// open, shrinking down to the compact minimum so 12 tabs fit without
+/// horizontal scrolling.
+pub(crate) fn tab_width(viewport_width: f32, tab_count: usize) -> f32 {
+    if tab_count == 0 {
+        return TAB_MAX_WIDTH;
+    }
+    let gaps = 2.0 * (tab_count.saturating_sub(1)) as f32;
+    let available = viewport_width - TAB_BAR_CHROME_WIDTH - TAB_PLUS_SLOT_WIDTH - gaps;
+    (available / tab_count as f32).clamp(TAB_COMPACT_MIN_WIDTH, TAB_MAX_WIDTH)
+}
+/// Preferred (maximum) width of one tab.
+pub(crate) const TAB_MAX_WIDTH: f32 = 200.0;
+/// At most this many tabs can be open at once.
+pub(crate) const MAX_TABS: usize = 12;
+
+/// Stable identifier of a tab within the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct TabId(u64);
+
+impl TabId {
+    pub(crate) fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    /// Raw number used in element ids.
+    pub(crate) fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+/// Status shown by the tab's leading indicator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TabIndicator {
+    /// Home tab with no connection attempt in flight (house icon).
+    Home,
+    /// Connected remote session (green dot).
+    Connected,
+    /// Connecting / waiting for host key / authenticating / disconnecting
+    /// (amber dot).
+    Busy,
+}
+
+/// Tab indicator derived from a tab's connection UI state.
+pub(crate) fn tab_indicator(ui: &ConnectionUi) -> TabIndicator {
+    let busy = ui.pending.is_some()
+        || ui.host_key.is_some()
+        || matches!(
+            ui.state,
+            ConnectionState::Connecting
+                | ConnectionState::WaitingHostKey
+                | ConnectionState::Authenticating
+                | ConnectionState::Disconnecting
+        );
+    if busy {
+        TabIndicator::Busy
+    } else if matches!(ui.screen, Screen::Remote(_)) {
+        TabIndicator::Connected
+    } else {
+        TabIndicator::Home
+    }
+}
+
+/// Tab title: the profile display name while connecting / connected, or
+/// 「首页」 for an idle home tab.
+pub(crate) fn tab_title(ui: &ConnectionUi) -> String {
+    match &ui.screen {
+        Screen::Remote(session) => session.display_name.clone(),
+        Screen::Home => ui
+            .pending
+            .as_ref()
+            .map(|pending| pending.display_name.clone())
+            .unwrap_or_else(|| "首页".to_string()),
+    }
+}
+
+/// Tooltip lines for a tab: `host:port` plus the current path (or connection
+/// progress / host-key wait state). Empty for an idle home tab.
+pub(crate) fn tab_tooltip_lines(ui: &ConnectionUi, remote: &RemoteBrowser) -> Vec<String> {
+    match &ui.screen {
+        Screen::Remote(session) => {
+            let mut lines = vec![format!("{}:{}", session.host, session.port)];
+            if ui.host_key.is_some() {
+                lines.push("等待确认主机指纹…".to_string());
+            } else if ui.state == ConnectionState::Disconnecting {
+                lines.push("正在断开…".to_string());
+            } else {
+                lines.push(remote.path.clone());
+            }
+            lines
+        }
+        Screen::Home => match &ui.pending {
+            Some(pending) => vec![
+                pending.endpoint.clone(),
+                if ui.host_key.is_some() {
+                    "等待确认主机指纹…".to_string()
+                } else {
+                    pending.progress_label().to_string()
+                },
+            ],
+            None => Vec::new(),
+        },
+    }
+}
+
+/// Profile a new tab opened from the active tab should reconnect to: the
+/// profile of the live remote session shown by `ui`, if any. A new tab opened
+/// from a connected remote tab inherits that service and opens its home
+/// directory; from a home / connecting tab it stays a plain Home tab.
+pub(crate) fn followed_profile(ui: &ConnectionUi) -> Option<ProfileId> {
+    match &ui.screen {
+        Screen::Remote(session) => Some(session.profile_id.clone()),
+        Screen::Home => None,
+    }
+}
+
+/// Index (in the remaining tab list after removing `closing_index`) of the
+/// tab that becomes active when the active tab at `closing_index` is closed:
+/// the right neighbour, otherwise the left one; `None` when it was the only
+/// tab.
+pub(crate) fn neighbor_index_after_close(len: usize, closing_index: usize) -> Option<usize> {
+    if len <= 1 || closing_index >= len {
+        return None;
+    }
+    if closing_index + 1 < len {
+        Some(closing_index)
+    } else {
+        Some(closing_index - 1)
+    }
+}
+
+/// Cycles through `len` tabs from `current`; wraps around.
+pub(crate) fn cycle_index(len: usize, current: usize, forward: bool) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let current = current % len;
+    if forward {
+        (current + 1) % len
+    } else {
+        (current + len - 1) % len
+    }
+}
+
+/// Target index for `Ctrl+1`…`Ctrl+8` and `Ctrl+9` (last tab). Out-of-range
+/// digits and `0` select nothing.
+pub(crate) fn shortcut_index(len: usize, digit: u8) -> Option<usize> {
+    match digit {
+        1..=8 => {
+            let index = digit as usize - 1;
+            (index < len).then_some(index)
+        }
+        9 => (len > 0).then(|| len - 1),
+        _ => None,
+    }
+}
+
+/// Per-tab state: connection services, models and transient UI.
+pub(crate) struct TabSlot {
+    pub(crate) id: TabId,
+    pub(crate) ssh: SshService,
+    pub(crate) fs: FsService,
+    pub(crate) ui: ConnectionUi,
+    pub(crate) remote: RemoteBrowser,
+    pub(crate) remote_ui: RemoteUi,
+    pub(crate) dialog: Option<ConnectDialog>,
+    pub(crate) dialog_subscriptions: Vec<Subscription>,
+    pub(crate) dialog_focus_pending: bool,
+    pub(crate) menu: Option<OpenMenu>,
+    pub(crate) delete_confirm: Option<DeleteConfirm>,
+    pub(crate) remote_delete: Option<RemoteDeleteConfirm>,
+    pub(crate) pending_connect_dialog: Option<(ProfileId, String)>,
+    pub(crate) hostkey_focus: FocusHandle,
+    pub(crate) hostkey_focus_pending: bool,
+    pub(crate) delete_cancel_focus: FocusHandle,
+    pub(crate) delete_focus_pending: bool,
+    /// A `+` / `Ctrl+T` tab created while the previous tab was connected is
+    /// reconnecting to that profile. While set and an attempt is in flight the
+    /// main area shows a connecting placeholder instead of the Home list, so
+    /// the new tab does not flash the connection list before entering the
+    /// remote home directory.
+    pub(crate) follow_connecting: bool,
+}
+
+impl TabSlot {
+    pub(crate) fn new(
+        id: TabId,
+        window: &mut Window,
+        cx: &mut Context<AppShell>,
+        settings: &SettingsStore,
+        ssh: SshService,
+        fs: FsService,
+    ) -> Self {
+        let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("过滤当前目录"));
+        let path_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("输入绝对路径或以 ~ 开头的路径"));
+        let filter_subscription =
+            cx.subscribe_in(&filter_input, window, move |this, _, event, window, cx| {
+                if this.active.id == id {
+                    this.on_filter_input_event(event, window, cx);
+                }
+            });
+        let path_subscription =
+            cx.subscribe_in(&path_input, window, move |this, _, event, window, cx| {
+                if this.active.id == id {
+                    this.on_path_input_event(event, window, cx);
+                }
+            });
+        let remote_ui = RemoteUi::new(
+            filter_input,
+            path_input,
+            vec![filter_subscription, path_subscription],
+            settings,
+        );
+        let remote = RemoteBrowser::new(
+            "/",
+            settings.settings().sort,
+            settings.settings().show_hidden,
+            settings.settings().column_widths,
+        );
+        Self {
+            id,
+            ssh,
+            fs,
+            ui: ConnectionUi::new(),
+            remote,
+            remote_ui,
+            dialog: None,
+            dialog_subscriptions: Vec::new(),
+            dialog_focus_pending: false,
+            menu: None,
+            delete_confirm: None,
+            remote_delete: None,
+            pending_connect_dialog: None,
+            hostkey_focus: cx.focus_handle(),
+            hostkey_focus_pending: false,
+            delete_cancel_focus: cx.focus_handle(),
+            delete_focus_pending: false,
+            follow_connecting: false,
+        }
+    }
+}
+
+/// A tab entry in the window's ordered tab list. The active tab's slot lives
+/// in `AppShell::active`, so its entry holds `slot: None`.
+pub(crate) struct TabEntry {
+    pub(crate) id: TabId,
+    pub(crate) slot: Option<TabSlot>,
+}
+
+impl AppShell {
+    /// `true` when no more tabs can be opened.
+    pub(crate) fn tabs_full(&self) -> bool {
+        self.tabs.len() >= MAX_TABS
+    }
+
+    /// Incrementing id source for new tabs.
+    fn next_tab_id(&mut self) -> TabId {
+        let id = TabId::new(self.next_tab_id);
+        self.next_tab_id += 1;
+        id
+    }
+
+    /// Creates a new Home tab with its own SSH/SFTP services and activates it.
+    /// Returns `None` when the tab limit is reached or a service fails.
+    pub(crate) fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<TabId> {
+        if self.tabs_full() {
+            self.toasts.push(
+                ToastKind::Warning,
+                format!("最多可打开 {MAX_TABS} 个标签页"),
+                Instant::now(),
+            );
+            cx.notify();
+            return None;
+        }
+        let ssh = match SshService::new(self.ssh_config.clone()) {
+            Ok(ssh) => ssh,
+            Err(error) => {
+                self.toasts.push(
+                    ToastKind::Error,
+                    format!("无法新建标签页：{}", error.user_message()),
+                    Instant::now(),
+                );
+                cx.notify();
+                return None;
+            }
+        };
+        let fs = match FsService::new(Some(self.log.clone())) {
+            Ok(fs) => fs,
+            Err(error) => {
+                self.toasts.push(
+                    ToastKind::Error,
+                    format!("无法新建标签页：{}", error.user_message()),
+                    Instant::now(),
+                );
+                cx.notify();
+                return None;
+            }
+        };
+        let id = self.next_tab_id();
+        let slot = TabSlot::new(id, window, cx, &self.settings, ssh, fs);
+        self.tabs.push(TabEntry {
+            id,
+            slot: Some(slot),
+        });
+        self.activate_tab(id, window, cx);
+        Some(id)
+    }
+
+    /// Creates a new tab from the `+` button / `Ctrl+T` and activates it.
+    /// When the previously active tab was a connected remote session, the new
+    /// tab connects to the same profile and opens its home directory (using
+    /// the regular home connect rule, so a missing saved password opens the
+    /// prefilled dialog). Otherwise it is a plain Home tab.
+    pub(crate) fn new_tab_following_active(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<TabId> {
+        let profile_id = followed_profile(&self.active.ui);
+        let id = self.new_tab(window, cx)?;
+        if let Some(profile_id) = profile_id {
+            self.connect_profile(profile_id, window, cx);
+            self.active.follow_connecting = self.active.ui.pending.is_some();
+        }
+        Some(id)
+    }
+
+    /// Discards transient UI of the active tab before switching away: closes
+    /// its context menu, delete confirmations, connection dialog and inline /
+    /// path edits. An in-flight connection attempt and a host-key prompt are
+    /// preserved (closing the dialog here does not cancel the attempt).
+    fn dismiss_active_transients(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.active.menu = None;
+        self.active.delete_confirm = None;
+        self.active.remote_delete = None;
+        self.active.delete_focus_pending = false;
+        if self.active.dialog.take().is_some() {
+            self.active.dialog_subscriptions.clear();
+            self.active.dialog_focus_pending = false;
+        }
+        if self.active.remote_ui.inline_input.take().is_some() {
+            self.active.remote_ui.inline_subscription = None;
+        }
+        self.active.remote_ui.inline_focus_pending = false;
+        self.active.remote.inline_edit = None;
+        if self.active.remote_ui.path_editing || self.active.remote_ui.path_error.is_some() {
+            self.active.remote_ui.path_editing = false;
+            self.active.remote_ui.path_error = None;
+        }
+        self.active.remote_ui.focus_root_pending = false;
+        // Escape the old tab's focused input so key events reach the root.
+        window.focus(&self.root_focus, cx);
+    }
+
+    /// Switches to the tab with `id`, swapping its slot with the active one.
+    pub(crate) fn activate_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        if id == self.active_tab {
+            return;
+        }
+        let Some(target_index) = self.tabs.iter().position(|entry| entry.id == id) else {
+            return;
+        };
+        let Some(mut target) = self.tabs[target_index].slot.take() else {
+            return;
+        };
+        let Some(active_index) = self
+            .tabs
+            .iter()
+            .position(|entry| entry.id == self.active_tab)
+        else {
+            self.tabs[target_index].slot = Some(target);
+            return;
+        };
+        self.dismiss_active_transients(window, cx);
+        std::mem::swap(&mut self.active, &mut target);
+        self.tabs[active_index].slot = Some(target);
+        self.active_tab = id;
+        window.focus(&self.root_focus, cx);
+        cx.notify();
+    }
+
+    /// Closes the active tab (Ctrl+W / tab close button); the last tab closes
+    /// the window after disconnecting.
+    pub(crate) fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.active_tab;
+        self.close_tab(id, window, cx);
+    }
+
+    /// Closes `id`: disconnects its session and drops its services and state.
+    /// Closing the active tab activates its right neighbour, else the left.
+    pub(crate) fn close_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.tabs.iter().position(|entry| entry.id == id) else {
+            return;
+        };
+        if self.tabs.len() == 1 {
+            self.disconnect_all();
+            window.remove_window();
+            return;
+        }
+        if id == self.active_tab {
+            let Some(remaining_index) = neighbor_index_after_close(self.tabs.len(), index) else {
+                return;
+            };
+            let remaining: Vec<TabId> = self
+                .tabs
+                .iter()
+                .filter(|entry| entry.id != id)
+                .map(|entry| entry.id)
+                .collect();
+            let Some(new_active_id) = remaining.get(remaining_index).copied() else {
+                return;
+            };
+            let Some(target_index) = self.tabs.iter().position(|entry| entry.id == new_active_id)
+            else {
+                return;
+            };
+            let Some(target_slot) = self.tabs[target_index].slot.take() else {
+                return;
+            };
+            let closing_slot = std::mem::replace(&mut self.active, target_slot);
+            closing_slot.ssh.disconnect();
+            self.tabs[index].slot = Some(closing_slot);
+            self.tabs.remove(index);
+            self.active_tab = new_active_id;
+            window.focus(&self.root_focus, cx);
+            cx.notify();
+        } else {
+            if let Some(slot) = self.tabs[index].slot.take() {
+                slot.ssh.disconnect();
+                drop(slot);
+            }
+            self.tabs.remove(index);
+            cx.notify();
+        }
+    }
+
+    fn cycle_active_tab(&mut self, backward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let len = self.tabs.len();
+        if len <= 1 {
+            return;
+        }
+        let current = self
+            .tabs
+            .iter()
+            .position(|entry| entry.id == self.active_tab)
+            .unwrap_or(0);
+        let target = cycle_index(len, current, !backward);
+        let id = self.tabs[target].id;
+        self.activate_tab(id, window, cx);
+    }
+
+    fn shortcut_activate_tab(&mut self, digit: u8, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = shortcut_index(self.tabs.len(), digit)
+            && let Some(entry) = self.tabs.get(index)
+        {
+            let id = entry.id;
+            self.activate_tab(id, window, cx);
+        }
+    }
+
+    /// Global tab shortcuts (Ctrl+T, Ctrl+W, Ctrl+Tab / Ctrl+Shift+Tab,
+    /// Ctrl+1…8, Ctrl+9). Returns `true` when handled. Modal layers and
+    /// inline edits take precedence and suppress them.
+    pub(crate) fn on_tab_shortcut(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let m = event.keystroke.modifiers;
+        if !m.control || m.alt || m.platform {
+            return false;
+        }
+        let key = event.keystroke.key.as_str();
+        let is_tab_key = matches!(
+            key,
+            "t" | "w" | "tab" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
+        );
+        if !is_tab_key {
+            return false;
+        }
+        if m.shift && key != "tab" {
+            return false;
+        }
+        if self.tab_shortcuts_blocked() {
+            return false;
+        }
+        match key {
+            "t" => {
+                self.new_tab_following_active(window, cx);
+                true
+            }
+            "w" => {
+                self.close_active_tab(window, cx);
+                true
+            }
+            "tab" => {
+                self.cycle_active_tab(m.shift, window, cx);
+                true
+            }
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => {
+                let digit = key.as_bytes()[0] - b'0';
+                self.shortcut_activate_tab(digit, window, cx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn tab_shortcuts_blocked(&self) -> bool {
+        self.active.menu.is_some()
+            || self.active.dialog.is_some()
+            || self.active.ui.host_key.is_some()
+            || self.active.delete_confirm.is_some()
+            || self.active.remote_delete.is_some()
+            || self.active.remote.inline_edit.is_some()
+            || self.active.remote_ui.path_editing
+    }
+
+    /// Top row of the window: app mark, the tab strip and the `+` button
+    /// inside a 40 px `TitleBar` (which keeps the native window controls on
+    /// the right and empty-space dragging / double-click maximize).
+    pub(crate) fn render_tab_bar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let view = cx.entity();
+        let active_id = self.active_tab;
+        let tab_width = tab_width(f32::from(window.viewport_size().width), self.tabs.len());
+        let tabs: Vec<AnyElement> = self
+            .tabs
+            .iter()
+            .filter_map(|entry| {
+                let slot = if entry.id == active_id {
+                    &self.active
+                } else {
+                    entry.slot.as_ref()?
+                };
+                let compact = self.tabs.len() > 8;
+                Some(tab_element(
+                    entry.id,
+                    slot,
+                    entry.id == active_id,
+                    compact,
+                    tab_width,
+                    &view,
+                ))
+            })
+            .collect();
+
+        let full = self.tabs_full();
+        let mut plus = div()
+            .id("tab-new")
+            .size(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .rounded(px(4.))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
+        if full {
+            plus = plus
+                .text_color(rgb(TEXT_DISABLED))
+                .tooltip(move |window, cx| {
+                    Tooltip::new(format!("最多可打开 {MAX_TABS} 个标签页")).build(window, cx)
+                })
+                .child(
+                    Icon::new(IconName::Plus)
+                        .size(px(16.))
+                        .text_color(rgb(TEXT_DISABLED)),
+                );
+        } else {
+            let view_plus = view.clone();
+            plus = plus
+                .cursor_pointer()
+                .text_color(rgb(TEXT_SECONDARY))
+                .hover(|s| s.bg(rgb(0xE8E8E8)))
+                .on_click(move |_, window, cx| {
+                    view_plus.update(cx, |this, cx| {
+                        this.new_tab_following_active(window, cx);
+                    });
+                })
+                .tooltip(|window, cx| Tooltip::new("新建标签页 (Ctrl+T)").build(window, cx))
+                .child(
+                    Icon::new(IconName::Plus)
+                        .size(px(16.))
+                        .text_color(rgb(TEXT_SECONDARY)),
+                );
+        }
+
+        let logo = div()
+            .size(px(24.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .bg(rgb(PRIMARY))
+            .text_color(rgb(WHITE))
+            .child(Icon::new(IconName::ChevronsUpDown).size(px(16.)));
+
+        TitleBar::new()
+            .h(px(TAB_BAR_HEIGHT))
+            .pl(px(12.))
+            .bg(rgb(BAR_BG))
+            .border_color(rgb(BORDER))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(logo)
+                    .child(
+                        // Flex-1 so the strip is bounded by the window width:
+                        // tabs shrink down to their compact minimum when many
+                        // are open, and the space after `+` stays a drag area.
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .items_center()
+                            .gap(px(2.))
+                            .children(tabs)
+                            .child(plus.ml(px(6.))),
+                    ),
+            )
+    }
+}
+
+/// Renders one tab: indicator, title and close button.
+fn tab_element(
+    id: TabId,
+    slot: &TabSlot,
+    active: bool,
+    compact: bool,
+    width: f32,
+    view: &Entity<AppShell>,
+) -> AnyElement {
+    let title = tab_title(&slot.ui);
+    let indicator = tab_indicator(&slot.ui);
+    let tooltip_lines = tab_tooltip_lines(&slot.ui, &slot.remote);
+    let group: SharedString = format!("rfm-tab-{}", id.raw()).into();
+
+    let indicator_el: AnyElement = match indicator {
+        TabIndicator::Home => Icon::new(ExtraIcon::House)
+            .size(px(14.))
+            .text_color(rgb(TEXT_SECONDARY))
+            .into_any_element(),
+        TabIndicator::Connected => dot(7., SUCCESS).into_any_element(),
+        TabIndicator::Busy => dot(7., WARNING).into_any_element(),
+    };
+
+    let view_activate = view.clone();
+    let view_middle_content = view.clone();
+    let content = h_flex()
+        .id(format!("tab-content-{}", id.raw()))
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .items_center()
+        .gap(px(if compact { 4. } else { 7. }))
+        .pl(px(if compact { 6. } else { 10. }))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+            view_middle_content.update(cx, |this, cx| this.close_tab(id, window, cx));
+        })
+        .on_click(move |_, window, cx| {
+            view_activate.update(cx, |this, cx| this.activate_tab(id, window, cx));
+        })
+        .child(indicator_el)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(13.))
+                .text_color(rgb(if active { TEXT } else { TEXT_SECONDARY }))
+                .whitespace_nowrap()
+                .truncate()
+                .child(title),
+        );
+
+    let view_close = view.clone();
+    let view_close_middle = view.clone();
+    let close = h_flex()
+        .id(format!("tab-close-{}", id.raw()))
+        .size(px(if compact { 16. } else { 20. }))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+            view_close_middle.update(cx, |this, cx| this.close_tab(id, window, cx));
+        })
+        .hover(|s| s.bg(rgb(0xE8E8E8)))
+        .on_click(move |_, window, cx| {
+            view_close.update(cx, |this, cx| this.close_tab(id, window, cx));
+        })
+        .child(
+            Icon::new(ExtraIcon::X)
+                .size(px(12.))
+                .text_color(rgb(TEXT_SECONDARY)),
+        )
+        .when(!active, |el| el.invisible())
+        .group_hover(group.clone(), |style| style.visible());
+
+    let view_middle = view.clone();
+    let mut tab = h_flex()
+        .id(format!("rfm-tab-{}", id.raw()))
+        .group(group)
+        .flex_shrink_0()
+        .w(px(width))
+        .h(px(TAB_HEIGHT))
+        .items_center()
+        .rounded(px(8.))
+        .pr(px(if compact { 4. } else { 6. }))
+        .occlude()
+        .when(active, |el| el.bg(rgb(WHITE)))
+        .when(!active, |el| el.hover(|s| s.bg(rgb(0xE8E8E8))))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+            view_middle.update(cx, |this, cx| this.close_tab(id, window, cx));
+        })
+        .child(content)
+        .child(close);
+
+    if !tooltip_lines.is_empty() {
+        tab = tab.tooltip(move |window, cx| {
+            let lines = tooltip_lines.clone();
+            Tooltip::element(move |_, _| {
+                v_flex().gap(px(2.)).children(lines.iter().map(|line| {
+                    div()
+                        .text_size(px(12.))
+                        .whitespace_nowrap()
+                        .child(line.clone())
+                }))
+            })
+            .build(window, cx)
+        });
+    }
+    tab.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        MAX_TABS, TabIndicator, cycle_index, followed_profile, neighbor_index_after_close,
+        shortcut_index, tab_indicator, tab_title, tab_tooltip_lines, tab_width,
+    };
+    use crate::config::{AuthMethod, Profile, ProfileId, Settings};
+    use crate::ssh::{ConnectedInfo, ConnectionState, HostKeyPrompt, HostKeyPromptKind};
+    use crate::ui::files::RemoteBrowser;
+    use crate::ui::state::{ConnectSource, ConnectionUi};
+
+    fn demo_profile() -> Profile {
+        Profile {
+            id: ProfileId::from("tab-demo"),
+            name: Some("linux-lab".to_string()),
+            host: "192.0.2.10".to_string(),
+            port: 22,
+            username: "user".to_string(),
+            auth: AuthMethod::Password,
+            remember_password: false,
+            remember_passphrase: false,
+            last_used_at: None,
+        }
+    }
+
+    fn demo_browser() -> RemoteBrowser {
+        let settings = Settings::default();
+        RemoteBrowser::new(
+            "/home/user",
+            settings.sort,
+            settings.show_hidden,
+            settings.column_widths,
+        )
+    }
+
+    #[test]
+    fn closing_active_prefers_right_neighbour_then_left() {
+        assert_eq!(neighbor_index_after_close(3, 0), Some(0));
+        assert_eq!(neighbor_index_after_close(3, 1), Some(1));
+        assert_eq!(neighbor_index_after_close(3, 2), Some(1));
+        assert_eq!(neighbor_index_after_close(1, 0), None);
+        assert_eq!(neighbor_index_after_close(0, 0), None);
+    }
+
+    #[test]
+    fn cycling_wraps_in_both_directions() {
+        assert_eq!(cycle_index(3, 0, true), 1);
+        assert_eq!(cycle_index(3, 2, true), 0);
+        assert_eq!(cycle_index(3, 0, false), 2);
+        assert_eq!(cycle_index(1, 0, true), 0);
+    }
+
+    #[test]
+    fn digit_shortcuts_select_nth_and_last_tab() {
+        assert_eq!(shortcut_index(5, 1), Some(0));
+        assert_eq!(shortcut_index(5, 5), Some(4));
+        assert_eq!(shortcut_index(5, 6), None);
+        assert_eq!(shortcut_index(5, 9), Some(4));
+        assert_eq!(shortcut_index(0, 9), None);
+        assert_eq!(shortcut_index(5, 0), None);
+    }
+
+    #[test]
+    fn tab_limit_is_twelve() {
+        assert_eq!(MAX_TABS, 12);
+    }
+
+    #[test]
+    fn tab_width_stays_200_when_roomy_and_fits_twelve_tabs() {
+        assert_eq!(tab_width(1120.0, 3), 200.0);
+        let eight = tab_width(1120.0, 8);
+        assert!((112.0..200.0).contains(&eight), "eight={eight}");
+        let compact = tab_width(1120.0, MAX_TABS);
+        assert!((72.0..112.0).contains(&compact), "compact={compact}");
+        let total = compact * MAX_TABS as f32 + 2.0 * (MAX_TABS as f32 - 1.0);
+        assert!(total <= 1120.0 - 146.0 - 36.0 + 0.01);
+    }
+
+    #[test]
+    fn new_tab_follows_only_a_connected_active_tab() {
+        let profile = demo_profile();
+        let mut ui = ConnectionUi::new();
+        assert_eq!(followed_profile(&ui), None);
+
+        assert!(ui.start_attempt(&profile, profile.display_name(), ConnectSource::Home));
+        assert_eq!(followed_profile(&ui), None);
+
+        ui.on_event(&crate::ssh::Event::Connected(ConnectedInfo {
+            profile_id: profile.id.clone(),
+            host: profile.host.clone(),
+            port: profile.port,
+            username: profile.username.clone(),
+            home_dir: "/home/user".to_string(),
+        }));
+        assert_eq!(followed_profile(&ui), Some(profile.id.clone()));
+    }
+
+    #[test]
+    fn title_and_indicator_track_connection_lifecycle() {
+        let profile = demo_profile();
+        let mut ui = ConnectionUi::new();
+        let mut browser = demo_browser();
+
+        assert_eq!(tab_title(&ui), "首页");
+        assert_eq!(tab_indicator(&ui), TabIndicator::Home);
+        assert!(tab_tooltip_lines(&ui, &browser).is_empty());
+
+        assert!(ui.start_attempt(&profile, profile.display_name(), ConnectSource::Home));
+        assert_eq!(tab_title(&ui), "linux-lab");
+        assert_eq!(tab_indicator(&ui), TabIndicator::Busy);
+        assert_eq!(
+            tab_tooltip_lines(&ui, &browser),
+            vec!["192.0.2.10:22".to_string(), "正在连接…".to_string()]
+        );
+
+        ui.on_event(&crate::ssh::Event::HostKeyPrompt(HostKeyPrompt {
+            profile_id: profile.id.clone(),
+            host: profile.host.clone(),
+            port: profile.port,
+            algorithm: "ssh-ed25519".to_string(),
+            fingerprint: "SHA256:demo".to_string(),
+            kind: HostKeyPromptKind::Unknown,
+        }));
+        assert_eq!(tab_indicator(&ui), TabIndicator::Busy);
+        assert_eq!(
+            tab_tooltip_lines(&ui, &browser).last().map(String::as_str),
+            Some("等待确认主机指纹…")
+        );
+
+        ui.on_event(&crate::ssh::Event::Connected(ConnectedInfo {
+            profile_id: profile.id.clone(),
+            host: profile.host.clone(),
+            port: profile.port,
+            username: profile.username.clone(),
+            home_dir: "/home/user".to_string(),
+        }));
+        assert_eq!(tab_title(&ui), "linux-lab");
+        assert_eq!(tab_indicator(&ui), TabIndicator::Connected);
+        assert_eq!(
+            tab_tooltip_lines(&ui, &browser),
+            vec!["192.0.2.10:22".to_string(), "/home/user".to_string()]
+        );
+
+        browser.path = "/home/user/project".to_string();
+        ui.on_event(&crate::ssh::Event::StateChanged(
+            ConnectionState::Disconnecting,
+        ));
+        assert_eq!(tab_indicator(&ui), TabIndicator::Busy);
+        assert_eq!(
+            tab_tooltip_lines(&ui, &browser).last().map(String::as_str),
+            Some("正在断开…")
+        );
+    }
+}

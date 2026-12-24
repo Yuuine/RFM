@@ -106,7 +106,7 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let menu = self.menu.as_ref()?;
+        let menu = self.active.menu.as_ref()?;
         let viewport = window.viewport_size();
         let view = cx.entity();
 
@@ -211,7 +211,7 @@ impl AppShell {
                 );
             }
             MenuKind::FileRow { .. } => {
-                let selected = self.remote.selected_count();
+                let selected = self.active.remote.selected_count();
                 children.push(
                     menu_item_full(
                         &view,
@@ -288,7 +288,7 @@ impl AppShell {
                         "上传文件…",
                         Icon::new(ExtraIcon::Upload),
                         false,
-                        !self.remote_ui.file_dialog_pending,
+                        !self.active.remote_ui.file_dialog_pending,
                         Some("Ctrl+U"),
                     )
                     .into_any_element(),
@@ -301,7 +301,7 @@ impl AppShell {
                         "上传文件夹…",
                         Icon::new(ExtraIcon::FolderUp),
                         false,
-                        !self.remote_ui.file_dialog_pending,
+                        !self.active.remote_ui.file_dialog_pending,
                         None,
                     )
                     .into_any_element(),
@@ -314,7 +314,7 @@ impl AppShell {
                         "新建文件夹",
                         Icon::new(ExtraIcon::FolderPlus),
                         false,
-                        self.remote.pending_new_folder.is_none(),
+                        self.active.remote.pending_new_folder.is_none(),
                         Some("Ctrl+Shift+N"),
                     )
                     .into_any_element(),
@@ -372,16 +372,16 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.delete_confirm.is_none() {
-            self.delete_focus_pending = false;
+        if self.active.delete_confirm.is_none() {
+            self.active.delete_focus_pending = false;
             return None;
         }
-        if self.delete_focus_pending {
-            self.delete_focus_pending = false;
-            let handle = self.delete_cancel_focus.clone();
+        if self.active.delete_focus_pending {
+            self.active.delete_focus_pending = false;
+            let handle = self.active.delete_cancel_focus.clone();
             window.on_next_frame(move |window, cx| window.focus(&handle, cx));
         }
-        let confirm = self.delete_confirm.as_ref()?;
+        let confirm = self.active.delete_confirm.as_ref()?;
         let view = cx.entity();
         let name = confirm.display_name.clone();
 
@@ -468,7 +468,7 @@ impl AppShell {
         let view_cancel = view.clone();
         let cancel = btn("delete-cancel", "取消", BtnKind::Secondary, 36., 28.)
             .w(px(84.))
-            .track_focus(&self.delete_cancel_focus)
+            .track_focus(&self.active.delete_cancel_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                     cx.stop_propagation();
@@ -520,17 +520,17 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.remote_delete.is_none() {
-            self.delete_focus_pending = false;
+        if self.active.remote_delete.is_none() {
+            self.active.delete_focus_pending = false;
             return None;
         }
-        if self.delete_focus_pending {
+        if self.active.delete_focus_pending {
             // Reuse the shared cancel focus target; the modal opens with its
             // safe button focused, matching the connection-delete modal.
-            let handle = self.delete_cancel_focus.clone();
+            let handle = self.active.delete_cancel_focus.clone();
             window.on_next_frame(move |window, cx| window.focus(&handle, cx));
         }
-        let confirm = self.remote_delete.as_ref()?;
+        let confirm = self.active.remote_delete.as_ref()?;
         let entries = confirm.entries.clone();
         let count = entries.len();
         let view = cx.entity();
@@ -679,7 +679,7 @@ impl AppShell {
         let view_cancel = view.clone();
         let cancel = btn("remote-delete-cancel", "取消", BtnKind::Secondary, 36., 28.)
             .w(px(84.))
-            .track_focus(&self.delete_cancel_focus)
+            .track_focus(&self.active.delete_cancel_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                     cx.stop_propagation();

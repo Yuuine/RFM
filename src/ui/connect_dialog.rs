@@ -191,9 +191,9 @@ impl AppShell {
         };
 
         // Replace any previous dialog (and its input subscriptions).
-        self.dialog = None;
-        self.dialog_subscriptions.clear();
-        self.menu = None;
+        self.active.dialog = None;
+        self.active.dialog_subscriptions.clear();
+        self.active.menu = None;
 
         let mut draft = profile
             .as_ref()
@@ -266,7 +266,7 @@ impl AppShell {
             }),
         ];
 
-        self.dialog = Some(ConnectDialog {
+        self.active.dialog = Some(ConnectDialog {
             mode,
             profile_id: profile.as_ref().map(|profile| profile.id.clone()),
             name,
@@ -289,8 +289,8 @@ impl AppShell {
             connecting: false,
             file_dialog_pending: false,
         });
-        self.dialog_subscriptions = subscriptions;
-        self.dialog_focus_pending = true;
+        self.active.dialog_subscriptions = subscriptions;
+        self.active.dialog_focus_pending = true;
         cx.notify();
     }
 
@@ -298,18 +298,26 @@ impl AppShell {
     /// flight aborts that attempt (the late `ConnectFailed(Cancelled)` is
     /// ignored because the pending attempt is dropped first).
     pub(crate) fn close_connect_dialog(&mut self, cx: &mut Context<Self>) {
-        let was_connecting = self.dialog.as_ref().is_some_and(|dialog| dialog.connecting);
-        self.dialog = None;
-        self.dialog_subscriptions.clear();
-        self.dialog_focus_pending = false;
+        let was_connecting = self
+            .active
+            .dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.connecting);
+        self.active.dialog = None;
+        self.active.dialog_subscriptions.clear();
+        self.active.dialog_focus_pending = false;
         if was_connecting
             && matches!(
-                self.ui.pending.as_ref().map(|pending| pending.source),
+                self.active
+                    .ui
+                    .pending
+                    .as_ref()
+                    .map(|pending| pending.source),
                 Some(ConnectSource::Dialog)
             )
         {
-            self.ui.cancel_pending();
-            self.ssh.disconnect();
+            self.active.ui.cancel_pending();
+            self.active.ssh.disconnect();
         }
         cx.notify();
     }
@@ -324,7 +332,7 @@ impl AppShell {
     ) {
         match event {
             InputEvent::Change => {
-                let Some(dialog) = self.dialog.as_mut() else {
+                let Some(dialog) = self.active.dialog.as_mut() else {
                     return;
                 };
                 match field {
@@ -345,7 +353,7 @@ impl AppShell {
     /// Switches 密码 / 私钥. The other kind's saved secret is removed by
     /// `sync_credentials` when the form is saved.
     pub(crate) fn set_dialog_auth(&mut self, method: AuthMethodKind, cx: &mut Context<Self>) {
-        let Some(dialog) = self.dialog.as_mut() else {
+        let Some(dialog) = self.active.dialog.as_mut() else {
             return;
         };
         if dialog.connecting || dialog.file_dialog_pending || dialog.auth_method == method {
@@ -360,7 +368,7 @@ impl AppShell {
 
     /// Toggles 记住密码.
     pub(crate) fn toggle_dialog_remember_password(&mut self, cx: &mut Context<Self>) {
-        let Some(dialog) = self.dialog.as_mut() else {
+        let Some(dialog) = self.active.dialog.as_mut() else {
             return;
         };
         if dialog.connecting || dialog.file_dialog_pending {
@@ -372,7 +380,7 @@ impl AppShell {
 
     /// Toggles 记住口令.
     pub(crate) fn toggle_dialog_remember_passphrase(&mut self, cx: &mut Context<Self>) {
-        let Some(dialog) = self.dialog.as_mut() else {
+        let Some(dialog) = self.active.dialog.as_mut() else {
             return;
         };
         if dialog.connecting || dialog.file_dialog_pending {
@@ -390,7 +398,7 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(dialog) = self.dialog.as_mut() else {
+        let Some(dialog) = self.active.dialog.as_mut() else {
             return;
         };
         if dialog.connecting {
@@ -414,7 +422,7 @@ impl AppShell {
 
     /// 浏览…: native file picker on a background thread.
     pub(crate) fn browse_private_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(dialog) = self.dialog.as_ref() else {
+        let Some(dialog) = self.active.dialog.as_ref() else {
             return;
         };
         if dialog.connecting || dialog.file_dialog_pending {
@@ -436,27 +444,36 @@ impl AppShell {
                 let _ = tx.send(picked);
             });
         if let Err(error) = spawned {
-            if let Some(dialog) = self.dialog.as_mut() {
+            if let Some(dialog) = self.active.dialog.as_mut() {
                 dialog.form_error = Some(format!("无法打开文件选择对话框：{error}"));
             }
             cx.notify();
             return;
         }
-        if let Some(dialog) = self.dialog.as_mut() {
+        if let Some(dialog) = self.active.dialog.as_mut() {
             dialog.file_dialog_pending = true;
         }
         cx.notify();
 
         let view = cx.entity();
+        let tab_id = self.active.id;
         cx.spawn_in(window, async move |_this, cx| {
             loop {
                 match rx.try_recv() {
                     Ok(picked) => {
                         let _ = cx.update(|window, cx| {
                             view.update(cx, |this, cx| {
-                                let Some(dialog) = this.dialog.as_mut() else {
+                                if this.active.id != tab_id {
+                                    return;
+                                }
+                                let Some(dialog) = this.active.dialog.as_mut() else {
                                     return;
                                 };
+                                if !dialog.file_dialog_pending {
+                                    // A picker from a dialog that was closed
+                                    // by switching tabs: ignore its result.
+                                    return;
+                                }
                                 dialog.file_dialog_pending = false;
                                 if let Some(path) = picked {
                                     dialog.errors.key_path = None;
@@ -479,7 +496,9 @@ impl AppShell {
                     Err(mpsc::TryRecvError::Disconnected) => {
                         let _ = cx.update(|_window, cx| {
                             view.update(cx, |this, cx| {
-                                if let Some(dialog) = this.dialog.as_mut() {
+                                if this.active.id == tab_id
+                                    && let Some(dialog) = this.active.dialog.as_mut()
+                                {
                                     dialog.file_dialog_pending = false;
                                     cx.notify();
                                 }
@@ -496,11 +515,11 @@ impl AppShell {
     /// Runs field validation without saving (used by the automation scenario
     /// that shows the in-place error state).
     pub(crate) fn apply_dialog_validation(&mut self, cx: &mut Context<Self>) {
-        let Some(dialog) = self.dialog.as_ref() else {
+        let Some(dialog) = self.active.dialog.as_ref() else {
             return;
         };
         let errors = dialog.draft(cx).validate().err().unwrap_or_default();
-        if let Some(dialog) = self.dialog.as_mut() {
+        if let Some(dialog) = self.active.dialog.as_mut() {
             dialog.errors = errors;
             dialog.password_error = None;
         }
@@ -510,10 +529,10 @@ impl AppShell {
     /// "保存并连接" / Enter: validate → persist profile → sync credentials →
     /// connect. Any failure stays in the dialog with inputs preserved.
     pub(crate) fn submit_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(dialog) = self.dialog.as_ref() else {
+        let Some(dialog) = self.active.dialog.as_ref() else {
             return;
         };
-        if dialog.connecting || dialog.file_dialog_pending || self.ui.pending.is_some() {
+        if dialog.connecting || dialog.file_dialog_pending || self.active.ui.pending.is_some() {
             return;
         }
         let draft = dialog.draft(cx);
@@ -531,7 +550,7 @@ impl AppShell {
         let validated = match draft.validate() {
             Ok(validated) => validated,
             Err(errors) => {
-                if let Some(dialog) = self.dialog.as_mut() {
+                if let Some(dialog) = self.active.dialog.as_mut() {
                     dialog.errors = errors;
                     dialog.password_error = None;
                     dialog.form_error = None;
@@ -551,7 +570,7 @@ impl AppShell {
             match resolve_dialog_credential(kind, secret, remember, has_saved) {
                 Ok(credential) => credential,
                 Err(message) => {
-                    if let Some(dialog) = self.dialog.as_mut() {
+                    if let Some(dialog) = self.active.dialog.as_mut() {
                         dialog.errors = ValidationErrors::default();
                         dialog.password_error = Some(message.to_string());
                         dialog.form_error = None;
@@ -574,7 +593,7 @@ impl AppShell {
         let profile = match stored {
             Ok(profile) => profile,
             Err(error) => {
-                if let Some(dialog) = self.dialog.as_mut() {
+                if let Some(dialog) = self.active.dialog.as_mut() {
                     dialog.errors = ValidationErrors::default();
                     dialog.password_error = None;
                     dialog.form_error = Some(error.user_message());
@@ -610,7 +629,7 @@ impl AppShell {
         // 5. The dialog now edits the saved profile; keep every typed value.
         let saved_password = self.store.has_saved_password(&profile.id);
         let saved_passphrase = self.store.has_saved_passphrase(&profile.id);
-        if let Some(dialog) = self.dialog.as_mut() {
+        if let Some(dialog) = self.active.dialog.as_mut() {
             dialog.mode = match mode {
                 DialogMode::New => DialogMode::Edit,
                 other => other,
@@ -635,7 +654,7 @@ impl AppShell {
         // 6. Connect; failures arrive through `handle_ssh_event` and stay in
         // the dialog banner.
         if !self.start_connect(&profile, credential, ConnectSource::Dialog, cx)
-            && let Some(dialog) = self.dialog.as_mut()
+            && let Some(dialog) = self.active.dialog.as_mut()
         {
             dialog.connecting = false;
         }
@@ -648,9 +667,9 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.dialog_focus_pending {
-            self.dialog_focus_pending = false;
-            if let Some(dialog) = &self.dialog {
+        if self.active.dialog_focus_pending {
+            self.active.dialog_focus_pending = false;
+            if let Some(dialog) = &self.active.dialog {
                 let target = if dialog.mode == DialogMode::Connect {
                     match dialog.auth_method {
                         AuthMethodKind::Password => dialog.password.clone(),
@@ -666,12 +685,13 @@ impl AppShell {
         }
 
         let pending_label = self
+            .active
             .ui
             .pending
             .as_ref()
             .filter(|pending| pending.source == ConnectSource::Dialog)
             .map(|pending| pending.progress_label());
-        let dialog = self.dialog.as_ref()?;
+        let dialog = self.active.dialog.as_ref()?;
         let view = cx.entity();
         let connecting = dialog.connecting;
         let is_private_key = dialog.auth_method == AuthMethodKind::PrivateKey;

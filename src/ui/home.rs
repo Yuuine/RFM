@@ -1,4 +1,4 @@
-//! Home view: 01-home connection list and its 56 px top bar.
+//! Home view: 01-home connection list (below the shared tab bar).
 //!
 //! Layout follows `docs/design/01-home.png` (1120×720): a 640 px column
 //! centred on the page, 76 px connection cards (tile, name + `user@host:port`,
@@ -10,47 +10,49 @@
 //! the saved credential, or through the dialog when no secret is saved);
 //! "…" and right-click open the card context menu (编辑 / 复制 / 删除).
 
-use gpui_kit::component::{Icon, IconName, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::app::AppShell;
 use crate::assets::ExtraIcon;
 use crate::config::Profile;
-use crate::theme::APP_NAME;
 use crate::ui::connect_dialog::DialogMode;
 use crate::ui::palette::*;
 use crate::ui::state::{PendingConnect, format_last_used, local_offset_secs};
 use crate::ui::widgets::*;
 
 impl AppShell {
-    /// Home top bar (design 01): 56 px white bar with the app mark and name.
-    pub(crate) fn render_home_top_bar(&self, _cx: &mut Context<Self>) -> impl IntoElement {
-        TitleBar::new()
-            .h(px(HOME_TOP_BAR_HEIGHT))
-            .pl(px(16.))
+    /// Shown instead of the Home connection list while a `+` / `Ctrl+T` tab
+    /// follows the previously connected service and is still connecting. It
+    /// switches to the remote home directory as soon as the session connects.
+    pub(crate) fn render_follow_connecting(&self) -> Div {
+        let name = self
+            .active
+            .ui
+            .pending
+            .as_ref()
+            .map(|pending| pending.display_name.clone())
+            .unwrap_or_default();
+        v_flex()
+            .flex_1()
+            .w_full()
             .bg(rgb(WHITE))
-            .border_color(rgb(DIVIDER))
+            .items_center()
+            .justify_center()
             .child(
                 h_flex()
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        div()
-                            .size(px(24.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(6.))
-                            .bg(rgb(PRIMARY))
-                            .text_color(rgb(WHITE))
-                            .child(Icon::new(IconName::ChevronsUpDown).size(px(16.))),
+                        Icon::new(IconName::LoaderCircle)
+                            .size(px(18.))
+                            .text_color(rgb(PRIMARY)),
                     )
                     .child(
                         div()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT))
-                            .child(APP_NAME),
+                            .text_size(px(13.))
+                            .text_color(rgb(TEXT_SECONDARY))
+                            .child(format!("正在连接 {name}…")),
                     ),
             )
     }
@@ -58,7 +60,7 @@ impl AppShell {
     /// Home page below the top bar: connection list or empty-state guide.
     pub(crate) fn render_home(&mut self, cx: &mut Context<Self>) -> Div {
         let profiles: Vec<Profile> = self.store.profiles().to_vec();
-        let pending = self.ui.pending.clone();
+        let pending = self.active.ui.pending.clone();
         let offset = local_offset_secs();
         let view = cx.entity();
 

@@ -122,11 +122,13 @@ pub enum AutomationScenario {
     RemoteRename,
     /// Connected remote view with the log console drawer open.
     LogConsole,
+    /// Three tabs: a home tab, an active connected tab and a connecting tab.
+    Tabs,
 }
 
 impl AutomationScenario {
     /// Every accepted scenario name, in help-text order.
-    pub const NAMES: [&'static str; 15] = [
+    pub const NAMES: [&'static str; 16] = [
         "dialog-password",
         "dialog-privatekey",
         "dialog-errors",
@@ -142,6 +144,7 @@ impl AutomationScenario {
         "remote-blank-menu",
         "remote-rename",
         "log-console",
+        "tabs",
     ];
 
     /// Parses a scenario name from the command line.
@@ -162,6 +165,7 @@ impl AutomationScenario {
             "remote-blank-menu" => Some(Self::RemoteBlankMenu),
             "remote-rename" => Some(Self::RemoteRename),
             "log-console" => Some(Self::LogConsole),
+            "tabs" => Some(Self::Tabs),
             _ => None,
         }
     }
@@ -185,6 +189,7 @@ impl AutomationScenario {
             Self::RemoteBlankMenu => "remote-blank-menu",
             Self::RemoteRename => "remote-rename",
             Self::LogConsole => "log-console",
+            Self::Tabs => "tabs",
         }
     }
 }
@@ -230,7 +235,7 @@ mod tests {
             let scenario = AutomationScenario::parse(name).expect(name);
             assert_eq!(scenario.key(), name);
         }
-        assert_eq!(AutomationScenario::NAMES.len(), 15);
+        assert_eq!(AutomationScenario::NAMES.len(), 16);
         assert!(AutomationScenario::parse("nope").is_none());
         assert!(AutomationScenario::parse("").is_none());
     }

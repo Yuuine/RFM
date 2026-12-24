@@ -1,9 +1,10 @@
 //! Main-window root view and controller (M1b connection loop).
 //!
-//! `AppShell` owns the profile store, the SSH engine handle and every piece
-//! of connection-loop UI state: the home list, the new/edit connection
-//! dialog, the host-key modals (06 / 06b), the delete confirmation, context
-//! menus, toasts and the remote-view shell.
+//! `AppShell` owns the window-wide state (profile/settings stores, logger,
+//! log console, toasts, tab list and the active tab slot). Each tab has its
+//! own SSH/SFTP services and UI state: home list, new/edit connection
+//! dialog, host-key modals (06 / 06b), delete confirmation, context menus
+//! and remote-view shell; see `ui/tabs.rs`.
 //!
 //! Threading: engine events are drained from a GPUI foreground timer
 //! (`POLL_INTERVAL_MS`, ~25 ms) with `SshService::try_recv_event()` and folded
@@ -44,15 +45,15 @@ use crate::ssh::{
     HostKeyDecision, HostKeyPrompt, HostKeyPromptKind, SshService, SshServiceConfig,
 };
 use crate::theme::APP_NAME;
-use crate::ui::connect_dialog::{ConnectDialog, DialogMode};
-use crate::ui::files::RemoteBrowser;
+use crate::ui::connect_dialog::DialogMode;
 use crate::ui::log_console::LogConsoleState;
 use crate::ui::palette::{TEXT, WHITE, WINDOW_HEIGHT, WINDOW_WIDTH};
-use crate::ui::remote::{RemoteDeleteConfirm, RemoteToolbarAction, RemoteUi};
+use crate::ui::remote::{RemoteDeleteConfirm, RemoteToolbarAction};
 use crate::ui::state::{
-    ConnectSource, ConnectionUi, HomeConnectAction, Screen, ToastKind, ToastQueue, UiSignal,
-    home_connect_action, should_reopen_connect_dialog,
+    ConnectSource, HomeConnectAction, Screen, ToastKind, ToastQueue, UiSignal, home_connect_action,
+    should_reopen_connect_dialog,
 };
+use crate::ui::tabs::{TabEntry, TabId, TabSlot};
 
 /// Engine event / toast expiry poll interval on the UI thread.
 const POLL_INTERVAL_MS: u64 = 25;
@@ -83,6 +84,7 @@ pub struct AppServices {
     settings: SettingsStore,
     ssh: SshService,
     fs: FsService,
+    ssh_config: SshServiceConfig,
     log: AppLog,
     store_notice: Option<StoreNotice>,
     settings_notice: Option<StoreNotice>,
@@ -111,12 +113,12 @@ impl AppServices {
         );
         let log = AppLog::new(paths.log_path.clone(), clock.clone());
         install_raw_log_bridge(log.clone());
-        let config =
+        let ssh_config =
             SshServiceConfig::new(paths.known_hosts_path.clone(), Some(paths.log_path.clone()))
                 .with_clock(clock.clone())
                 .with_credentials(credentials)
                 .with_log(log.clone());
-        let ssh = SshService::new(config).map_err(|error| error.user_message())?;
+        let ssh = SshService::new(ssh_config.clone()).map_err(|error| error.user_message())?;
         let fs = FsService::new(Some(log.clone())).map_err(|error| error.user_message())?;
         let (settings, settings_notice) = SettingsStore::open(paths.settings_path.clone(), clock);
         Ok(Self {
@@ -124,6 +126,7 @@ impl AppServices {
             settings,
             ssh,
             fs,
+            ssh_config,
             log,
             store_notice,
             settings_notice,
@@ -197,49 +200,31 @@ pub(crate) struct DeleteConfirm {
 /// Root view of the single application window.
 pub struct AppShell {
     pub(crate) store: ProfileStore,
-    pub(crate) ssh: SshService,
-    /// Pure connection-loop state (screen, pending attempt, host-key modal).
-    pub(crate) ui: ConnectionUi,
-    /// Open connection dialog, if any.
-    pub(crate) dialog: Option<ConnectDialog>,
-    /// Input subscriptions of the open dialog (dropped when it closes).
-    pub(crate) dialog_subscriptions: Vec<Subscription>,
-    /// Focus the dialog's first field / password on the next frame.
-    pub(crate) dialog_focus_pending: bool,
-    /// Open context menu, if any.
-    pub(crate) menu: Option<OpenMenu>,
-    /// Delete confirmation modal, if any.
-    pub(crate) delete_confirm: Option<DeleteConfirm>,
-    /// Pending remote delete confirmation, if any.
-    pub(crate) remote_delete: Option<RemoteDeleteConfirm>,
-    /// User preferences (`settings.json`).
+    /// User preferences (`settings.json`), shared by all tabs.
     pub(crate) settings: SettingsStore,
-    /// Background SFTP operations service.
-    pub(crate) fs: FsService,
     /// Shared application logger (file + in-memory console buffer).
     pub(crate) log: AppLog,
-    /// Bottom status-bar log console drawer state.
+    /// Bottom status-bar log console drawer state (global).
     pub(crate) log_console: LogConsoleState,
-    /// Remote directory browser state (pure).
-    pub(crate) remote: RemoteBrowser,
-    /// Remote-view GPUI inputs, scroll state and editor handles.
-    pub(crate) remote_ui: RemoteUi,
-    /// A home-originated failure that should open the prefilled connection
-    /// dialog (profile + message to show in the form error area). Filled by
-    /// the engine-event handler (which has no `Window`) and consumed on the
-    /// next render.
-    pending_connect_dialog: Option<(ProfileId, String)>,
     /// Toasts (bottom-right), drained by the poll timer.
     pub(crate) toasts: ToastQueue,
+    /// All open tabs in display order. The active tab's slot lives in
+    /// `active`, so its entry has `slot: None`.
+    pub(crate) tabs: Vec<TabEntry>,
+    /// Id of the tab whose slot is stored in `active`.
+    pub(crate) active_tab: TabId,
+    /// State and services of the active tab.
+    pub(crate) active: TabSlot,
+    /// Id source for newly created tabs.
+    pub(crate) next_tab_id: u64,
+    /// Template used to create each tab's independent SSH service.
+    pub(crate) ssh_config: SshServiceConfig,
+    /// `true` while background tabs' engine events are drained through the
+    /// temporarily swapped-in `active` slot; suppresses focus changes.
+    pub(crate) background_poll: bool,
     /// Root focus target: focused whenever no text input owns focus (e.g. a
     /// context menu is open) so the root Esc handler still receives keys.
     pub(crate) root_focus: FocusHandle,
-    /// Default (safe) button focus of the host-key modal.
-    pub(crate) hostkey_focus: FocusHandle,
-    pub(crate) hostkey_focus_pending: bool,
-    /// Default (取消) button focus of the delete confirmation.
-    pub(crate) delete_cancel_focus: FocusHandle,
-    pub(crate) delete_focus_pending: bool,
     /// Engine event polling task.
     _poll_task: Option<Task<()>>,
     /// Keeps the `--exit-after-ms` smoke timer alive for the view's lifetime.
@@ -259,28 +244,12 @@ impl AppShell {
             settings,
             ssh,
             fs,
+            ssh_config,
             log,
             store_notice,
             settings_notice,
         } = services;
         let root_focus = cx.focus_handle();
-        let hostkey_focus = cx.focus_handle();
-        let delete_cancel_focus = cx.focus_handle();
-
-        // Remote-view inputs exist for the lifetime of the window; they are
-        // only rendered and focused while a session is connected.
-        let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("过滤当前目录"));
-        let path_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("输入绝对路径或以 ~ 开头的路径"));
-        let input_subscriptions = vec![
-            cx.subscribe_in(&filter_input, window, |this, _, event, window, cx| {
-                this.on_filter_input_event(event, window, cx)
-            }),
-            cx.subscribe_in(&path_input, window, |this, _, event, window, cx| {
-                this.on_path_input_event(event, window, cx)
-            }),
-        ];
-        let remote_ui = RemoteUi::new(filter_input, path_input, input_subscriptions, &settings);
 
         // Engine and file-operation events (and toast expiry) are polled on a
         // foreground timer; the UI thread never blocks on the network.
@@ -311,35 +280,24 @@ impl AppShell {
             })
         });
 
-        let remote = RemoteBrowser::new(
-            "/",
-            settings.settings().sort,
-            settings.settings().show_hidden,
-            settings.settings().column_widths,
-        );
+        let tab_id = TabId::new(1);
+        let active = TabSlot::new(tab_id, window, cx, &settings, ssh, fs);
         let mut this = Self {
             store,
             settings,
-            ssh,
-            fs,
             log,
             log_console: LogConsoleState::new(),
-            remote,
-            remote_ui,
-            ui: ConnectionUi::new(),
-            dialog: None,
-            dialog_subscriptions: Vec::new(),
-            dialog_focus_pending: false,
-            menu: None,
-            delete_confirm: None,
-            remote_delete: None,
             toasts: ToastQueue::new(),
+            tabs: vec![TabEntry {
+                id: tab_id,
+                slot: None,
+            }],
+            active_tab: tab_id,
+            active,
+            next_tab_id: 2,
+            ssh_config,
+            background_poll: false,
             root_focus,
-            hostkey_focus,
-            hostkey_focus_pending: false,
-            delete_cancel_focus,
-            delete_focus_pending: false,
-            pending_connect_dialog: None,
             _poll_task: Some(poll_task),
             _exit_task: exit_task,
         };
@@ -394,22 +352,39 @@ impl AppShell {
 
     // -- engine events -----------------------------------------------------
 
-    /// Drains queued engine / file-operation events and expires toasts (poll
-    /// timer).
+    /// Drains queued engine / file-operation events for every tab, expires
+    /// toasts and updates the delayed loading indicator (poll timer).
     fn poll_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut changed = false;
-        while let Some(event) = self.ssh.try_recv_event() {
-            changed = true;
-            self.handle_ssh_event(event, window, cx);
-        }
-        while let Some(event) = self.fs.try_recv_event() {
-            changed = true;
-            self.handle_fs_event(event, window, cx);
+        let active_id = self.active_tab;
+        let ids: Vec<TabId> = self.tabs.iter().map(|entry| entry.id).collect();
+        for id in ids {
+            if id == active_id {
+                changed |= self.drain_active_engine(window, cx);
+                continue;
+            }
+            let Some(index) = self.tabs.iter().position(|entry| entry.id == id) else {
+                continue;
+            };
+            let Some(mut slot) = self.tabs[index].slot.take() else {
+                continue;
+            };
+            std::mem::swap(&mut self.active, &mut slot);
+            self.background_poll = true;
+            let tab_changed = self.drain_active_engine(window, cx);
+            self.background_poll = false;
+            std::mem::swap(&mut self.active, &mut slot);
+            self.tabs[index].slot = Some(slot);
+            changed |= tab_changed;
         }
         if self.toasts.expire(Instant::now()) {
             changed = true;
         }
-        if self.remote_ui.tick_loading_indicator(&self.remote) {
+        if self
+            .active
+            .remote_ui
+            .tick_loading_indicator(&self.active.remote)
+        {
             changed = true;
         }
         if self.poll_logs(cx) && self.log_console.open {
@@ -418,6 +393,27 @@ impl AppShell {
         if changed {
             cx.notify();
         }
+    }
+
+    /// Drains the SSH/SFTP events of the slot currently in `self.active`.
+    fn drain_active_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        while let Some(event) = self.active.ssh.try_recv_event() {
+            changed = true;
+            self.handle_ssh_event(event, window, cx);
+        }
+        while let Some(event) = self.active.fs.try_recv_event() {
+            changed = true;
+            self.handle_fs_event(event, window, cx);
+        }
+        if self
+            .active
+            .remote_ui
+            .tick_loading_indicator(&self.active.remote)
+        {
+            changed = true;
+        }
+        changed
     }
 
     /// Folds one engine event into the UI state and applies the side effects
@@ -429,13 +425,14 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         let is_prompt = matches!(event, Event::HostKeyPrompt(_));
-        let signals = self.ui.on_event(&event);
-        if is_prompt && self.ui.host_key.is_some() {
-            self.hostkey_focus_pending = true;
+        let signals = self.active.ui.on_event(&event);
+        if is_prompt && self.active.ui.host_key.is_some() {
+            self.active.hostkey_focus_pending = true;
         }
         for signal in signals {
             match signal {
                 UiSignal::Connected(session) => {
+                    self.active.follow_connecting = false;
                     // US-101: remember when the profile was last connected.
                     if self.store.get(&session.profile_id).is_some()
                         && let Err(error) = self.store.record_last_used(&session.profile_id)
@@ -446,30 +443,39 @@ impl AppShell {
                             Instant::now(),
                         );
                     }
-                    self.dialog = None;
-                    self.dialog_subscriptions.clear();
-                    self.dialog_focus_pending = false;
-                    self.menu = None;
-                    self.delete_confirm = None;
-                    self.delete_focus_pending = false;
+                    self.active.dialog = None;
+                    self.active.dialog_subscriptions.clear();
+                    self.active.dialog_focus_pending = false;
+                    self.active.menu = None;
+                    self.active.delete_confirm = None;
+                    self.active.delete_focus_pending = false;
                     self.begin_remote_session(&session, window, cx);
                 }
                 UiSignal::ConnectFailed { failure, source } => {
+                    self.active.follow_connecting = false;
                     if should_reopen_connect_dialog(source, &failure.error) {
                         // A home attempt failed because a secret is missing or
                         // unusable (encrypted key without passphrase, stale
                         // passphrase, vanished saved credential): open the
                         // prefilled dialog with the reason in its banner. The
                         // open happens on the next render, which has a Window.
-                        self.pending_connect_dialog =
+                        self.active.pending_connect_dialog =
                             Some((failure.profile_id.clone(), failure.user_message()));
                     } else {
                         match source {
                             ConnectSource::Dialog => {
                                 // Stay in the dialog with every input preserved.
-                                if let Some(dialog) = self.dialog.as_mut() {
+                                if let Some(dialog) = self.active.dialog.as_mut() {
                                     dialog.connecting = false;
                                     dialog.form_error = Some(failure.user_message());
+                                } else {
+                                    // The dialog was closed by switching tabs;
+                                    // report the failure globally.
+                                    self.toasts.push(
+                                        ToastKind::Error,
+                                        failure.user_message(),
+                                        Instant::now(),
+                                    );
                                 }
                             }
                             ConnectSource::Home => {
@@ -483,9 +489,10 @@ impl AppShell {
                     }
                 }
                 UiSignal::Disconnected { info } => {
+                    self.active.follow_connecting = false;
                     // Passive end of a live session: back to home + reason.
-                    self.menu = None;
-                    self.delete_confirm = None;
+                    self.active.menu = None;
+                    self.active.delete_confirm = None;
                     self.end_remote_session(window, cx);
                     let kind = match &info.reason {
                         DisconnectReason::UserRequested
@@ -515,13 +522,13 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.ui.pending.is_some() {
+        if self.active.ui.pending.is_some() {
             return;
         }
         let Some(profile) = self.store.get(&id).cloned() else {
             return;
         };
-        self.menu = None;
+        self.active.menu = None;
         let action = home_connect_action(
             &profile,
             self.store.has_saved_password(&id),
@@ -548,14 +555,15 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) -> bool {
         if !self
+            .active
             .ui
             .start_attempt(profile, profile.display_name(), source)
         {
             return false;
         }
         let request = ConnectRequest::from_profile(profile, credential);
-        if !self.ssh.connect(request) {
-            self.ui.cancel_pending();
+        if !self.active.ssh.connect(request) {
+            self.active.ui.cancel_pending();
             let message = "无法启动连接：连接引擎不可用".to_string();
             self.log_event(
                 LogLevel::Error,
@@ -574,7 +582,7 @@ impl AppShell {
                     self.toasts.push(ToastKind::Error, message, Instant::now());
                 }
                 ConnectSource::Dialog => {
-                    if let Some(dialog) = self.dialog.as_mut() {
+                    if let Some(dialog) = self.active.dialog.as_mut() {
                         dialog.connecting = false;
                         dialog.form_error = Some(message);
                     }
@@ -601,27 +609,40 @@ impl AppShell {
     /// Answers the open host-key prompt and forwards the decision to the
     /// engine.
     pub(crate) fn answer_host_key(&mut self, decision: HostKeyDecision, cx: &mut Context<Self>) {
-        if self.ui.answer_host_key(decision) {
-            self.ssh.respond_host_key(decision);
-            self.hostkey_focus_pending = false;
+        if self.active.ui.answer_host_key(decision) {
+            self.active.ssh.respond_host_key(decision);
+            self.active.hostkey_focus_pending = false;
             cx.notify();
         }
     }
 
     /// User disconnect (pill menu 断开连接).
     pub(crate) fn disconnect(&mut self, cx: &mut Context<Self>) {
-        self.menu = None;
-        if matches!(self.ui.screen, Screen::Remote(_)) || self.ui.pending.is_some() {
-            self.ssh.disconnect();
+        self.active.menu = None;
+        if matches!(self.active.ui.screen, Screen::Remote(_)) || self.active.ui.pending.is_some() {
+            self.active.ssh.disconnect();
         }
         cx.notify();
     }
 
+    /// Best-effort disconnect of every tab on exit (window close /
+    /// `--exit-after-ms` / closing the last tab).
+    pub(crate) fn disconnect_all(&mut self) {
+        if matches!(self.active.ui.screen, Screen::Remote(_)) || self.active.ui.pending.is_some() {
+            self.active.ssh.disconnect();
+        }
+        for entry in &self.tabs {
+            if let Some(slot) = &entry.slot
+                && (matches!(slot.ui.screen, Screen::Remote(_)) || slot.ui.pending.is_some())
+            {
+                slot.ssh.disconnect();
+            }
+        }
+    }
+
     /// Best-effort disconnect on exit (window close / `--exit-after-ms`).
     fn disconnect_for_exit(&mut self) {
-        if matches!(self.ui.screen, Screen::Remote(_)) || self.ui.pending.is_some() {
-            self.ssh.disconnect();
-        }
+        self.disconnect_all();
     }
 
     // -- profile actions ----------------------------------------------------
@@ -640,7 +661,7 @@ impl AppShell {
         // A context menu has no text input; give Esc a focus owner so the
         // root key handler receives the keystroke.
         window.focus(&self.root_focus, cx);
-        self.menu = Some(OpenMenu {
+        self.active.menu = Some(OpenMenu {
             kind: MenuKind::Profile(profile_id),
             x,
             y,
@@ -656,7 +677,7 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.root_focus, cx);
-        self.menu = Some(OpenMenu {
+        self.active.menu = Some(OpenMenu {
             kind: MenuKind::Pill,
             x,
             y,
@@ -665,7 +686,7 @@ impl AppShell {
     }
 
     pub(crate) fn close_menu(&mut self, cx: &mut Context<Self>) {
-        if self.menu.take().is_some() {
+        if self.active.menu.take().is_some() {
             cx.notify();
         }
     }
@@ -677,7 +698,7 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(menu) = self.menu.take() else {
+        let Some(menu) = self.active.menu.take() else {
             return;
         };
         match (action, menu.kind) {
@@ -694,7 +715,11 @@ impl AppShell {
                 self.request_delete(&id, cx);
             }
             (MenuAction::NewConnection, MenuKind::Pill) => {
-                self.open_connect_dialog(DialogMode::New, None, window, cx);
+                // A new connection from a remote tab opens in a fresh tab so
+                // the current session is never replaced.
+                if self.new_tab(window, cx).is_some() {
+                    self.open_connect_dialog(DialogMode::New, None, window, cx);
+                }
             }
             (MenuAction::Disconnect, MenuKind::Pill) => {
                 self.disconnect(cx);
@@ -756,27 +781,27 @@ impl AppShell {
             return;
         };
         let display_name = profile.display_name();
-        self.menu = None;
-        self.delete_confirm = Some(DeleteConfirm {
+        self.active.menu = None;
+        self.active.delete_confirm = Some(DeleteConfirm {
             profile_id: id.clone(),
             display_name,
         });
-        self.delete_focus_pending = true;
+        self.active.delete_focus_pending = true;
         cx.notify();
     }
 
     pub(crate) fn cancel_delete(&mut self, cx: &mut Context<Self>) {
-        self.delete_confirm = None;
-        self.delete_focus_pending = false;
+        self.active.delete_confirm = None;
+        self.active.delete_focus_pending = false;
         cx.notify();
     }
 
     /// Confirms the deletion: removes the profile and its saved secrets.
     pub(crate) fn confirm_delete(&mut self, cx: &mut Context<Self>) {
-        let Some(confirm) = self.delete_confirm.take() else {
+        let Some(confirm) = self.active.delete_confirm.take() else {
             return;
         };
-        self.delete_focus_pending = false;
+        self.active.delete_focus_pending = false;
         match self.store.delete(&confirm.profile_id) {
             Ok(outcome) => {
                 if outcome.credential_warnings.is_empty() {
@@ -822,6 +847,10 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.on_tab_shortcut(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
             self.handle_escape(window, cx);
             cx.stop_propagation();
@@ -833,23 +862,23 @@ impl AppShell {
     }
 
     fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.menu.take().is_some() {
+        if self.active.menu.take().is_some() {
             cx.notify();
             return;
         }
-        if self.ui.host_key.is_some() {
+        if self.active.ui.host_key.is_some() {
             self.cancel_host_key(cx);
             return;
         }
-        if self.delete_confirm.is_some() {
+        if self.active.delete_confirm.is_some() {
             self.cancel_delete(cx);
             return;
         }
-        if self.remote_delete.is_some() {
+        if self.active.remote_delete.is_some() {
             self.cancel_remote_delete(window, cx);
             return;
         }
-        if self.dialog.is_some() {
+        if self.active.dialog.is_some() {
             self.close_connect_dialog(cx);
             return;
         }
@@ -873,8 +902,8 @@ impl AppShell {
         match scenario {
             AutomationScenario::DialogPassword => {
                 self.open_connect_dialog(DialogMode::New, None, window, cx);
-                self.dialog_focus_pending = false;
-                if let Some(dialog) = self.dialog.as_ref() {
+                self.active.dialog_focus_pending = false;
+                if let Some(dialog) = self.active.dialog.as_ref() {
                     set_input(&dialog.name, "linux-lab", window, cx);
                     set_input(&dialog.host, "192.0.2.10", window, cx);
                     set_input(&dialog.port, "22", window, cx);
@@ -884,13 +913,13 @@ impl AppShell {
             }
             AutomationScenario::DialogPrivateKey => {
                 self.open_connect_dialog(DialogMode::New, None, window, cx);
-                self.dialog_focus_pending = false;
-                if let Some(dialog) = self.dialog.as_mut() {
+                self.active.dialog_focus_pending = false;
+                if let Some(dialog) = self.active.dialog.as_mut() {
                     dialog.auth_method = AuthMethodKind::PrivateKey;
                     dialog.remember_password = false;
                     dialog.remember_passphrase = false;
                 }
-                if let Some(dialog) = self.dialog.as_ref() {
+                if let Some(dialog) = self.active.dialog.as_ref() {
                     set_input(&dialog.name, "linux-lab", window, cx);
                     set_input(&dialog.host, "192.0.2.10", window, cx);
                     set_input(&dialog.port, "22", window, cx);
@@ -906,8 +935,8 @@ impl AppShell {
             }
             AutomationScenario::DialogErrors => {
                 self.open_connect_dialog(DialogMode::New, None, window, cx);
-                self.dialog_focus_pending = false;
-                if let Some(dialog) = self.dialog.as_ref() {
+                self.active.dialog_focus_pending = false;
+                if let Some(dialog) = self.active.dialog.as_ref() {
                     set_input(&dialog.name, "linux-lab", window, cx);
                     set_input(&dialog.host, "192.0.2.10 lab", window, cx);
                     set_input(&dialog.port, "0", window, cx);
@@ -970,32 +999,32 @@ impl AppShell {
             }
             AutomationScenario::RemoteEmpty => {
                 self.apply_connected_scenario(window, cx);
-                self.remote.path = "/home/user/empty".to_string();
-                self.remote.entries.clear();
-                self.remote.visible.clear();
-                self.remote.selection.clear();
-                self.remote.anchor = None;
-                self.remote.load_error = None;
-                self.remote.loaded_once = true;
-                self.remote.loading = false;
+                self.active.remote.path = "/home/user/empty".to_string();
+                self.active.remote.entries.clear();
+                self.active.remote.visible.clear();
+                self.active.remote.selection.clear();
+                self.active.remote.anchor = None;
+                self.active.remote.load_error = None;
+                self.active.remote.loaded_once = true;
+                self.active.remote.loading = false;
             }
             AutomationScenario::RemoteError => {
                 self.apply_connected_scenario(window, cx);
-                self.remote.path = "/root/private".to_string();
-                self.remote.entries.clear();
-                self.remote.visible.clear();
-                self.remote.selection.clear();
-                self.remote.anchor = None;
-                self.remote.load_error = Some(crate::sftp::FsError::new(
+                self.active.remote.path = "/root/private".to_string();
+                self.active.remote.entries.clear();
+                self.active.remote.visible.clear();
+                self.active.remote.selection.clear();
+                self.active.remote.anchor = None;
+                self.active.remote.load_error = Some(crate::sftp::FsError::new(
                     crate::sftp::FsErrorKind::PermissionDenied,
                 ));
-                self.remote.loaded_once = true;
-                self.remote.loading = false;
+                self.active.remote.loaded_once = true;
+                self.active.remote.loading = false;
             }
             AutomationScenario::RemoteFilterEmpty => {
                 self.apply_connected_scenario(window, cx);
-                self.remote.set_filter("pdf");
-                set_input(&self.remote_ui.filter_input, "pdf", window, cx);
+                self.active.remote.set_filter("pdf");
+                set_input(&self.active.remote_ui.filter_input, "pdf", window, cx);
             }
             AutomationScenario::RemoteDeleteConfirm => {
                 self.apply_connected_scenario(window, cx);
@@ -1004,23 +1033,53 @@ impl AppShell {
                     "/home/user/project/train.log",
                     "/home/user/project/notes.md",
                 ];
-                self.remote.selection = wanted.iter().map(|path| path.to_string()).collect();
-                self.remote.anchor = Some(wanted[0].to_string());
-                let entries = self.remote.selected_entries();
-                self.remote_delete = Some(RemoteDeleteConfirm { entries });
-                self.delete_focus_pending = false;
+                self.active.remote.selection = wanted.iter().map(|path| path.to_string()).collect();
+                self.active.remote.anchor = Some(wanted[0].to_string());
+                let entries = self.active.remote.selected_entries();
+                self.active.remote_delete = Some(RemoteDeleteConfirm { entries });
+                self.active.delete_focus_pending = false;
             }
             AutomationScenario::RemoteFileMenu => {
                 self.apply_connected_scenario(window, cx);
-                if let Some(index) = self.remote.visible_index_of("/home/user/project/notes.md") {
-                    self.remote.select_only_index(index);
+                if let Some(index) = self
+                    .active
+                    .remote
+                    .visible_index_of("/home/user/project/notes.md")
+                {
+                    self.active.remote.select_only_index(index);
                     self.open_file_menu(index, px(600.), px(400.), window, cx);
                 }
             }
             AutomationScenario::RemoteBlankMenu => {
                 self.apply_connected_scenario(window, cx);
-                self.remote.clear_selection();
+                self.active.remote.clear_selection();
                 self.open_blank_menu(px(420.), px(400.), window, cx);
+            }
+            AutomationScenario::Tabs => {
+                // Tab order: 首页 (initial tab), linux-lab (connected), prod-web
+                // (connecting); the connected tab ends up active.
+                let linux_id = self.new_tab(window, cx);
+                if linux_id.is_some() {
+                    self.apply_connected_scenario(window, cx);
+                }
+                let _prod_id = self.new_tab(window, cx);
+                let profile = Profile {
+                    id: ProfileId::from("automation-prod-web"),
+                    name: Some("prod-web".to_string()),
+                    host: "192.0.2.20".to_string(),
+                    port: 22,
+                    username: "user".to_string(),
+                    auth: AuthMethod::Password,
+                    remember_password: false,
+                    remember_passphrase: false,
+                    last_used_at: None,
+                };
+                self.active
+                    .ui
+                    .start_attempt(&profile, profile.display_name(), ConnectSource::Home);
+                if let Some(id) = linux_id {
+                    self.activate_tab(id, window, cx);
+                }
             }
             AutomationScenario::LogConsole => {
                 self.log_event(
@@ -1060,15 +1119,16 @@ impl AppShell {
             AutomationScenario::RemoteRename => {
                 self.apply_connected_scenario(window, cx);
                 if let Some(entry) = self
+                    .active
                     .remote
                     .entries
                     .iter()
                     .find(|entry| entry.path == "/home/user/project/notes.md")
                     .cloned()
                 {
-                    self.remote.selection.clear();
-                    self.remote.selection.insert(entry.path.clone());
-                    self.remote.anchor = Some(entry.path.clone());
+                    self.active.remote.selection.clear();
+                    self.active.remote.selection.insert(entry.path.clone());
+                    self.active.remote.anchor = Some(entry.path.clone());
                     self.start_inline_edit(
                         crate::ui::files::InlineEditKind::Rename,
                         "/home/user/project",
@@ -1097,7 +1157,8 @@ impl AppShell {
             remember_passphrase: false,
             last_used_at: None,
         };
-        self.ui
+        self.active
+            .ui
             .start_attempt(&profile, profile.display_name(), ConnectSource::Home);
         self.handle_ssh_event(
             Event::Connected(ConnectedInfo {
@@ -1130,10 +1191,10 @@ impl Render for AppShell {
         // A home attempt failed for a missing/unusable secret: open the
         // prefilled connection dialog (while still on the home view) with the
         // failure message in its banner and focus on the secret field.
-        if let Some((profile_id, message)) = self.pending_connect_dialog.take() {
+        if let Some((profile_id, message)) = self.active.pending_connect_dialog.take() {
             if self.store.get(&profile_id).is_some() {
                 self.open_connect_dialog(DialogMode::Connect, Some(profile_id), window, cx);
-                if let Some(dialog) = self.dialog.as_mut() {
+                if let Some(dialog) = self.active.dialog.as_mut() {
                     dialog.connecting = false;
                     dialog.form_error = Some(message);
                 }
@@ -1143,12 +1204,16 @@ impl Render for AppShell {
             }
         }
 
-        let home = matches!(self.ui.screen, Screen::Home);
+        let home = matches!(self.active.ui.screen, Screen::Home);
+        let follow_connecting = self.active.follow_connecting && self.active.ui.pending.is_some();
 
-        // Top bar + main view of the current screen.
+        // Row 1: title/tab bar. Remote tabs add the 48 px view top bar as
+        // row 2; home tabs go straight to the connection list.
         let mut content: Vec<AnyElement> = Vec::new();
-        if home {
-            content.push(self.render_home_top_bar(cx).into_any_element());
+        content.push(self.render_tab_bar(window, cx).into_any_element());
+        if follow_connecting {
+            content.push(self.render_follow_connecting().into_any_element());
+        } else if home {
             content.push(self.render_home(cx).into_any_element());
         } else {
             content.push(self.render_remote_top_bar(cx).into_any_element());
@@ -1194,5 +1259,18 @@ impl Render for AppShell {
             }))
             .children(content)
             .children(overlays)
+    }
+}
+
+impl Drop for AppShell {
+    fn drop(&mut self) {
+        // Dropping the services closes their workers; send a clean disconnect
+        // first so every tab's session is torn down (window close, quit).
+        self.active.ssh.disconnect();
+        for entry in &self.tabs {
+            if let Some(slot) = &entry.slot {
+                slot.ssh.disconnect();
+            }
+        }
     }
 }

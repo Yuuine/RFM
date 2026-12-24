@@ -800,7 +800,8 @@ fn ssh_runtime() -> Result<&'static tokio::runtime::Runtime, SshServiceError> {
         .map_err(|error| SshServiceError::Runtime(error.clone()))
 }
 
-/// Handle to the background SSH engine (one instance per application window).
+/// Handle to a background SSH engine (one instance per tab; each owns its
+/// own worker task and active session).
 ///
 /// Commands ([`SshService::connect`], [`SshService::respond_host_key`],
 /// [`SshService::disconnect`]) are non-blocking sends on an unbounded

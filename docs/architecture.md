@@ -34,10 +34,10 @@
 
 ```mermaid
 flowchart TB
-    UI["UI 线程（GPUI 主线程）<br/>视图 / 输入 / 状态折叠 / 25 ms 事件轮询"]
+    UI["UI 线程（GPUI 主线程）<br/>多标签视图 / 输入 / 状态折叠 / 25 ms 轮询所有标签"]
 
     subgraph CORE["应用与后台服务"]
-        CONN["ssh/ 连接管理器<br/>支持多物理连接，首版 1 条<br/>认证 / known_hosts / KeepAlive / 重连"]
+        CONN["ssh/ 连接管理器<br/>每标签一个 SshService 实例<br/>认证 / known_hosts / KeepAlive / 重连"]
         FS["sftp/ 目录与文件操作<br/>命令 + request_id 事件"]
         XFER["transfer/ 传输引擎<br/>队列 / 并发 2 / 续传 / 速度聚合"]
         CFG["config/ + credentials<br/>profiles.json / settings.json / 凭据管理器"]
@@ -63,8 +63,8 @@ flowchart TB
 
 | 模块 | 状态 | 职责 |
 |---|---|---|
-| `ui/` | 已有（含远程浏览与文件操作） | GPUI 视图、交互状态、输入映射；不直接碰 russh/tokio |
-| `app.rs` | 已有 | 组装 `AppServices`、事件分发与折叠、根渲染；保持"薄" |
+| `ui/` | 已有（含多标签、远程浏览与文件操作） | GPUI 视图、交互状态、输入映射；不直接碰 russh/tokio |
+| `app.rs` | 已有 | 组装 `AppServices`、多标签外壳与每标签 slot、事件分发与折叠、根渲染；保持"薄" |
 | `ssh/` | 已有，M2 起扩展为连接管理器 | 物理连接生命周期、认证、known_hosts、KeepAlive、重连（M4）；只管连接 |
 | `sftp/` | 已有 | 基于控制连接的目录列举、元数据、新建/重命名/删除；命令 + 事件 |
 | `transfer/` | M3 新增 | 传输通道、任务队列、并发 2、续传、冲突、进度与速度聚合 |
@@ -74,7 +74,7 @@ flowchart TB
 | `platform/`（或 `ui/` 内薄封装） | 新增 | rfd 对话框、拖入路径、剪贴板、资源管理器打开日志/定位文件 |
 | 看守进程 | M4 新增 | 同一 exe 的隐藏模式 `--crash-guard <pid>`，见 §5 |
 
-**不做**：多 crate workspace、插件系统、通用事件总线、多窗口/多会话；以后需要扩展（编辑、本地视图、多标签、独立传输连接）时在现有模块边界上增加，不提前搭架子。
+**不做**：多 crate workspace、插件系统、通用事件总线、多窗口/标签拖出/分屏；单窗口内支持多标签（每标签独立会话），以后需要扩展（编辑、本地视图、独立传输连接）时在现有模块边界上增加，不提前搭架子。
 
 ### 当前代码布局
 
@@ -85,7 +85,7 @@ flowchart TB
 | `.cargo/config.toml` | `x86_64-pc-windows-msvc` 启用 `+crt-static` |
 | `themes/rfm-light.json` | RFM Light 主题与设计 token |
 | `src/main.rs` | 入口、CLI 参数（`--version`、`--help`、`--exit-after-ms`、`--data-dir`、`--memory-credentials`、`--automation-scenario`；M4 增 `--crash-guard`） |
-| `src/app.rs` | 主窗口外壳与事件处理 |
+| `src/app.rs` | 主窗口外壳（全局状态、标签列表、激活标签 slot 与事件处理） |
 | `src/theme.rs` | 主题预置与字体探测（避免启动时字体枚举开销） |
 | `src/launch.rs` | 数据目录解析、自动化场景启动 |
 | `src/assets.rs` | 图标等内嵌资源 |
@@ -93,7 +93,7 @@ flowchart TB
 | `src/config/` | `paths.rs`、`profile.rs`、`store.rs`、`settings.rs`：`profiles.json` 与 `settings.json` 读写 |
 | `src/credentials.rs` | keyring 凭据存储 + 内存测试实现 |
 | `src/ssh/` | `service.rs`（连接引擎/运行时/通道）、`known_hosts.rs`、`auth.rs`、`test_server.rs`、`engine_tests.rs` |
-| `src/ui/` | `state.rs`、`palette.rs`、`widgets.rs`、`home.rs`、`connect_dialog.rs`、`hostkey.rs`、`remote.rs`（远程视图与交互）、`files.rs`（远程浏览纯状态与格式化）、`log_console.rs`（全局状态栏与日志台）、`overlays.rs`（右键菜单、删除确认） |
+| `src/ui/` | `state.rs`、`palette.rs`、`widgets.rs`、`tabs.rs`（标签状态槽、标签顺序逻辑、40 px 标题/标签栏与快捷键）、`home.rs`、`connect_dialog.rs`、`hostkey.rs`、`remote.rs`（远程视图与交互）、`files.rs`（远程浏览纯状态与格式化）、`log_console.rs`（全局状态栏与日志台）、`overlays.rs`（右键菜单、删除确认） |
 | `scripts/check-exe.ps1` | Release 独立 exe 门禁（非系统导入 = 0、同目录 DLL = 0） |
 | `scripts/e2e-m1b.ps1` | 连接闭环端到端自动化脚本（截图输出到 `docs/screenshots/`，已被忽略） |
 | `.github/workflows/ci.yml` | CI：fmt / clippy / test / release / 独立 exe 门禁 / `cargo audit` |
@@ -104,23 +104,24 @@ flowchart TB
 
 | 线程 / 进程 | 职责 | 约束 |
 |---|---|---|
-| **UI 线程**（GPUI 主线程） | 渲染、输入、把事件折叠进 UI 状态；小文件配置读写（毫秒级原子写） | 不做网络/长阻塞 I/O；不直接调用 russh/tokio API |
-| **`rfm-ssh` 运行时**（单后台线程，已有） | 所有物理 SSH 连接（连接管理器）、认证、known_hosts、KeepAlive、重连（M4）；`sftp/` 的目录与文件操作任务 | 通过命令/事件与 UI 通信 |
+| **UI 线程**（GPUI 主线程） | 渲染、输入、把事件折叠进各标签 UI 状态；小文件配置读写（毫秒级原子写） | 不做网络/长阻塞 I/O；不直接调用 russh/tokio API |
+| **`rfm-ssh` 运行时**（单后台线程 tokio，进程内共享，已有） | 各标签的物理 SSH 连接（每标签一个 `SshService` worker，各自的 `active_sftp` 与会话）、认证、known_hosts、KeepAlive；`sftp/` 每标签一个 `FsService` worker 的目录与文件操作任务 | 通过各自命令/事件通道与 UI 通信 |
 | **`rfm-transfer` 运行时**（单后台线程，M3） | 传输调度、`RawSftpSession` pipeline、进度/速度聚合 | 网络收发通过连接管理器提供的 SFTP 通道/连接句柄 |
 | **短阻塞任务** | 私钥解密（`spawn_blocking`）、rfd 原生对话框（独立后台线程 + channel） | 绝不在 UI 线程或异步 worker 上执行 |
 | **看守进程**（M4） | `RFM.exe --crash-guard <pid>`，普通运行时只等待主进程，不加载界面 | 正常退出时随主进程结束，不留孤儿 |
 
-### 3.2 连接模型（设计支持多物理连接，首版只建立一条）
+### 3.2 连接模型（单窗口多标签，每标签独立会话）
 
-- **逻辑会话**与**物理连接**分开：用户界面上一个"已连接"的 profile 是逻辑会话（单窗口单会话）；底层由 `ssh/` 连接管理器维护一个或多个物理 SSH 连接。
-- `ConnectionManager` 以 `ConnectionId` 标识物理连接，带用途标签 `Purpose::{Control, Transfer}`（可扩展）。所有物理连接共享同一套认证、known_hosts、主机指纹决策、KeepAlive 与错误分类代码。
-- **首版（M1~M3）**：一个逻辑会话只建立**一条物理连接**（`Control`）。传输模块不新建 SSH 连接，而是向连接管理器申请同一连接上的独立 SFTP 通道/会话（满足 US-604 的"独立通道"口径）。
-- **以后需要隔离带宽**：只让传输模块向连接管理器再申请一条 `Purpose::Transfer` 的物理连接即可（复用认证与 known_hosts），控制连接保持不变；传输模块与 UI 的接口不变。
-- **约束**：`sftp/`、`transfer/` 不得依赖"全局唯一活动连接"，只持有连接/通道句柄；连接关闭后，其上未完成的请求统一以"连接已断开"失败；断线/重连/关闭由连接管理器按逻辑会话统一协调两条连接。
+- **逻辑会话**与**物理连接**分开：每个标签是一个逻辑会话，拥有独立的 `SshService` + `FsService`、独立的 `ConnectionUi` 与 `RemoteBrowser` / `RemoteUi`。
+- **连接归属**：每个标签最多同时保持一个活动会话（一条物理连接 `Control`）；不同标签的连接彼此独立，可同时在线并连接相同或不同的主机。标签内的新连接会替换该标签旧会话，但远程标签胶囊菜单「新建连接…」始终在新标签中打开，不替换当前会话。
+- **工作单元**：`AppShell` 持有 `tabs: Vec<TabEntry>` 与 `active_tab: TabId`；激活标签的完整状态槽内联在 `AppShell::active`（`TabSlot`），非激活标签的槽存放在各自 `TabEntry.slot`。切换标签时交换两个槽（`std::mem::swap`），现有 `self.active.*` 处理逻辑无需按标签重写；关闭标签断开并丢弃该槽的 SSH/SFTP 服务与输入实体。
+- **共享资源**：各标签共享进程内 `rfm-ssh` 运行时、`AppLog`/日志桥、配置存储、`known_hosts` 文件（写入由进程级互斥串行化）与 `settings.json`；排序、隐藏文件开关、列宽按全局设置持久化。
+- **以后传输**：传输模块向所属标签会话申请独立 SFTP 通道/会话（满足 US-604 的"独立通道"口径），不依赖"全局唯一活动连接"；如需隔离带宽可再申请 `Purpose::Transfer` 的物理连接（复用认证与 known_hosts）。
+- **约束**：`sftp/`、`transfer/` 不得依赖"全局唯一活动连接"，只持有连接/通道句柄；连接关闭后，其上未完成的请求统一以"连接已断开"失败。
 
 ### 3.3 通信约定
 
-- **方向**：命令入（UI → 后台，非阻塞 `send`），事件出（后台 → UI，`try_recv_event`）；UI 的 25 ms 定时器统一 drain 各子系统事件。按子系统划分 `Command`/`Event`（`ssh`、`sftp`、`transfer`），不引入全局事件总线。
+- **方向**：命令入（UI → 后台，非阻塞 `send`），事件出（后台 → UI，`try_recv_event`）；UI 的 25 ms 定时器遍历**所有标签** drain 各自的 `ssh` / `sftp` 事件并折叠进对应槽。后台标签处理事件时禁止抢占焦点（`AppShell::background_poll` 抑制 `focus_root`），其待处理焦点标志与主机指纹提示保留到该标签被激活时再消费。按子系统划分 `Command`/`Event`（`ssh`、`sftp`、`transfer`），不引入全局事件总线。
 - **请求-响应**：请求带 `request_id: u64`（`FsCommand::{Attach, Detach, ListDir, CreateFolder, Rename, Delete}` ↔ `FsEvent::{Listed, ListFailed, FolderCreated, FolderCreateFailed, Renamed, RenameFailed, DeleteItem, DeleteFinished}`）；UI 按 `request_id` 丢弃过期结果，解决快速连续导航的竞态。
 - **用户决策流程**：后台发带 `id` 的 `Prompt` 事件，UI 发带同一 `id` 的回复命令（主机指纹；将来的同名冲突对话框）；取消/超时语义随事件定义。
 - **进度**：每任务 ≤10 次/秒，同 id 只保留最新值；传输速度约 0.5 s 采样后在 UI 侧聚合。
@@ -142,7 +143,7 @@ flowchart TB
 - SFTP 会话：`channel.request_subsystem(true, "sftp")` + `into_stream()` 建 `russh-sftp` `SftpSession`；连接后用 `canonicalize(".")`（SFTP `realpath(".")`）得到主目录。
 - 连接参数默认：`client::Config` 中 `keepalive_interval = 10 s`、`keepalive_max = 2`（禁用为 0）、`inactivity_timeout = None`、`nodelay = true`；静默黑洞发现 ≈ `(max + 1) × interval` ≈ 30 s；`russh-sftp` 单请求 10 s 超时视为连接异常信号。
 - 重连状态机：退避 `[0.5, 1, 2, 5, 10]` 秒封顶 10 s；状态 `Disconnected / Connecting / Reconnecting{Waiting, Attempting} / Connected`；快照含 `failures`、`next_retry_at`、`last_disconnect_kind`（`Remote{reason,message}` / `KeepaliveTimeout` / `Error`）；命令 `connect / retry_now / disconnect / set_current_dir`；不并发、不重叠重连。
-- 连接引擎：进程级专用 tokio 运行时（单后台线程 `rfm-ssh`）+ 命令/事件通道；事件 `StateChanged / HostKeyPrompt / Connected / ConnectFailed / Disconnected` 顺序有保证；等待指纹决策期间暂停连接超时；任何决定前不发送认证凭据；`ConnectError` 稳定分类并给出中文提示；同一时间最多一个逻辑会话，切换连接先断开旧会话；自动重连/退避在 M4 接入。
+- 连接引擎：进程级共享 tokio 运行时（`rfm-ssh`）+ 每标签独立的 `SshService` 命令/事件通道；事件 `StateChanged / HostKeyPrompt / Connected / ConnectFailed / Disconnected` 顺序有保证；等待指纹决策期间暂停连接超时；任何决定前不发送认证凭据；`ConnectError` 稳定分类并给出中文提示；每个标签同一时间最多一个活动会话，同标签内发起新连接先断开旧会话；自动重连/退避在 M4 接入。
 
 ### 4.3 传输引擎（M3 实现依据）
 - `RawSftpSession` pipeline：上行有序 `write_nowait` 窗口；下行 N worker + 原子偏移 + 主任务连续前缀重排。分块 128 KiB（或 256 KiB，OpenSSH 夹紧 261120 B）、并发 8、在途字节上限 1 MiB、`request_timeout` 10 s、`drain_grace_ms` 250；取消 close 预算 200/250 ms，正常完成 close 等待 = `request_timeout`。`SftpSession::File` 会丢失 `StatusCode`，不用于传输。
@@ -170,6 +171,16 @@ flowchart TB
 - **删除**：确认框列出条目；确认后为每一项发独立 `Delete` 请求并以 `DeleteItem` 逐项回报：成功立即从列表与选区移除并计数，失败项保留在列表中并记录原因，`DeleteFinished` 汇总后以一条错误 Toast 列出失败项与原因（部分失败不阻塞成功项）。删除期间对应行显示进行态。
 - **原生对话框**：上传文件/文件夹、下载目录选择均通过后台线程 `rfd`（主线程 `set_parent`）完成，结果经 channel 回 UI；期间工具栏操作禁用。下载目录写入 `last_download_dir`；传输引擎在 M3 接入，当前仅记忆目录并提示传输将在后续版本提供。
 
+### 4.7 多标签与界面状态隔离
+
+- **每标签状态**：`TabSlot` 持有 `SshService`、`FsService`、`ConnectionUi`、`RemoteBrowser`、`RemoteUi`（过滤/路径/行内输入及订阅、滚动位置、加载指示）以及该标签的右键菜单、连接删除确认、远程删除确认、连接对话框与其订阅、主机指纹焦点、待打开的预填连接对话框。
+- **全局状态**：`ProfileStore`、`SettingsStore`、`AppLog`、`LogConsoleState`、`ToastQueue`、根焦点、活动标签列表与 `SshServiceConfig` 模板。
+- **输入订阅路由**：过滤/路径/行内输入订阅在创建时绑定所属 `TabId`，回调仅在 `AppShell::active.id == tab_id` 时执行，避免后台标签的编程式 `set_value` 或残留事件落到当前标签；对话框与原生私钥选择器结果同样绑定发起标签，切换后忽略旧结果。
+- **切换清理**：切换前关闭当前标签的菜单、删除确认、连接对话框（不取消其在途连接）并取消行内/路径编辑，随后交换槽并把焦点交还根节点；目标标签的待聚焦标志（如主机指纹模态框）在其渲染时消费。
+- **新建标签**：`+` / `Ctrl+T` 由 `new_tab_following_active` 处理：先记录激活标签的已连接会话所属 `profile_id`，创建并激活新标签后按首页「连接」同一流程重新连接（有已保存凭据直连；缺少已保存密码时打开预填连接对话框）；连接成功后 `begin_remote_session` 以 `session.home_dir` 打开该服务的用户主目录。激活标签为首页或连接中时，`followed_profile` 返回 `None`，新标签为普通首页标签；胶囊「新建连接…」与自动化场景仍调用 `new_tab` 创建空白首页标签。
+- **关闭/退出**：关闭标签先发送断开并丢弃服务（worker 随通道关闭退出）；关闭最后一个标签关闭窗口；`AppShell::drop` 与退出计时器对全部标签发送尽力断开。
+- **自动化**：`--automation-scenario tabs` 生成「首页 + linux-lab 已连接（激活）+ prod-web 连接中」三个标签用于截图核对。
+
 ## 5. 崩溃恢复与启动恢复
 
 ### 5.1 运行时崩溃（画板 14）
@@ -195,7 +206,7 @@ flowchart TB
 - **写入路径与来源边界**：
   - `AppLog::record(level, module, message)`：写文件并追加到日志台内存缓冲。用于应用层原始事件，由 SSH 引擎、SFTP 服务和 `AppShell` 在事件源头直接记录（UI 层不再拼中文日志）。
   - `AppLog::log(level, module, message)`：只写文件，不进入日志台。用于第三方库原始日志的 `log` crate 桥接器：仅接收 target 为 `russh` / `russh::*` / `russh_sftp` / `russh_sftp::*` 的记录，模块名使用 target，默认上限 `Warn`，`RFM_LOG=debug` 时上限 `Debug`；即使开启 debug 也不会挤占日志台的 500 条缓冲。
-- **内存缓冲（日志台）**：`AppLog` 持有共享的 `LogBuffer`（`Arc<Mutex<VecDeque<LogEntry>>>`，容量 500，超出丢最旧；`seq` 单调递增）；`LogEntry { seq, time_secs, level, module, message }`。UI 每 25 ms 轮询按 `last_seen_seq` 增量取新条目到日志台状态；清空只清 UI 列表并推进游标，不修改 `app.log`。日志台为易失性会话视图，不读取历史文件、不持久化。`AppLog` 由 `AppServices` 创建后共享给 SSH、SFTP 服务与 `AppShell`；`AppServices::open` 安装一次性的 `log` 全局桥接器（不新增依赖包，`log = "=0.4.35"` 已在依赖树中）。
+- **内存缓冲（日志台）**：`AppLog` 持有共享的 `LogBuffer`（`Arc<Mutex<VecDeque<LogEntry>>>`，容量 500，超出丢最旧；`seq` 单调递增）；`LogEntry { seq, time_secs, level, module, message }`。UI 每 25 ms 轮询按 `last_seen_seq` 增量取新条目到日志台状态；清空只清 UI 列表并推进游标，不修改 `app.log`。日志台为易失性会话视图，不读取历史文件、不持久化。`AppLog` 由 `AppServices` 创建后共享给所有标签的 SSH、SFTP 服务与 `AppShell`（日志台全局显示全部标签事件）；`AppServices::open` 安装一次性的 `log` 全局桥接器（不新增依赖包，`log = "=0.4.35"` 已在依赖树中）。
 - **不记录**：密码、口令、令牌、私钥内容、文件内容；默认不记每次进度或每次点击，避免日志膨胀。
 - **轮转**：写入前检查文件大小（如 1~2 MiB），超过则 `app.log → app.log.1`、依次保留 3 份；单文件追加由进程内互斥锁串行化。
 - **降级**：写日志失败（磁盘满、无权限等）不得影响主流程，也不得导致 panic；行内换行符替换为空格，保证一条事件一行。
@@ -307,5 +318,5 @@ cargo audit --no-fetch
 
 ### 界面与范围变更流程
 
-- `docs/design/` 的 16 张导出图与 `docs/ui-spec.md` 为 P0 界面基线：界面调整须先修改 Penpot 设计稿并重新导出对应 PNG，再同步更新 `docs/ui-spec.md`；已定稿画板不得被随意改动，变更需在文档中说明原因。
+- `docs/design/` 的 17 张导出图与 `docs/ui-spec.md` 为 P0 界面基线：界面调整须先修改 Penpot 设计稿并重新导出对应 PNG，再同步更新 `docs/ui-spec.md`；已定稿画板不得被随意改动，变更需在文档中说明原因。
 - 产品范围或验收标准变更须同步修订 `docs/product.md`（及 `docs/ui-spec.md`、`docs/architecture.md` 如涉及），并在本地 `CLAUDE.md` 记录缘由。

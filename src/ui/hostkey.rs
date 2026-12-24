@@ -32,7 +32,7 @@ impl AppShell {
     /// Primary button of the host-key modal: unknown → trust & save; changed →
     /// first click arms the confirmation, second click sends `UpdateAndContinue`.
     pub(crate) fn press_hostkey_primary(&mut self, cx: &mut Context<Self>) {
-        let Some(state) = self.ui.host_key.as_mut() else {
+        let Some(state) = self.active.ui.host_key.as_mut() else {
             return;
         };
         if state.is_changed() {
@@ -58,13 +58,15 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.hostkey_focus_pending {
-            self.hostkey_focus_pending = false;
-            let handle = self.hostkey_focus.clone();
-            window.on_next_frame(move |window, cx| window.focus(&handle, cx));
+        if self.active.hostkey_focus_pending {
+            self.active.hostkey_focus_pending = false;
+            if self.active.ui.host_key.is_some() {
+                let handle = self.active.hostkey_focus.clone();
+                window.on_next_frame(move |window, cx| window.focus(&handle, cx));
+            }
         }
 
-        let state = self.ui.host_key.as_ref()?;
+        let state = self.active.ui.host_key.as_ref()?;
         let view = cx.entity();
         let mono = cx.theme().mono_font_family.clone();
         let prompt = &state.prompt;
@@ -179,7 +181,7 @@ impl AppShell {
         let view_cancel = view.clone();
         let cancel = btn("hostkey-cancel", "取消", BtnKind::Secondary, 36., 28.)
             .w(px(84.))
-            .track_focus(&self.hostkey_focus)
+            .track_focus(&self.active.hostkey_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                     cx.stop_propagation();
@@ -392,7 +394,7 @@ impl AppShell {
             36.,
             22.,
         )
-        .track_focus(&self.hostkey_focus)
+        .track_focus(&self.active.hostkey_focus)
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
             if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                 cx.stop_propagation();

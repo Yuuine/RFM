@@ -16,12 +16,13 @@
 |---|---|
 | ![Home](docs/design/01-home.png) | ![Remote view](docs/design/02-remote-view.png) |
 
-See [`docs/design/`](docs/design/) for all 16 design boards (connection dialog, host key prompts, conflict, delete confirmation, reconnecting, transfer panel, toasts, context menus, crash fallback page, etc.).
+See [`docs/design/`](docs/design/) for all 17 design boards (connection dialog, host key prompts, conflict, delete confirmation, reconnecting, transfer panel, toasts, context menus, crash fallback page, etc.).
 
 ## Status
 
 **Implemented (connections, remote browsing, and file operations)**
 
+- Single-window tabs: a persistent title/tab bar; each tab owns an independent SSH/SFTP session, directory view and navigation state; `+` / `Ctrl+T` opens a new tab (when the current tab is connected, it reconnects to the same service and opens that user's home directory; otherwise it opens a Home tab), `Ctrl+W` closes, `Ctrl+Tab` cycles, `Ctrl+1…9` jumps directly, middle-click closes; up to 12 tabs; "New connection…" from a remote tab's connection pill opens in a new tab without replacing the current session; background tabs keep loading and report failures/disconnects, and a background host-key prompt appears when switching to that tab
 - Home connection list: connect, edit, duplicate profile, delete; empty state; context menu
 - New/edit connection dialog: inline validation, password / private key toggle, remember credentials, native key-file picker
 - Authentication: password, and RSA / ECDSA / Ed25519 private keys (with optional passphrase)
@@ -29,7 +30,7 @@ See [`docs/design/`](docs/design/) for all 16 design boards (connection dialog, 
 - Host key first-use confirmation (TOFU, no credentials sent before confirmation) and change warning (disconnect by default; updating requires a second confirmation)
 - Home "Connect" rule: passphrase-less keys connect directly; passphrase required/wrong falls back to a prefilled dialog
 - Remote browsing: directory list (name / size / modified / permissions / type, folders first, symlink targets), virtual scrolling, draggable remembered column widths; back/forward/up/refresh, breadcrumbs, Ctrl+L / Alt+D path jump (validated before switching)
-- Global bottom status bar (gray dot + "未连接" while disconnected) and an upward log console showing this session's raw event lines (`event=... key=value` for connection, host-key and file-operation events) with levels (ERROR/WARN/INFO/DEBUG); raw library logs go to `app.log` only, and `RFM_LOG=debug` enables debug detail; opens from the bottom and pushes the status bar up to merge it into the console header (clear and log toggle in one row); supports open/close, drag-to-resize height, clear and scrolling, and clearing never touches `app.log`
+- Global bottom status bar (reflecting the active tab; gray dot + "未连接" while disconnected) and an upward log console showing this session's raw event lines (`event=... key=value` for connection, host-key and file-operation events) with levels (ERROR/WARN/INFO/DEBUG); raw library logs go to `app.log` only, and `RFM_LOG=debug` enables debug detail; opens from the bottom and pushes the status bar up to merge it into the console header (clear and log toggle in one row); supports open/close, drag-to-resize height, clear and scrolling, and clearing never touches `app.log`
 - Filter as you type, column-header sorting, hidden-files toggle, multi-select (click / Ctrl / Shift / Ctrl+A), selection count and size in the status bar; preferences stored in `settings.json`
 - Context menus and keyboard shortcuts; new folder (auto-numbered when the default name is taken, then inline naming), inline rename, delete confirmation with per-item feedback
 - Native dialog entry points: upload files / upload folder / choose download directory (last download folder remembered; the transfer engine lands in a later milestone)

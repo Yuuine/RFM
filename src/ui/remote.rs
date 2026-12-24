@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -204,27 +204,27 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         let settings = self.settings.settings();
-        self.remote = RemoteBrowser::new(
+        self.active.remote = RemoteBrowser::new(
             &session.home_dir,
             settings.sort,
             settings.show_hidden,
             settings.column_widths,
         );
-        self.remote_ui.clear_inputs(window, cx);
-        self.remote_ui.close_inline_input();
-        self.remote_ui.scroll = UniformListScrollHandle::new();
-        self.remote_ui.column_resize = None;
-        self.remote_ui.scrollbar_drag = None;
-        self.remote_ui.mark_loading_finished();
-        self.remote_ui.focus_root_pending = true;
-        self.remote_delete = None;
+        self.active.remote_ui.clear_inputs(window, cx);
+        self.active.remote_ui.close_inline_input();
+        self.active.remote_ui.scroll = UniformListScrollHandle::new();
+        self.active.remote_ui.column_resize = None;
+        self.active.remote_ui.scrollbar_drag = None;
+        self.active.remote_ui.mark_loading_finished();
+        self.active.remote_ui.focus_root_pending = true;
+        self.active.remote_delete = None;
 
-        if let Some(active) = self.ssh.active_sftp() {
-            self.fs.attach(active);
+        if let Some(active) = self.active.ssh.active_sftp() {
+            self.active.fs.attach(active);
             self.request_refresh(cx);
         } else {
-            self.remote.load_error = Some(FsError::new(FsErrorKind::NotConnected));
-            self.remote.loaded_once = true;
+            self.active.remote.load_error = Some(FsError::new(FsErrorKind::NotConnected));
+            self.active.remote.loaded_once = true;
         }
         cx.notify();
     }
@@ -232,20 +232,20 @@ impl AppShell {
     /// Called when a session ends: detach the SFTP worker and drop transient
     /// remote-view UI state.
     pub(crate) fn end_remote_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.fs.detach();
-        self.remote_delete = None;
-        self.remote.pending_list = None;
-        self.remote.loading = false;
-        self.remote.inline_edit = None;
-        self.remote.pending_new_folder = None;
-        self.remote.pending_delete = None;
-        self.remote.deleting.clear();
-        self.remote_ui.close_inline_input();
-        self.remote_ui.clear_inputs(window, cx);
-        self.remote_ui.mark_loading_finished();
-        self.remote_ui.column_resize = None;
-        self.remote_ui.scrollbar_drag = None;
-        self.remote_ui.focus_root_pending = true;
+        self.active.fs.detach();
+        self.active.remote_delete = None;
+        self.active.remote.pending_list = None;
+        self.active.remote.loading = false;
+        self.active.remote.inline_edit = None;
+        self.active.remote.pending_new_folder = None;
+        self.active.remote.pending_delete = None;
+        self.active.remote.deleting.clear();
+        self.active.remote_ui.close_inline_input();
+        self.active.remote_ui.clear_inputs(window, cx);
+        self.active.remote_ui.mark_loading_finished();
+        self.active.remote_ui.column_resize = None;
+        self.active.remote_ui.scrollbar_drag = None;
+        self.active.remote_ui.focus_root_pending = true;
         cx.notify();
     }
 
@@ -377,23 +377,25 @@ impl AppShell {
             1_766_466_500,
         );
         let session_path = "/home/user/project";
-        self.remote.home_dir = "/home/user".to_string();
-        self.remote.path = session_path.to_string();
-        self.remote.entries = entries;
-        self.remote.loading = false;
-        self.remote.load_error = None;
-        self.remote.loaded_once = true;
-        self.remote.selection.clear();
-        self.remote
+        self.active.remote.home_dir = "/home/user".to_string();
+        self.active.remote.path = session_path.to_string();
+        self.active.remote.entries = entries;
+        self.active.remote.loading = false;
+        self.active.remote.load_error = None;
+        self.active.remote.loaded_once = true;
+        self.active.remote.selection.clear();
+        self.active
+            .remote
             .selection
             .insert("/home/user/project/notes.md".to_string());
-        self.remote
+        self.active
+            .remote
             .selection
             .insert("/home/user/project/train.log".to_string());
-        self.remote.anchor = Some("/home/user/project/notes.md".to_string());
-        self.remote.rebuild_visible();
-        self.remote_ui.mark_loading_finished();
-        self.remote_ui.focus_root_pending = true;
+        self.active.remote.anchor = Some("/home/user/project/notes.md".to_string());
+        self.active.remote.rebuild_visible();
+        self.active.remote_ui.mark_loading_finished();
+        self.active.remote_ui.focus_root_pending = true;
         cx.notify();
     }
 
@@ -412,25 +414,25 @@ impl AppShell {
                 request_id,
                 path,
                 entries,
-            } => match self.remote.on_listed(request_id, &path, entries) {
+            } => match self.active.remote.on_listed(request_id, &path, entries) {
                 ListOutcome::Ignored => {}
                 ListOutcome::Listed { probe } => {
-                    self.remote_ui.mark_loading_finished();
+                    self.active.remote_ui.mark_loading_finished();
                     if probe {
-                        self.remote_ui.path_editing = false;
-                        self.remote_ui.path_error = None;
-                        self.remote_ui.scroll = UniformListScrollHandle::new();
+                        self.active.remote_ui.path_editing = false;
+                        self.active.remote_ui.path_error = None;
+                        self.active.remote_ui.scroll = UniformListScrollHandle::new();
                         self.clear_filter_input(window, cx);
                         self.focus_root(window, cx);
-                    } else if !self.remote.has_filter() {
+                    } else if !self.active.remote.has_filter() {
                         self.clear_filter_input(window, cx);
                     }
                     cx.notify();
                 }
                 ListOutcome::ProbeFailed(error) | ListOutcome::Failed(error) => {
-                    self.remote_ui.mark_loading_finished();
-                    if self.remote_ui.path_editing {
-                        self.remote_ui.path_error = Some(error.user_message());
+                    self.active.remote_ui.mark_loading_finished();
+                    if self.active.remote_ui.path_editing {
+                        self.active.remote_ui.path_error = Some(error.user_message());
                         self.toasts
                             .push(ToastKind::Error, error.user_message(), Instant::now());
                     }
@@ -441,20 +443,20 @@ impl AppShell {
                 request_id,
                 path,
                 error,
-            } => match self.remote.on_list_failed(request_id, &path, error) {
+            } => match self.active.remote.on_list_failed(request_id, &path, error) {
                 ListOutcome::Ignored => {}
                 ListOutcome::ProbeFailed(error) => {
-                    self.remote_ui.mark_loading_finished();
-                    self.remote_ui.path_error = Some(error.user_message());
+                    self.active.remote_ui.mark_loading_finished();
+                    self.active.remote_ui.path_error = Some(error.user_message());
                     self.toasts
                         .push(ToastKind::Error, error.user_message(), Instant::now());
                     cx.notify();
                 }
                 ListOutcome::Listed { .. } => {}
                 ListOutcome::Failed(_) => {
-                    self.remote_ui.mark_loading_finished();
-                    self.remote_ui.close_inline_input();
-                    self.remote.inline_edit = None;
+                    self.active.remote_ui.mark_loading_finished();
+                    self.active.remote_ui.close_inline_input();
+                    self.active.remote.inline_edit = None;
                     cx.notify();
                 }
             },
@@ -464,11 +466,11 @@ impl AppShell {
                 path,
                 name,
             } => {
-                if self.remote.pending_new_folder == Some(request_id) {
-                    self.remote.pending_new_folder = None;
+                if self.active.remote.pending_new_folder == Some(request_id) {
+                    self.active.remote.pending_new_folder = None;
                 }
-                if parent == self.remote.path {
-                    self.remote.add_created_folder(&path, &name);
+                if parent == self.active.remote.path {
+                    self.active.remote.add_created_folder(&path, &name);
                     self.start_inline_edit(
                         InlineEditKind::NewFolder,
                         &parent,
@@ -486,8 +488,8 @@ impl AppShell {
                 requested_name: _,
                 error,
             } => {
-                if self.remote.pending_new_folder == Some(request_id) {
-                    self.remote.pending_new_folder = None;
+                if self.active.remote.pending_new_folder == Some(request_id) {
+                    self.active.remote.pending_new_folder = None;
                 }
                 self.toasts.push(
                     ToastKind::Error,
@@ -502,19 +504,21 @@ impl AppShell {
                 to,
             } => {
                 let matches_edit = self
+                    .active
                     .remote
                     .inline_edit
                     .as_ref()
                     .is_some_and(|edit| edit.request_id == Some(request_id))
                     || self
+                        .active
                         .remote
                         .inline_edit
                         .as_ref()
                         .is_some_and(|edit| edit.original_path == from);
-                self.remote.apply_renamed(&from, &to);
+                self.active.remote.apply_renamed(&from, &to);
                 if matches_edit {
-                    self.remote_ui.close_inline_input();
-                    self.remote.inline_edit = None;
+                    self.active.remote_ui.close_inline_input();
+                    self.active.remote.inline_edit = None;
                     self.focus_root(window, cx);
                 }
                 cx.notify();
@@ -526,12 +530,13 @@ impl AppShell {
                 error,
             } => {
                 let matches_edit = self
+                    .active
                     .remote
                     .inline_edit
                     .as_ref()
                     .is_some_and(|edit| edit.request_id == Some(request_id));
                 if matches_edit {
-                    if let Some(edit) = self.remote.inline_edit.as_mut() {
+                    if let Some(edit) = self.active.remote.inline_edit.as_mut() {
                         edit.pending = false;
                         edit.error = Some(error.user_message());
                     }
@@ -549,19 +554,20 @@ impl AppShell {
                 path,
                 result,
             } => {
-                if self.remote.pending_delete != Some(request_id) {
+                if self.active.remote.pending_delete != Some(request_id) {
                     return;
                 }
                 match result {
                     Ok(()) => {
-                        self.remote.deleted_count += 1;
-                        self.remote.remove_entry(&path);
+                        self.active.remote.deleted_count += 1;
+                        self.active.remote.remove_entry(&path);
                     }
                     Err(error) => {
-                        self.remote.deleting.remove(&path);
+                        self.active.remote.deleting.remove(&path);
                         let name = file_name_remote(&path);
                         let name = if name.is_empty() { path } else { name };
-                        self.remote
+                        self.active
+                            .remote
                             .delete_failures
                             .push((name, error.user_message()));
                     }
@@ -569,13 +575,13 @@ impl AppShell {
                 cx.notify();
             }
             FsEvent::DeleteFinished { request_id } => {
-                if self.remote.pending_delete.take() != Some(request_id) {
+                if self.active.remote.pending_delete.take() != Some(request_id) {
                     return;
                 }
-                self.remote.deleting.clear();
-                self.remote.delete_paths.clear();
-                let failures = std::mem::take(&mut self.remote.delete_failures);
-                let deleted = std::mem::take(&mut self.remote.deleted_count);
+                self.active.remote.deleting.clear();
+                self.active.remote.delete_paths.clear();
+                let failures = std::mem::take(&mut self.active.remote.delete_failures);
+                let deleted = std::mem::take(&mut self.active.remote.deleted_count);
                 if failures.is_empty() {
                     if deleted > 0 {
                         self.toasts.push(
@@ -608,12 +614,12 @@ impl AppShell {
     // -- navigation actions -------------------------------------------------
 
     fn send_list_dir(&mut self, request_id: u64, path: String, cx: &mut Context<Self>) {
-        if !self.fs.send(FsCommand::ListDir { request_id, path }) {
-            self.remote.pending_list = None;
-            self.remote.loading = false;
-            self.remote.loaded_once = true;
-            self.remote.load_error = Some(FsError::new(FsErrorKind::NotConnected));
-            self.remote_ui.mark_loading_finished();
+        if !self.active.fs.send(FsCommand::ListDir { request_id, path }) {
+            self.active.remote.pending_list = None;
+            self.active.remote.loading = false;
+            self.active.remote.loaded_once = true;
+            self.active.remote.load_error = Some(FsError::new(FsErrorKind::NotConnected));
+            self.active.remote_ui.mark_loading_finished();
             self.toasts.push(
                 ToastKind::Error,
                 "文件服务不可用".to_string(),
@@ -624,8 +630,8 @@ impl AppShell {
     }
 
     fn request_refresh(&mut self, cx: &mut Context<Self>) {
-        let (id, path) = self.remote.refresh_request();
-        self.remote_ui.mark_loading_started();
+        let (id, path) = self.active.remote.refresh_request();
+        self.active.remote_ui.mark_loading_started();
         self.send_list_dir(id, path, cx);
     }
 
@@ -636,27 +642,27 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.remote_ui.close_inline_input();
-        self.remote.inline_edit = None;
-        self.remote_ui.path_editing = false;
-        self.remote_ui.path_error = None;
-        let old_path = self.remote.path.clone();
-        let (id, path) = self.remote.navigate_request(target);
+        self.active.remote_ui.close_inline_input();
+        self.active.remote.inline_edit = None;
+        self.active.remote_ui.path_editing = false;
+        self.active.remote_ui.path_error = None;
+        let old_path = self.active.remote.path.clone();
+        let (id, path) = self.active.remote.navigate_request(target);
         if path != old_path {
-            self.remote_ui.scroll = UniformListScrollHandle::new();
+            self.active.remote_ui.scroll = UniformListScrollHandle::new();
         }
-        self.remote_ui.mark_loading_started();
+        self.active.remote_ui.mark_loading_started();
         self.clear_filter_input(window, cx);
         self.focus_root(window, cx);
         self.send_list_dir(id, path, cx);
     }
 
     pub(crate) fn remote_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((id, path)) = self.remote.back_request() {
-            self.remote_ui.close_inline_input();
-            self.remote.inline_edit = None;
-            self.remote_ui.scroll = UniformListScrollHandle::new();
-            self.remote_ui.mark_loading_started();
+        if let Some((id, path)) = self.active.remote.back_request() {
+            self.active.remote_ui.close_inline_input();
+            self.active.remote.inline_edit = None;
+            self.active.remote_ui.scroll = UniformListScrollHandle::new();
+            self.active.remote_ui.mark_loading_started();
             self.clear_filter_input(window, cx);
             self.focus_root(window, cx);
             self.send_list_dir(id, path, cx);
@@ -664,11 +670,11 @@ impl AppShell {
     }
 
     pub(crate) fn remote_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((id, path)) = self.remote.forward_request() {
-            self.remote_ui.close_inline_input();
-            self.remote.inline_edit = None;
-            self.remote_ui.scroll = UniformListScrollHandle::new();
-            self.remote_ui.mark_loading_started();
+        if let Some((id, path)) = self.active.remote.forward_request() {
+            self.active.remote_ui.close_inline_input();
+            self.active.remote.inline_edit = None;
+            self.active.remote_ui.scroll = UniformListScrollHandle::new();
+            self.active.remote_ui.mark_loading_started();
             self.clear_filter_input(window, cx);
             self.focus_root(window, cx);
             self.send_list_dir(id, path, cx);
@@ -676,11 +682,11 @@ impl AppShell {
     }
 
     pub(crate) fn remote_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((id, path)) = self.remote.up_request() {
-            self.remote_ui.close_inline_input();
-            self.remote.inline_edit = None;
-            self.remote_ui.scroll = UniformListScrollHandle::new();
-            self.remote_ui.mark_loading_started();
+        if let Some((id, path)) = self.active.remote.up_request() {
+            self.active.remote_ui.close_inline_input();
+            self.active.remote.inline_edit = None;
+            self.active.remote_ui.scroll = UniformListScrollHandle::new();
+            self.active.remote_ui.mark_loading_started();
             self.clear_filter_input(window, cx);
             self.focus_root(window, cx);
             self.send_list_dir(id, path, cx);
@@ -688,48 +694,61 @@ impl AppShell {
     }
 
     pub(crate) fn remote_refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.remote_ui.close_inline_input();
-        self.remote.inline_edit = None;
+        self.active.remote_ui.close_inline_input();
+        self.active.remote.inline_edit = None;
         self.focus_root(window, cx);
         self.request_refresh(cx);
     }
 
     fn clear_filter_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.remote_ui.filter_input.read(cx).value().is_empty() {
-            self.remote_ui
+        if !self
+            .active
+            .remote_ui
+            .filter_input
+            .read(cx)
+            .value()
+            .is_empty()
+        {
+            self.active
+                .remote_ui
                 .filter_input
                 .update(cx, |state, cx| state.set_value("", window, cx));
         }
     }
 
     fn focus_root(&self, window: &mut Window, cx: &mut Context<Self>) {
+        // Background tabs' engine events must never steal the active tab's
+        // focus; their focus flags are consumed when they become active.
+        if self.background_poll {
+            return;
+        }
         window.focus(&self.root_focus, cx);
     }
 
     // -- path input ---------------------------------------------------------
 
     pub(crate) fn begin_path_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.remote_ui.path_editing {
+        if self.active.remote_ui.path_editing {
             return;
         }
-        self.remote_ui.close_inline_input();
-        self.remote.inline_edit = None;
-        self.remote_ui.path_editing = true;
-        self.remote_ui.path_error = None;
-        let current = self.remote.path.clone();
-        self.remote_ui.path_input.update(cx, |state, cx| {
+        self.active.remote_ui.close_inline_input();
+        self.active.remote.inline_edit = None;
+        self.active.remote_ui.path_editing = true;
+        self.active.remote_ui.path_error = None;
+        let current = self.active.remote.path.clone();
+        self.active.remote_ui.path_input.update(cx, |state, cx| {
             state.set_value(current, window, cx);
             state.select_all(window, cx);
         });
-        let handle = self.remote_ui.path_input.read(cx).focus_handle(cx);
+        let handle = self.active.remote_ui.path_input.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
         cx.notify();
     }
 
     pub(crate) fn cancel_path_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.remote_ui.path_editing || self.remote_ui.path_error.is_some() {
-            self.remote_ui.path_editing = false;
-            self.remote_ui.path_error = None;
+        if self.active.remote_ui.path_editing || self.active.remote_ui.path_error.is_some() {
+            self.active.remote_ui.path_editing = false;
+            self.active.remote_ui.path_error = None;
             self.focus_root(window, cx);
             cx.notify();
         }
@@ -743,8 +762,8 @@ impl AppShell {
     ) {
         match event {
             InputEvent::Change => {
-                if self.remote_ui.path_error.is_some() {
-                    self.remote_ui.path_error = None;
+                if self.active.remote_ui.path_error.is_some() {
+                    self.active.remote_ui.path_error = None;
                     cx.notify();
                 }
             }
@@ -754,30 +773,36 @@ impl AppShell {
     }
 
     fn submit_path_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = self.remote_ui.path_input.read(cx).value().to_string();
-        let target = match expand_path_input(&input, &self.remote.home_dir) {
+        let input = self
+            .active
+            .remote_ui
+            .path_input
+            .read(cx)
+            .value()
+            .to_string();
+        let target = match expand_path_input(&input, &self.active.remote.home_dir) {
             Ok(path) => path,
             Err(error) => {
                 let message = error.user_message().to_string();
-                self.remote_ui.path_error = Some(message.clone());
+                self.active.remote_ui.path_error = Some(message.clone());
                 self.toasts.push(ToastKind::Error, message, Instant::now());
                 cx.notify();
                 return;
             }
         };
-        if target == self.remote.path {
-            self.remote_ui.path_editing = false;
-            self.remote_ui.path_error = None;
+        if target == self.active.remote.path {
+            self.active.remote_ui.path_editing = false;
+            self.active.remote_ui.path_error = None;
             self.focus_root(window, cx);
             cx.notify();
             return;
         }
-        self.remote_ui.path_error = None;
-        let (request_id, path) = self.remote.probe_request(&target);
-        if !self.fs.send(FsCommand::ListDir { request_id, path }) {
-            self.remote.pending_list = None;
+        self.active.remote_ui.path_error = None;
+        let (request_id, path) = self.active.remote.probe_request(&target);
+        if !self.active.fs.send(FsCommand::ListDir { request_id, path }) {
+            self.active.remote.pending_list = None;
             let message = "文件服务不可用".to_string();
-            self.remote_ui.path_error = Some(message.clone());
+            self.active.remote_ui.path_error = Some(message.clone());
             self.toasts.push(ToastKind::Error, message, Instant::now());
         }
         cx.notify();
@@ -792,17 +817,23 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         if matches!(event, InputEvent::Change) {
-            let value = self.remote_ui.filter_input.read(cx).value().to_string();
-            if self.remote.filter != value {
-                self.remote.set_filter(&value);
+            let value = self
+                .active
+                .remote_ui
+                .filter_input
+                .read(cx)
+                .value()
+                .to_string();
+            if self.active.remote.filter != value {
+                self.active.remote.set_filter(&value);
                 cx.notify();
             }
         }
     }
 
     pub(crate) fn toggle_show_hidden(&mut self, cx: &mut Context<Self>) {
-        let show = !self.remote.show_hidden;
-        self.remote.set_show_hidden(show);
+        let show = !self.active.remote.show_hidden;
+        self.active.remote.set_show_hidden(show);
         if let Err(error) = self.settings.update(|settings| settings.show_hidden = show) {
             self.toasts.push(
                 ToastKind::Warning,
@@ -814,7 +845,7 @@ impl AppShell {
     }
 
     pub(crate) fn toggle_sort(&mut self, column: SortColumn, cx: &mut Context<Self>) {
-        let sort = self.remote.toggle_sort(column);
+        let sort = self.active.remote.toggle_sort(column);
         if let Err(error) = self.settings.update(|settings| settings.sort = sort) {
             self.toasts.push(
                 ToastKind::Warning,
@@ -826,12 +857,12 @@ impl AppShell {
     }
 
     fn finish_column_resize(&mut self, cx: &mut Context<Self>) {
-        let Some(origin) = self.remote_ui.column_resize.take() else {
+        let Some(origin) = self.active.remote_ui.column_resize.take() else {
             return;
         };
-        let current = origin.column.width(&self.remote.column_widths);
+        let current = origin.column.width(&self.active.remote.column_widths);
         if (current - origin.start_width).abs() > 0.01 {
-            let widths = self.remote.column_widths;
+            let widths = self.active.remote.column_widths;
             self.persist_column_widths(widths, cx);
         }
     }
@@ -853,7 +884,7 @@ impl AppShell {
     /// Current list scrollbar geometry, or `None` when the list fits without
     /// scrolling (or has not been laid out yet).
     fn current_scrollbar_geometry(&self) -> Option<ScrollbarGeometry> {
-        let state = self.remote_ui.scroll.0.borrow();
+        let state = self.active.remote_ui.scroll.0.borrow();
         let size = state.last_item_size?;
         scrollbar_geometry(
             f32::from(size.item.height),
@@ -863,7 +894,7 @@ impl AppShell {
     }
 
     fn set_list_scroll_offset(&mut self, offset: f32, cx: &mut Context<Self>) {
-        let state = self.remote_ui.scroll.0.borrow();
+        let state = self.active.remote_ui.scroll.0.borrow();
         state
             .base_handle
             .set_offset(point(px(0.), px(-offset.max(0.))));
@@ -888,7 +919,7 @@ impl AppShell {
         let Some(metrics) = self.current_scrollbar_geometry() else {
             return;
         };
-        self.remote_ui.scrollbar_drag = Some(ScrollbarDragOrigin {
+        self.active.remote_ui.scrollbar_drag = Some(ScrollbarDragOrigin {
             start_y: pointer_y,
             start_offset: metrics.offset,
             track_height: metrics.viewport,
@@ -899,7 +930,7 @@ impl AppShell {
     }
 
     pub(crate) fn drag_scrollbar_to(&mut self, pointer_y: f32, cx: &mut Context<Self>) {
-        let Some(origin) = self.remote_ui.scrollbar_drag else {
+        let Some(origin) = self.active.remote_ui.scrollbar_drag else {
             return;
         };
         let travel = (origin.track_height - origin.thumb_height).max(1.0);
@@ -915,7 +946,7 @@ impl AppShell {
     }
 
     pub(crate) fn finish_scrollbar_drag(&mut self, cx: &mut Context<Self>) {
-        if self.remote_ui.scrollbar_drag.take().is_some() {
+        if self.active.remote_ui.scrollbar_drag.take().is_some() {
             cx.notify();
         }
     }
@@ -931,21 +962,21 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.remote.inline_edit.is_some() {
+        if self.active.remote.inline_edit.is_some() {
             return;
         }
         self.focus_root(window, cx);
         if double_click
             && !ctrl
             && !shift
-            && let Some(entry) = self.remote.row_at(index).cloned()
+            && let Some(entry) = self.active.remote.row_at(index).cloned()
             && let Some(target) = entry.enter_path()
         {
             let target = target.to_string();
             self.remote_navigate_to(&target, window, cx);
             return;
         }
-        self.remote.click_row(index, ctrl, shift);
+        self.active.remote.click_row(index, ctrl, shift);
         cx.notify();
     }
 
@@ -957,15 +988,16 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.remote.inline_edit.is_some() {
+        if self.active.remote.inline_edit.is_some() {
             return;
         }
         let is_selected = self
+            .active
             .remote
             .row_at(index)
-            .is_some_and(|entry| self.remote.selection.contains(&entry.path));
+            .is_some_and(|entry| self.active.remote.selection.contains(&entry.path));
         if !is_selected {
-            self.remote.select_only_index(index);
+            self.active.remote.select_only_index(index);
         }
         self.focus_root(window, cx);
         self.open_file_menu(index, x, y, window, cx);
@@ -979,11 +1011,16 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(path) = self.remote.row_at(index).map(|entry| entry.path.clone()) else {
+        let Some(path) = self
+            .active
+            .remote
+            .row_at(index)
+            .map(|entry| entry.path.clone())
+        else {
             return;
         };
         self.focus_root(window, cx);
-        self.menu = Some(OpenMenu {
+        self.active.menu = Some(OpenMenu {
             kind: MenuKind::FileRow { path },
             x,
             y,
@@ -999,7 +1036,7 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         self.focus_root(window, cx);
-        self.menu = Some(OpenMenu {
+        self.active.menu = Some(OpenMenu {
             kind: MenuKind::Blank,
             x,
             y,
@@ -1008,8 +1045,8 @@ impl AppShell {
     }
 
     pub(crate) fn clear_remote_selection(&mut self, cx: &mut Context<Self>) {
-        if self.remote.selected_count() > 0 {
-            self.remote.clear_selection();
+        if self.active.remote.selected_count() > 0 {
+            self.active.remote.clear_selection();
             cx.notify();
         }
     }
@@ -1048,7 +1085,7 @@ impl AppShell {
         F: FnOnce() -> T + Send + 'static,
         Done: FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     {
-        if self.remote_ui.file_dialog_pending {
+        if self.active.remote_ui.file_dialog_pending {
             return;
         }
         let (tx, rx) = mpsc::channel::<T>();
@@ -1067,7 +1104,7 @@ impl AppShell {
             cx.notify();
             return;
         }
-        self.remote_ui.file_dialog_pending = true;
+        self.active.remote_ui.file_dialog_pending = true;
         cx.notify();
         let view = cx.entity();
         let mut done = Some(done);
@@ -1077,7 +1114,7 @@ impl AppShell {
                     Ok(value) => {
                         let _ = cx.update(|window, cx| {
                             view.update(cx, |this, cx| {
-                                this.remote_ui.file_dialog_pending = false;
+                                this.active.remote_ui.file_dialog_pending = false;
                                 if let Some(done) = done.take() {
                                     done(this, value, window, cx);
                                 }
@@ -1094,7 +1131,7 @@ impl AppShell {
                     Err(mpsc::TryRecvError::Disconnected) => {
                         let _ = cx.update(|_window, cx| {
                             view.update(cx, |this, cx| {
-                                this.remote_ui.file_dialog_pending = false;
+                                this.active.remote_ui.file_dialog_pending = false;
                                 cx.notify();
                             });
                         });
@@ -1107,7 +1144,7 @@ impl AppShell {
     }
 
     fn pick_upload_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.remote_ui.file_dialog_pending {
+        if self.active.remote_ui.file_dialog_pending {
             return;
         }
         let dialog = rfd::FileDialog::new()
@@ -1133,7 +1170,7 @@ impl AppShell {
     }
 
     fn pick_upload_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.remote_ui.file_dialog_pending {
+        if self.active.remote_ui.file_dialog_pending {
             return;
         }
         let dialog = rfd::FileDialog::new()
@@ -1161,7 +1198,7 @@ impl AppShell {
     }
 
     pub(crate) fn pick_download_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.remote_ui.file_dialog_pending || self.remote.selected_count() == 0 {
+        if self.active.remote_ui.file_dialog_pending || self.active.remote.selected_count() == 0 {
             return;
         }
         let mut dialog = rfd::FileDialog::new()
@@ -1173,7 +1210,7 @@ impl AppShell {
                 dialog = dialog.set_directory(path);
             }
         }
-        let count = self.remote.selected_count();
+        let count = self.active.remote.selected_count();
         self.run_native_dialog(
             window,
             cx,
@@ -1205,7 +1242,7 @@ impl AppShell {
     }
 
     pub(crate) fn download_to_downloads_folder(&mut self, cx: &mut Context<Self>) {
-        let count = self.remote.selected_count();
+        let count = self.active.remote.selected_count();
         if count == 0 {
             return;
         }
@@ -1238,6 +1275,7 @@ impl AppShell {
 
     pub(crate) fn copy_remote_path(&mut self, fallback_path: Option<&str>, cx: &mut Context<Self>) {
         let mut paths: Vec<String> = self
+            .active
             .remote
             .selected_entries()
             .into_iter()
@@ -1266,14 +1304,14 @@ impl AppShell {
     /// Esc handling when the remote view is active: closes the path input,
     /// inline editor, leaves the filter box, then clears the selection.
     pub(crate) fn remote_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !matches!(self.ui.screen, Screen::Remote(_)) {
+        if !matches!(self.active.ui.screen, Screen::Remote(_)) {
             return false;
         }
-        if self.remote_ui.path_editing {
+        if self.active.remote_ui.path_editing {
             self.cancel_path_edit(window, cx);
             return true;
         }
-        if self.remote.inline_edit.is_some() {
+        if self.active.remote.inline_edit.is_some() {
             self.cancel_inline_edit(window, cx);
             return true;
         }
@@ -1281,8 +1319,8 @@ impl AppShell {
             self.focus_root(window, cx);
             return true;
         }
-        if self.remote.selected_count() > 0 {
-            self.remote.clear_selection();
+        if self.active.remote.selected_count() > 0 {
+            self.active.remote.clear_selection();
             cx.notify();
             return true;
         }
@@ -1292,19 +1330,21 @@ impl AppShell {
     fn input_focused(&self, window: &Window, cx: &App) -> bool {
         let is_focused =
             |input: &Entity<InputState>| input.read(cx).focus_handle(cx).is_focused(window);
-        if self.remote_ui.path_editing {
+        if self.active.remote_ui.path_editing {
             return true;
         }
-        if let Some(input) = self.remote_ui.inline_input.as_ref()
+        if let Some(input) = self.active.remote_ui.inline_input.as_ref()
             && is_focused(input)
         {
             return true;
         }
-        is_focused(&self.remote_ui.filter_input) || is_focused(&self.remote_ui.path_input)
+        is_focused(&self.active.remote_ui.filter_input)
+            || is_focused(&self.active.remote_ui.path_input)
     }
 
     fn filter_focused(&self, window: &Window, cx: &App) -> bool {
-        self.remote_ui
+        self.active
+            .remote_ui
             .filter_input
             .read(cx)
             .focus_handle(cx)
@@ -1312,10 +1352,10 @@ impl AppShell {
     }
 
     fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.remote_ui.close_inline_input();
-        self.remote.inline_edit = None;
-        self.remote_ui.path_editing = false;
-        let handle = self.remote_ui.filter_input.read(cx).focus_handle(cx);
+        self.active.remote_ui.close_inline_input();
+        self.active.remote.inline_edit = None;
+        self.active.remote_ui.path_editing = false;
+        let handle = self.active.remote_ui.filter_input.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
         cx.notify();
     }
@@ -1327,14 +1367,14 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !matches!(self.ui.screen, Screen::Remote(_)) {
+        if !matches!(self.active.ui.screen, Screen::Remote(_)) {
             return false;
         }
-        if self.menu.is_some()
-            || self.dialog.is_some()
-            || self.ui.host_key.is_some()
-            || self.delete_confirm.is_some()
-            || self.remote_delete.is_some()
+        if self.active.menu.is_some()
+            || self.active.dialog.is_some()
+            || self.active.ui.host_key.is_some()
+            || self.active.delete_confirm.is_some()
+            || self.active.remote_delete.is_some()
         {
             return false;
         }
@@ -1353,7 +1393,7 @@ impl AppShell {
             self.focus_filter(window, cx);
             return true;
         }
-        if self.remote_ui.path_editing || self.remote.inline_edit.is_some() {
+        if self.active.remote_ui.path_editing || self.active.remote.inline_edit.is_some() {
             return false;
         }
         if self.input_focused(window, cx) {
@@ -1374,7 +1414,7 @@ impl AppShell {
                 true
             }
             "enter" if plain => {
-                if let Some(entry) = self.remote.selected_single()
+                if let Some(entry) = self.active.remote.selected_single()
                     && let Some(target) = entry.enter_path()
                 {
                     let target = target.to_string();
@@ -1399,7 +1439,7 @@ impl AppShell {
                 true
             }
             "a" if ctrl => {
-                self.remote.select_all_visible();
+                self.active.remote.select_all_visible();
                 cx.notify();
                 true
             }
@@ -1422,13 +1462,15 @@ impl AppShell {
     // -- file operations ----------------------------------------------------
 
     pub(crate) fn start_new_folder(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.remote.pending_new_folder.is_some() || self.remote.inline_edit.is_some() {
+        if self.active.remote.pending_new_folder.is_some()
+            || self.active.remote.inline_edit.is_some()
+        {
             return;
         }
-        let request_id = self.remote.next_id();
-        if !self.fs.send(FsCommand::CreateFolder {
+        let request_id = self.active.remote.next_id();
+        if !self.active.fs.send(FsCommand::CreateFolder {
             request_id,
-            parent: self.remote.path.clone(),
+            parent: self.active.remote.path.clone(),
             name: "新建文件夹".to_string(),
         }) {
             self.toasts.push(
@@ -1439,18 +1481,18 @@ impl AppShell {
             cx.notify();
             return;
         }
-        self.remote.pending_new_folder = Some(request_id);
+        self.active.remote.pending_new_folder = Some(request_id);
         cx.notify();
     }
 
     pub(crate) fn begin_rename_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.remote.inline_edit.is_some() {
+        if self.active.remote.inline_edit.is_some() {
             return;
         }
-        let Some(entry) = self.remote.selected_single() else {
+        let Some(entry) = self.active.remote.selected_single() else {
             return;
         };
-        let parent = self.remote.path.clone();
+        let parent = self.active.remote.path.clone();
         self.start_inline_edit(
             InlineEditKind::Rename,
             &parent,
@@ -1470,16 +1512,19 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.remote_ui.close_inline_input();
+        self.active.remote_ui.close_inline_input();
         let value: SharedString = name.to_string().into();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
-        let subscription = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
-            this.on_inline_input_event(event, window, cx)
+        let tab_id = self.active.id;
+        let subscription = cx.subscribe_in(&input, window, move |this, _, event, window, cx| {
+            if this.active.id == tab_id {
+                this.on_inline_input_event(event, window, cx)
+            }
         });
-        self.remote_ui.inline_input = Some(input);
-        self.remote_ui.inline_subscription = Some(subscription);
-        self.remote_ui.inline_focus_pending = true;
-        self.remote.inline_edit = Some(InlineEdit {
+        self.active.remote_ui.inline_input = Some(input);
+        self.active.remote_ui.inline_subscription = Some(subscription);
+        self.active.remote_ui.inline_focus_pending = true;
+        self.active.remote.inline_edit = Some(InlineEdit {
             kind,
             parent: parent.to_string(),
             original_path: path.to_string(),
@@ -1499,7 +1544,7 @@ impl AppShell {
     ) {
         match event {
             InputEvent::Change => {
-                if let Some(edit) = self.remote.inline_edit.as_mut()
+                if let Some(edit) = self.active.remote.inline_edit.as_mut()
                     && edit.error.is_some()
                 {
                     edit.error = None;
@@ -1512,13 +1557,13 @@ impl AppShell {
     }
 
     pub(crate) fn confirm_inline_edit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some(edit) = self.remote.inline_edit.as_ref() else {
+        let Some(edit) = self.active.remote.inline_edit.as_ref() else {
             return;
         };
         if edit.pending {
             return;
         }
-        let Some(input) = self.remote_ui.inline_input.as_ref() else {
+        let Some(input) = self.active.remote_ui.inline_input.as_ref() else {
             self.cancel_inline_edit(_window, cx);
             return;
         };
@@ -1528,7 +1573,7 @@ impl AppShell {
             return;
         }
         if let Err(error) = validate_entry_name(&name) {
-            if let Some(edit) = self.remote.inline_edit.as_mut() {
+            if let Some(edit) = self.active.remote.inline_edit.as_mut() {
                 edit.error = Some(error.user_message());
             }
             cx.notify();
@@ -1536,19 +1581,19 @@ impl AppShell {
         }
         let from = edit.original_path.clone();
         let to = join_remote(&edit.parent, &name);
-        let request_id = self.remote.next_id();
-        if !self.fs.send(FsCommand::Rename {
+        let request_id = self.active.remote.next_id();
+        if !self.active.fs.send(FsCommand::Rename {
             request_id,
             from,
             to,
         }) {
-            if let Some(edit) = self.remote.inline_edit.as_mut() {
+            if let Some(edit) = self.active.remote.inline_edit.as_mut() {
                 edit.error = Some("重命名失败：文件服务不可用".to_string());
             }
             cx.notify();
             return;
         }
-        if let Some(edit) = self.remote.inline_edit.as_mut() {
+        if let Some(edit) = self.active.remote.inline_edit.as_mut() {
             edit.request_id = Some(request_id);
             edit.pending = true;
             edit.error = None;
@@ -1557,40 +1602,40 @@ impl AppShell {
     }
 
     pub(crate) fn cancel_inline_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.remote_ui.close_inline_input();
-        if self.remote.inline_edit.take().is_some() {
+        self.active.remote_ui.close_inline_input();
+        if self.active.remote.inline_edit.take().is_some() {
             self.focus_root(window, cx);
             cx.notify();
         }
     }
 
     pub(crate) fn request_delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.remote_delete.is_some() || self.remote.inline_edit.is_some() {
+        if self.active.remote_delete.is_some() || self.active.remote.inline_edit.is_some() {
             return;
         }
-        let entries = self.remote.selected_entries();
+        let entries = self.active.remote.selected_entries();
         if entries.is_empty() {
             return;
         }
         self.focus_root(window, cx);
-        self.remote_delete = Some(RemoteDeleteConfirm { entries });
-        self.delete_focus_pending = true;
+        self.active.remote_delete = Some(RemoteDeleteConfirm { entries });
+        self.active.delete_focus_pending = true;
         cx.notify();
     }
 
     pub(crate) fn cancel_remote_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.remote_delete.take().is_some() {
-            self.delete_focus_pending = false;
+        if self.active.remote_delete.take().is_some() {
+            self.active.delete_focus_pending = false;
             self.focus_root(window, cx);
             cx.notify();
         }
     }
 
     pub(crate) fn confirm_remote_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(confirm) = self.remote_delete.take() else {
+        let Some(confirm) = self.active.remote_delete.take() else {
             return;
         };
-        self.delete_focus_pending = false;
+        self.active.delete_focus_pending = false;
         self.focus_root(window, cx);
         let paths: Vec<String> = confirm
             .entries
@@ -1600,14 +1645,14 @@ impl AppShell {
         if paths.is_empty() {
             return;
         }
-        self.remote.deleting = paths.iter().cloned().collect();
-        self.remote.delete_paths = paths.clone();
-        self.remote.delete_failures.clear();
-        self.remote.deleted_count = 0;
-        let request_id = self.remote.next_id();
-        if !self.fs.send(FsCommand::Delete { request_id, paths }) {
-            self.remote.deleting.clear();
-            self.remote.delete_paths.clear();
+        self.active.remote.deleting = paths.iter().cloned().collect();
+        self.active.remote.delete_paths = paths.clone();
+        self.active.remote.delete_failures.clear();
+        self.active.remote.deleted_count = 0;
+        let request_id = self.active.remote.next_id();
+        if !self.active.fs.send(FsCommand::Delete { request_id, paths }) {
+            self.active.remote.deleting.clear();
+            self.active.remote.delete_paths.clear();
             self.toasts.push(
                 ToastKind::Error,
                 "删除失败：文件服务不可用".to_string(),
@@ -1616,7 +1661,7 @@ impl AppShell {
             cx.notify();
             return;
         }
-        self.remote.pending_delete = Some(request_id);
+        self.active.remote.pending_delete = Some(request_id);
         cx.notify();
     }
 }
@@ -1835,13 +1880,17 @@ impl AppShell {
     /// Remote top bar (design 02, 48 px, #F3F3F3): navigation buttons, the
     /// breadcrumb / path-input bar, the filter box and the connection pill.
     pub(crate) fn render_remote_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut bar = TitleBar::new()
+        let mut bar = h_flex()
+            .id("remote-top-bar")
+            .w_full()
             .h(px(REMOTE_TOP_BAR_HEIGHT))
+            .flex_shrink_0()
             .pl(px(8.))
             .bg(rgb(BAR_BG))
+            .border_b_1()
             .border_color(rgb(BORDER));
 
-        if let Screen::Remote(session) = &self.ui.screen {
+        if let Screen::Remote(session) = &self.active.ui.screen {
             let view = cx.entity();
             let nav = h_flex()
                 .items_center()
@@ -1850,21 +1899,21 @@ impl AppShell {
                     view.clone(),
                     "remote-nav-back",
                     IconName::ArrowLeft,
-                    self.remote.can_back(),
+                    self.active.remote.can_back(),
                     NavAction::Back,
                 ))
                 .child(nav_button(
                     view.clone(),
                     "remote-nav-forward",
                     IconName::ArrowRight,
-                    self.remote.can_forward(),
+                    self.active.remote.can_forward(),
                     NavAction::Forward,
                 ))
                 .child(nav_button(
                     view.clone(),
                     "remote-nav-up",
                     IconName::ArrowUp,
-                    self.remote.can_up(),
+                    self.active.remote.can_up(),
                     NavAction::Up,
                 ))
                 .child(nav_button(
@@ -1875,9 +1924,9 @@ impl AppShell {
                     NavAction::Refresh,
                 ));
 
-            let path_bar: AnyElement = if self.remote_ui.path_editing {
-                let error = self.remote_ui.path_error.is_some();
-                let input = Input::new(&self.remote_ui.path_input)
+            let path_bar: AnyElement = if self.active.remote_ui.path_editing {
+                let error = self.active.remote_ui.path_error.is_some();
+                let input = Input::new(&self.active.remote_ui.path_input)
                     .id("remote-path-input")
                     .w_full()
                     .rounded(px(4.))
@@ -1906,8 +1955,8 @@ impl AppShell {
                     .into_any_element()
             } else {
                 let bar_view = view.clone();
-                let crumbs = breadcrumbs(&self.remote.path, &self.remote.home_dir);
-                let home_path = self.remote.home_dir.clone();
+                let crumbs = breadcrumbs(&self.active.remote.path, &self.active.remote.home_dir);
+                let home_path = self.active.remote.home_dir.clone();
                 let mut children: Vec<AnyElement> = Vec::new();
                 for (index, crumb) in crumbs.iter().enumerate() {
                     if index > 0 {
@@ -2013,7 +2062,7 @@ impl AppShell {
                     }
                 }))
                 .child({
-                    let input = Input::new(&self.remote_ui.filter_input)
+                    let input = Input::new(&self.active.remote_ui.filter_input)
                         .id("remote-filter-input")
                         .w_full()
                         .rounded(px(16.))
@@ -2031,7 +2080,7 @@ impl AppShell {
                 });
             let _ = view_filter;
 
-            let disconnecting = self.ui.state == ConnectionState::Disconnecting;
+            let disconnecting = self.active.ui.state == ConnectionState::Disconnecting;
             let (dot_color, pill_label) = if disconnecting {
                 (TEXT_DISABLED, "正在断开…".to_string())
             } else {
@@ -2097,13 +2146,13 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        if self.remote_ui.focus_root_pending {
-            self.remote_ui.focus_root_pending = false;
+        if self.active.remote_ui.focus_root_pending {
+            self.active.remote_ui.focus_root_pending = false;
             window.focus(&self.root_focus, cx);
         }
-        if self.remote_ui.inline_focus_pending {
-            self.remote_ui.inline_focus_pending = false;
-            if let Some(input) = self.remote_ui.inline_input.clone() {
+        if self.active.remote_ui.inline_focus_pending {
+            self.active.remote_ui.inline_focus_pending = false;
+            if let Some(input) = self.active.remote_ui.inline_input.clone() {
                 let handle = input.read(cx).focus_handle(cx);
                 window.on_next_frame(move |window, cx| {
                     window.focus(&handle, cx);
@@ -2111,7 +2160,7 @@ impl AppShell {
                 });
             }
         }
-        let Screen::Remote(session) = &self.ui.screen else {
+        let Screen::Remote(session) = &self.active.ui.screen else {
             return div();
         };
         let session = session.clone();
@@ -2119,14 +2168,15 @@ impl AppShell {
         let view = cx.entity();
 
         // ---- left navigation (208 px, #F7F7F7) -----------------------------
-        let home_target = self.remote.home_dir.clone();
-        let home_selected = self.remote.is_home()
-            || (self.remote.home_dir != "/"
+        let home_target = self.active.remote.home_dir.clone();
+        let home_selected = self.active.remote.is_home()
+            || (self.active.remote.home_dir != "/"
                 && self
+                    .active
                     .remote
                     .path
-                    .starts_with(&format!("{}/", self.remote.home_dir)));
-        let root_selected = self.remote.is_root();
+                    .starts_with(&format!("{}/", self.active.remote.home_dir)));
+        let root_selected = self.active.remote.is_root();
         let sidebar = v_flex()
             .w(px(NAV_WIDTH))
             .h_full()
@@ -2193,7 +2243,7 @@ impl AppShell {
             .h_full()
             .bg(rgb(WHITE))
             .child(self.render_remote_toolbar(cx));
-        if let Some(edit) = self.remote.inline_edit.as_ref()
+        if let Some(edit) = self.active.remote.inline_edit.as_ref()
             && let Some(error) = edit.error.as_ref()
         {
             main = main.child(
@@ -2221,7 +2271,7 @@ impl AppShell {
                     ),
             );
         }
-        if let Some(error) = self.remote.inline_edit.as_ref().and_then(|e| {
+        if let Some(error) = self.active.remote.inline_edit.as_ref().and_then(|e| {
             if e.pending {
                 Some(match e.kind {
                     crate::ui::files::InlineEditKind::NewFolder => "正在重命名新建文件夹…",
@@ -2256,8 +2306,8 @@ impl AppShell {
 
     fn render_remote_toolbar(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let view = cx.entity();
-        let selected = self.remote.selected_count();
-        let uploading = self.remote_ui.file_dialog_pending;
+        let selected = self.active.remote.selected_count();
+        let uploading = self.active.remote_ui.file_dialog_pending;
         h_flex()
             .id("remote-toolbar")
             .h(px(REMOTE_TOOLBAR_HEIGHT))
@@ -2299,7 +2349,7 @@ impl AppShell {
                 Icon::new(ExtraIcon::FolderPlus),
                 "新建文件夹",
                 RemoteToolbarAction::NewFolder,
-                self.remote.pending_new_folder.is_none(),
+                self.active.remote.pending_new_folder.is_none(),
                 false,
             ))
             .child(toolbar_button(
@@ -2325,7 +2375,7 @@ impl AppShell {
                     checkbox(
                         "remote-show-hidden",
                         "显示隐藏文件",
-                        self.remote.show_hidden,
+                        self.active.remote.show_hidden,
                     )
                     .on_click({
                         let view = view.clone();
@@ -2339,8 +2389,8 @@ impl AppShell {
 
     fn render_file_header(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let view = cx.entity();
-        let sort = self.remote.sort;
-        let widths = self.remote.column_widths;
+        let sort = self.active.remote.sort;
+        let widths = self.active.remote.column_widths;
         let mut header = h_flex()
             .id("remote-file-header")
             .w_full()
@@ -2354,8 +2404,8 @@ impl AppShell {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    if let Some(origin) = this.remote_ui.column_resize.take() {
-                        let widths = this.remote.column_widths;
+                    if let Some(origin) = this.active.remote_ui.column_resize.take() {
+                        let widths = this.active.remote.column_widths;
                         let _ = origin;
                         this.persist_column_widths(widths, cx);
                     }
@@ -2363,14 +2413,15 @@ impl AppShell {
             )
             .on_drag_move(cx.listener(
                 |this, event: &DragMoveEvent<ColumnResizeDrag>, _window, cx| {
-                    let Some(origin) = this.remote_ui.column_resize else {
+                    let Some(origin) = this.active.remote_ui.column_resize else {
                         return;
                     };
                     if event.drag(cx).0 != origin.column {
                         return;
                     }
                     let delta = f32::from(event.event.position.x) - origin.start_x;
-                    this.remote
+                    this.active
+                        .remote
                         .set_column_width(origin.column, origin.start_width + delta);
                     cx.notify();
                 },
@@ -2447,9 +2498,9 @@ impl AppShell {
                     cx.listener(move |this, event: &MouseDownEvent, _window, _cx| {
                         let _ = sort_click_guard;
                         let start_width = resize_col
-                            .width(&this.remote.column_widths)
+                            .width(&this.active.remote.column_widths)
                             .clamp(MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH);
-                        this.remote_ui.column_resize = Some(ColumnResizeOrigin {
+                        this.active.remote_ui.column_resize = Some(ColumnResizeOrigin {
                             column: resize_col,
                             start_x: f32::from(event.position.x),
                             start_width,
@@ -2494,8 +2545,8 @@ impl AppShell {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     window.focus(&this.root_focus, cx);
-                    this.remote_ui.close_inline_input();
-                    this.remote.inline_edit = None;
+                    this.active.remote_ui.close_inline_input();
+                    this.active.remote.inline_edit = None;
                     this.clear_remote_selection(cx);
                     cx.notify();
                 }),
@@ -2509,7 +2560,7 @@ impl AppShell {
             )
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<ScrollbarDrag>, _window, cx| {
-                    if this.remote_ui.scrollbar_drag.is_some() {
+                    if this.active.remote_ui.scrollbar_drag.is_some() {
                         this.drag_scrollbar_to(f32::from(event.event.position.y), cx);
                     }
                 }),
@@ -2519,9 +2570,9 @@ impl AppShell {
                 cx.listener(|this, _, _, cx| this.finish_scrollbar_drag(cx)),
             );
 
-        if self.remote.loading && !self.remote.loaded_once {
+        if self.active.remote.loading && !self.active.remote.loaded_once {
             return area.child(v_flex().size_full().items_center().justify_center().when(
-                self.remote_ui.loading_spinner_shown,
+                self.active.remote_ui.loading_spinner_shown,
                 |el| {
                     el.child(
                         h_flex()
@@ -2543,44 +2594,45 @@ impl AppShell {
             ));
         }
 
-        if let Some(error) = self.remote.load_error.clone() {
+        if let Some(error) = self.active.remote.load_error.clone() {
             return area.child(self.render_list_error_state(&error, &view, cx));
         }
 
-        if self.remote.loaded_once && self.remote.visible.is_empty() {
-            if self.remote.has_filter() {
+        if self.active.remote.loaded_once && self.active.remote.visible.is_empty() {
+            if self.active.remote.has_filter() {
                 return area.child(self.render_filter_empty_state(&view, cx));
             }
             return area.child(self.render_empty_state(&view, cx));
         }
 
-        let count = self.remote.visible_len();
-        let scroll = self.remote_ui.scroll.clone();
+        let count = self.active.remote.visible_len();
+        let scroll = self.active.remote_ui.scroll.clone();
         let row_view = view.clone();
         let row_mono = mono.clone();
         let list = uniform_list("remote-file-list", count, move |range, _window, cx| {
             let mut rows: Vec<AnyElement> = Vec::with_capacity(range.len());
             for index in range {
                 let this = row_view.read(cx);
-                let Some(entry) = this.remote.visible.get(index).cloned() else {
+                let Some(entry) = this.active.remote.visible.get(index).cloned() else {
                     continue;
                 };
-                let selected = this.remote.selection.contains(&entry.path);
-                let deleting = this.remote.deleting.contains(&entry.path);
+                let selected = this.active.remote.selection.contains(&entry.path);
+                let deleting = this.active.remote.deleting.contains(&entry.path);
                 let editing = this
+                    .active
                     .remote
                     .inline_edit
                     .as_ref()
                     .filter(|edit| edit.original_path == entry.path)
                     .and_then(|edit| {
-                        let input = this.remote_ui.inline_input.clone()?;
+                        let input = this.active.remote_ui.inline_input.clone()?;
                         Some(InlineRowEdit {
                             input,
                             pending: edit.pending,
                             error: edit.error.is_some(),
                         })
                     });
-                let widths = this.remote.column_widths;
+                let widths = this.active.remote.column_widths;
                 rows.push(build_file_row(
                     row_view.clone(),
                     index,
@@ -2602,9 +2654,10 @@ impl AppShell {
             .id("remote-list-content")
             .relative()
             .size_full()
-            .when(self.remote.loading && self.remote.loaded_once, |el| {
-                el.opacity(0.55)
-            })
+            .when(
+                self.active.remote.loading && self.active.remote.loaded_once,
+                |el| el.opacity(0.55),
+            )
             .child(list);
         let area = area.child(content);
         match self.render_remote_scrollbar(cx) {
@@ -2617,7 +2670,7 @@ impl AppShell {
     fn render_remote_scrollbar(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let metrics = self.current_scrollbar_geometry()?;
         let view = cx.entity();
-        let dragging = self.remote_ui.scrollbar_drag.is_some();
+        let dragging = self.active.remote_ui.scrollbar_drag.is_some();
         let thumb_size = if dragging {
             SCROLLBAR_THUMB_WIDTH_ACTIVE
         } else {
@@ -2766,7 +2819,7 @@ impl AppShell {
     }
 
     fn render_filter_empty_state(&self, view: &Entity<AppShell>, _cx: &mut Context<Self>) -> Div {
-        let filter = self.remote.filter.trim().to_string();
+        let filter = self.active.remote.filter.trim().to_string();
         v_flex()
             .size_full()
             .items_center()
@@ -2807,10 +2860,11 @@ impl AppShell {
                 "清除过滤",
                 false,
                 move |this, window, cx| {
-                    this.remote_ui
+                    this.active
+                        .remote_ui
                         .filter_input
                         .update(cx, |state, cx| state.set_value("", window, cx));
-                    this.remote.set_filter("");
+                    this.active.remote.set_filter("");
                     cx.notify();
                 },
             )))
@@ -2819,7 +2873,7 @@ impl AppShell {
                     .mt(px(12.))
                     .text_size(px(12.))
                     .text_color(rgb(TEXT_MUTED))
-                    .child(match_count(&self.remote)),
+                    .child(match_count(&self.active.remote)),
             )
     }
 
@@ -2860,7 +2914,7 @@ impl AppShell {
                     error.user_message(),
                 ),
             };
-        let can_up = self.remote.can_up();
+        let can_up = self.active.remote.can_up();
         let view_retry = view.clone();
         let retry = state_button(
             view.clone(),

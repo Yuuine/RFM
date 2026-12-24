@@ -18,11 +18,15 @@
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::Mutex;
 
 use russh::keys::known_hosts::known_host_keys_path;
 use russh::keys::ssh_key::{HashAlg, PublicKey};
 
 use crate::config::write_atomic;
+
+/// Serializes read-modify-write updates from all tabs' SSH workers.
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 /// OpenSSH-style SHA-256 fingerprint, e.g. `SHA256:Nh0Me49Zh9...`
 /// (`SHA256:` + 43 base64 characters without padding).
@@ -97,6 +101,7 @@ pub fn lookup(
 /// Existing lines are preserved; the new entry is appended and the file is
 /// written atomically (`<name>.tmp` + rename).
 pub fn learn(path: &Path, host: &str, port: u16, key: &PublicKey) -> Result<(), String> {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let entry = format_entry(host, port, key)?;
     let mut content = read_existing(path)?;
     if !content.is_empty() && !content.ends_with('\n') {
@@ -114,6 +119,7 @@ pub fn learn(path: &Path, host: &str, port: u16, key: &PublicKey) -> Result<(), 
 /// Entries of other hosts, comments and blank lines are preserved. The update
 /// is a single atomic write; on failure the previous record stays intact.
 pub fn replace(path: &Path, host: &str, port: u16, key: &PublicKey) -> Result<(), String> {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let entry = format_entry(host, port, key)?;
     let target = host_field(host, port);
     let existing = read_existing(path)?;

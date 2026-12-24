@@ -8,7 +8,8 @@
 //! * [`home`]: 01-home connection list and top bar;
 //! * [`connect_dialog`]: 05a/05b new / edit connection dialog;
 //! * [`hostkey`]: 06/06b host-key confirmation and changed-key warning;
-//! * [`remote`]: 02-remote-view shell (top bar, navigation, status bar);
+//! * [`tabs`]: multi-tab window support (per-tab slot, tab bar, shortcuts);
+//! * [`remote`]: 02-remote-view shell (top bar, navigation, list);
 //! * [`overlays`]: toasts (11), context menus (13) and delete confirmation.
 //!
 //! The controller (`AppShell` in `crate::app`) owns the state; the view
@@ -23,4 +24,5 @@ pub mod overlays;
 pub mod palette;
 pub mod remote;
 pub mod state;
+pub mod tabs;
 pub mod widgets;

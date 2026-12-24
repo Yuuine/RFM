@@ -76,8 +76,6 @@ pub const OVERLAY: u32 = 0x00000033;
 pub const WINDOW_WIDTH: f32 = 1120.0;
 /// Window design height.
 pub const WINDOW_HEIGHT: f32 = 720.0;
-/// Home top bar height (design 01).
-pub const HOME_TOP_BAR_HEIGHT: f32 = 56.0;
 /// Remote view top bar height (design 02 / 设计规范: 顶栏 48).
 pub const REMOTE_TOP_BAR_HEIGHT: f32 = 48.0;
 /// Remote view left navigation width (设计规范: 导航栏 208).
