@@ -72,9 +72,13 @@ impl AppShell {
                 .child(empty_state(&view));
         }
 
-        let cards = profiles
-            .iter()
-            .map(|profile| profile_card(profile, pending.as_ref(), offset, &view));
+        let last_profile_id = self.settings.settings().last_profile_id.clone();
+        let cards = profiles.iter().map(|profile| {
+            let highlighted = last_profile_id
+                .as_deref()
+                .is_some_and(|id| id == profile.id.as_str());
+            profile_card(profile, pending.as_ref(), offset, highlighted, &view)
+        });
         page.items_center().child(
             v_flex()
                 .w(px(640.))
@@ -196,6 +200,7 @@ fn profile_card(
     profile: &Profile,
     pending: Option<&PendingConnect>,
     offset: i64,
+    highlighted: bool,
     view: &Entity<AppShell>,
 ) -> Stateful<Div> {
     let id = profile.id.clone();
@@ -369,9 +374,9 @@ fn profile_card(
         .px(px(16.))
         .items_center()
         .rounded(px(8.))
-        .bg(rgb(WHITE))
+        .bg(rgb(if highlighted { 0xF5FAFE } else { WHITE }))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(if highlighted { PRIMARY } else { BORDER }))
         .hover(|s| s.border_color(rgb(CARD_HOVER_BORDER)).shadow_sm())
         .on_click(move |event: &ClickEvent, window, cx| {
             let double_click = matches!(

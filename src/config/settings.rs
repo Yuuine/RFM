@@ -17,7 +17,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::config::Clock;
 use crate::config::paths as path_util;
-use crate::config::store::{StoreNotice, write_atomic};
+use crate::config::store::{ConfigProblem, StoreNotice, write_atomic};
 
 /// Current `settings.json` format version.
 pub const SETTINGS_FORMAT_VERSION: u32 = 1;
@@ -76,6 +76,15 @@ where
 {
     let value = Option::<String>::deserialize(deserializer)?;
     Ok(value.as_deref().map(DrawerPage::parse).unwrap_or_default())
+}
+
+fn sanitize_window(window: Option<WindowGeometry>) -> Option<WindowGeometry> {
+    window.and_then(WindowGeometry::sanitized)
+}
+
+fn sanitize_last_profile_id(id: Option<String>) -> Option<String> {
+    id.map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
 }
 
 pub(crate) fn sanitize_drawer_height(height: f32) -> f32 {
@@ -192,6 +201,77 @@ impl ColumnWidths {
     }
 }
 
+/// Smallest accepted main-window width / height (logical pixels).
+pub const MIN_WINDOW_WIDTH: f32 = 720.0;
+/// Smallest accepted main-window height.
+pub const MIN_WINDOW_HEIGHT: f32 = 480.0;
+/// Largest accepted main-window width / height.
+pub const MAX_WINDOW_SIZE: f32 = 10_000.0;
+/// Minimum horizontal overlap with a display for a restored window position
+/// to be considered visible.
+pub const MIN_VISIBLE_OVERLAP_WIDTH: f32 = 160.0;
+/// Minimum vertical overlap with a display for a restored window position to
+/// be considered visible.
+pub const MIN_VISIBLE_OVERLAP_HEIGHT: f32 = 80.0;
+
+/// Persisted main-window geometry (logical pixels).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowGeometry {
+    /// Left edge in screen coordinates.
+    pub x: f32,
+    /// Top edge in screen coordinates.
+    pub y: f32,
+    /// Restored/current window width.
+    pub width: f32,
+    /// Restored/current window height.
+    pub height: f32,
+    /// Whether the window was maximized (the bounds above are then the
+    /// restore size).
+    pub maximized: bool,
+}
+
+impl Default for WindowGeometry {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            width: 1120.0,
+            height: 720.0,
+            maximized: false,
+        }
+    }
+}
+
+impl WindowGeometry {
+    /// Validates the fields: finite coordinates and a sane window size.
+    /// Returns `None` for invalid/absurd values so the caller falls back to
+    /// the centered 1120×720 default.
+    pub fn sanitized(self) -> Option<Self> {
+        let finite = self.x.is_finite()
+            && self.y.is_finite()
+            && self.width.is_finite()
+            && self.height.is_finite();
+        let in_range = self.width >= MIN_WINDOW_WIDTH
+            && self.height >= MIN_WINDOW_HEIGHT
+            && self.width <= MAX_WINDOW_SIZE
+            && self.height <= MAX_WINDOW_SIZE
+            && self.x.abs() <= 100_000.0
+            && self.y.abs() <= 100_000.0;
+        (finite && in_range).then_some(self)
+    }
+
+    /// `true` when the window intersects at least one visible screen area
+    /// (`(x, y, width, height)` tuples) enough to keep its title bar usable.
+    pub fn visible_on(&self, screens: &[(f32, f32, f32, f32)]) -> bool {
+        screens.iter().any(|&(sx, sy, sw, sh)| {
+            let overlap_w = (self.x + self.width).min(sx + sw) - self.x.max(sx);
+            let overlap_h = (self.y + self.height).min(sy + sh) - self.y.max(sy);
+            overlap_w >= MIN_VISIBLE_OVERLAP_WIDTH && overlap_h >= MIN_VISIBLE_OVERLAP_HEIGHT
+        })
+    }
+}
+
 /// Persisted preferences document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -206,14 +286,17 @@ pub struct Settings {
     pub column_widths: ColumnWidths,
     /// Directory last picked in the download dialog.
     pub last_download_dir: Option<String>,
-    /// Whether the shared bottom drawer is open.
-    pub bottom_drawer_open: bool,
     /// Shared bottom drawer content height (including its tab bar, excluding
     /// the status bar), in px.
     pub bottom_drawer_height: f32,
     /// Active page of the shared bottom drawer (`transfer` / `log`).
     #[serde(default, deserialize_with = "deserialize_drawer_page")]
     pub bottom_drawer_page: DrawerPage,
+    /// Last main-window position/size/maximized state (`None` = default).
+    pub window: Option<WindowGeometry>,
+    /// Last successfully connected profile id; highlighted on the home list
+    /// at startup but never connected automatically.
+    pub last_profile_id: Option<String>,
 }
 
 impl Default for Settings {
@@ -224,9 +307,10 @@ impl Default for Settings {
             sort: SortPreference::default(),
             column_widths: ColumnWidths::default(),
             last_download_dir: None,
-            bottom_drawer_open: false,
             bottom_drawer_height: DEFAULT_DRAWER_HEIGHT,
             bottom_drawer_page: DrawerPage::Transfer,
+            window: None,
+            last_profile_id: None,
         }
     }
 }
@@ -314,6 +398,8 @@ impl SettingsStore {
                     .filter(|dir| !dir.trim().is_empty());
                 settings.bottom_drawer_height =
                     sanitize_drawer_height(settings.bottom_drawer_height);
+                settings.window = sanitize_window(settings.window);
+                settings.last_profile_id = sanitize_last_profile_id(settings.last_profile_id);
                 let store = Self {
                     path,
                     settings,
@@ -343,6 +429,23 @@ impl SettingsStore {
         }
     }
 
+    /// Read-only startup validation for `settings.json` (M4-3).
+    ///
+    /// Returns `None` when the file is missing or a supported document, and
+    /// `Some` when it exists but cannot be read, parsed, or has an unsupported
+    /// version. Nothing is backed up, overwritten or renamed here.
+    pub fn inspect(path: &Path, unix_secs: u64) -> Option<ConfigProblem> {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(_) => return Some(ConfigProblem::preview(path, unix_secs)),
+        };
+        match serde_json::from_slice::<Settings>(&bytes) {
+            Ok(settings) if settings.version == SETTINGS_FORMAT_VERSION => None,
+            _ => Some(ConfigProblem::preview(path, unix_secs)),
+        }
+    }
+
     /// Path of the `settings.json` file.
     pub fn path(&self) -> &Path {
         &self.path
@@ -365,6 +468,8 @@ impl SettingsStore {
             .take()
             .filter(|dir| !dir.trim().is_empty());
         next.bottom_drawer_height = sanitize_drawer_height(next.bottom_drawer_height);
+        next.window = sanitize_window(next.window);
+        next.last_profile_id = sanitize_last_profile_id(next.last_profile_id);
         let bytes = serde_json::to_vec_pretty(&next)
             .map_err(|error| SettingsError::Serialize(error.to_string()))?;
         write_atomic(&self.path, &bytes).map_err(|source| SettingsError::Io {
@@ -640,19 +745,18 @@ mod tests {
         .unwrap();
         let (mut store, notice) = SettingsStore::open(dir.path(), fixed_clock());
         assert!(notice.is_none());
-        assert!(store.settings().bottom_drawer_open);
         assert_eq!(store.settings().bottom_drawer_height, MIN_DRAWER_HEIGHT);
         assert_eq!(store.settings().bottom_drawer_page, DrawerPage::Transfer);
         store
             .update(|settings| {
-                settings.bottom_drawer_open = false;
                 settings.bottom_drawer_height = 5000.0;
                 settings.bottom_drawer_page = DrawerPage::Log;
             })
             .unwrap();
+        let written = fs::read_to_string(dir.path()).unwrap();
+        assert!(!written.contains("bottom_drawer_open"));
         let (reopened, notice) = SettingsStore::open(dir.path(), fixed_clock());
         assert!(notice.is_none());
-        assert!(!reopened.settings().bottom_drawer_open);
         assert_eq!(reopened.settings().bottom_drawer_height, MAX_DRAWER_HEIGHT);
         assert_eq!(reopened.settings().bottom_drawer_page, DrawerPage::Log);
     }
@@ -663,8 +767,132 @@ mod tests {
         fs::write(dir.path(), br#"{"version":1,"show_hidden":false}"#).unwrap();
         let (store, notice) = SettingsStore::open(dir.path(), fixed_clock());
         assert!(notice.is_none());
-        assert!(!store.settings().bottom_drawer_open);
         assert_eq!(store.settings().bottom_drawer_height, DEFAULT_DRAWER_HEIGHT);
         assert_eq!(store.settings().bottom_drawer_page, DrawerPage::Transfer);
+    }
+
+    #[test]
+    fn inspect_reports_corruption_without_touching_files() {
+        let dir = TempDir::new("inspect");
+        let missing = dir.path();
+        assert_eq!(SettingsStore::inspect(&missing, FIXED_SECS), None);
+        assert!(!missing.exists());
+
+        let settings_path = dir.path();
+        fs::write(&settings_path, br#"{"version":1,"show_hidden":false}"#).unwrap();
+        assert_eq!(SettingsStore::inspect(&settings_path, FIXED_SECS), None);
+
+        fs::write(&settings_path, b"{broken").unwrap();
+        let problem = SettingsStore::inspect(&settings_path, FIXED_SECS).unwrap();
+        assert_eq!(problem.path, settings_path);
+        assert_eq!(problem.backup_path, dir.0.join("settings.json.bak"));
+        assert_eq!(fs::read(&settings_path).unwrap(), b"{broken");
+        assert!(!problem.backup_path.exists());
+
+        let bak = dir.0.join(crate::config::SETTINGS_BACKUP_FILE_NAME);
+        fs::write(&bak, b"older").unwrap();
+        let problem = SettingsStore::inspect(&settings_path, FIXED_SECS).unwrap();
+        assert_eq!(
+            problem.backup_path,
+            dir.0.join("settings.json.1700000000.bak")
+        );
+
+        fs::write(&settings_path, br#"{"version":99}"#).unwrap();
+        assert!(SettingsStore::inspect(&settings_path, FIXED_SECS).is_some());
+    }
+
+    #[test]
+    fn window_geometry_and_last_profile_roundtrip_and_sanitize() {
+        let dir = TempDir::new("geometry");
+        let geometry = WindowGeometry {
+            x: -120.0,
+            y: 40.0,
+            width: 1280.0,
+            height: 800.0,
+            maximized: true,
+        };
+        let (mut store, _) = SettingsStore::open(dir.path(), fixed_clock());
+        store
+            .update(|settings| {
+                settings.window = Some(geometry);
+                settings.last_profile_id = Some("  profile-1  ".to_string());
+            })
+            .unwrap();
+        let (reopened, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        assert_eq!(reopened.settings().window, Some(geometry));
+        assert_eq!(
+            reopened.settings().last_profile_id.as_deref(),
+            Some("profile-1")
+        );
+
+        // Invalid geometry and empty ids are dropped, not persisted.
+        store
+            .update(|settings| {
+                settings.window = Some(WindowGeometry {
+                    width: 10.0,
+                    ..geometry
+                });
+                settings.last_profile_id = Some("   ".to_string());
+            })
+            .unwrap();
+        assert_eq!(store.settings().window, None);
+        assert_eq!(store.settings().last_profile_id, None);
+        let (reopened, _) = SettingsStore::open(dir.path(), fixed_clock());
+        assert_eq!(reopened.settings().window, None);
+        assert_eq!(reopened.settings().last_profile_id, None);
+
+        // Reading a file with out-of-range values also sanitizes.
+        fs::write(
+            dir.path(),
+            br#"{"version":1,"window":{"x":0,"y":0,"width":10,"height":10,"maximized":false},"last_profile_id":"p"}"#,
+        )
+        .unwrap();
+        let (reopened, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        assert_eq!(reopened.settings().window, None);
+        assert_eq!(reopened.settings().last_profile_id.as_deref(), Some("p"));
+    }
+
+    #[test]
+    fn window_geometry_visibility_requires_enough_overlap_with_a_screen() {
+        let screen = (0.0, 0.0, 1920.0, 1040.0);
+        let inside = WindowGeometry {
+            x: 100.0,
+            y: 100.0,
+            width: 1120.0,
+            height: 720.0,
+            maximized: false,
+        };
+        assert!(inside.visible_on(&[screen]));
+
+        // Moved completely off-screen.
+        let off = WindowGeometry {
+            x: 2500.0,
+            ..inside
+        };
+        assert!(!off.visible_on(&[screen]));
+        // Only a sliver visible is rejected.
+        let sliver = WindowGeometry {
+            x: 1800.0,
+            ..inside
+        };
+        assert!(!sliver.visible_on(&[screen]));
+        // Partially visible on a second monitor is accepted.
+        let second = (1920.0, 0.0, 1920.0, 1040.0);
+        let across = WindowGeometry {
+            x: 1500.0,
+            ..inside
+        };
+        assert!(across.visible_on(&[screen, second]));
+        // Non-finite values are invalid.
+        assert!(
+            WindowGeometry {
+                x: f32::NAN,
+                ..inside
+            }
+            .sanitized()
+            .is_none()
+        );
     }
 }

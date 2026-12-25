@@ -31,6 +31,50 @@ struct ProfilesFile {
     profiles: Vec<Profile>,
 }
 
+/// A configuration file that failed the read-only startup check (M4-3).
+///
+/// [`ProfileStore::inspect`] and [`SettingsStore::inspect`](crate::config::SettingsStore::inspect)
+/// never create, move or rename files; they only report the original path and
+/// the backup path that "备份并重建" would use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigProblem {
+    /// The unreadable or invalid file.
+    pub path: PathBuf,
+    /// Preview of the backup target (`<file>.bak`, or a timestamped name when
+    /// that already exists). Recomputed again when the backup is performed.
+    pub backup_path: PathBuf,
+}
+
+impl ConfigProblem {
+    /// Builds a problem description with the backup path preview for `path`.
+    /// Performs no filesystem changes.
+    pub fn preview(path: impl Into<PathBuf>, unix_secs: u64) -> Self {
+        let path = path.into();
+        let backup_path = preview_backup_path(&path, unix_secs);
+        Self { path, backup_path }
+    }
+}
+
+impl ProfileStore {
+    /// Read-only startup validation for `profiles.json`.
+    ///
+    /// Returns `None` when the file is missing or valid (same acceptance rule
+    /// as [`ProfileStore::open`]), and `Some` when it exists but cannot be
+    /// read, parsed, or has an unsupported version. Nothing is backed up,
+    /// overwritten or renamed here (US-605 AC4).
+    pub fn inspect(path: &Path, unix_secs: u64) -> Option<ConfigProblem> {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(_) => return Some(ConfigProblem::preview(path, unix_secs)),
+        };
+        match serde_json::from_slice::<ProfilesFile>(&bytes) {
+            Ok(file) if file.version == PROFILES_FORMAT_VERSION => None,
+            _ => Some(ConfigProblem::preview(path, unix_secs)),
+        }
+    }
+}
+
 /// Outcome reported once when the store had to recover from a bad file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreNotice {
@@ -552,6 +596,35 @@ fn temp_path(path: &Path) -> PathBuf {
         Some(parent) if !parent.as_os_str().is_empty() => parent.join(name),
         _ => PathBuf::from(name),
     }
+}
+
+/// Chooses a free backup path for any config file: `<file>.bak`, then
+/// `<file>.<unix-secs>.bak`, then `<file>.<unix-secs>-<n>.bak`.
+fn preview_backup_path(path: &Path, unix_secs: u64) -> PathBuf {
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path_util::PROFILES_FILE_NAME.to_string());
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty());
+    let with_name = |name: String| match dir {
+        Some(dir) => dir.join(name),
+        None => PathBuf::from(name),
+    };
+    let first = with_name(format!("{file_name}.bak"));
+    if !first.exists() {
+        return first;
+    }
+    let stamped = with_name(format!("{file_name}.{unix_secs}.bak"));
+    if !stamped.exists() {
+        return stamped;
+    }
+    for n in 2..u32::MAX {
+        let candidate = with_name(format!("{file_name}.{unix_secs}-{n}.bak"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    stamped
 }
 
 /// Chooses a free backup path for `profiles.json`: `profiles.json.bak`, then
@@ -1239,5 +1312,45 @@ mod tests {
             store.load_password(&profile.id).unwrap_err().user_message(),
             "无法访问 Windows 凭据管理器（测试）"
         );
+    }
+
+    #[test]
+    fn inspect_reports_corruption_without_touching_files() {
+        let dir = TempDir::new("inspect");
+        let missing = dir.path().join("profiles.json");
+        assert_eq!(ProfileStore::inspect(&missing, FIXED_SECS), None);
+        assert!(!missing.exists());
+
+        let valid = dir.path().join("valid.json");
+        fs::write(&valid, br#"{"version": 1, "profiles": []}"#).unwrap();
+        assert_eq!(ProfileStore::inspect(&valid, FIXED_SECS), None);
+
+        let corrupt = dir.path().join("profiles.json");
+        fs::write(&corrupt, b"{broken").unwrap();
+        let problem = ProfileStore::inspect(&corrupt, FIXED_SECS).unwrap();
+        assert_eq!(problem.path, corrupt);
+        assert_eq!(problem.backup_path, dir.path().join("profiles.json.bak"));
+        assert_eq!(
+            fs::read(&corrupt).unwrap(),
+            b"{broken",
+            "inspect must not overwrite or rename"
+        );
+        assert!(!problem.backup_path.exists());
+
+        // Preview respects existing backups and unsupported versions.
+        let bak = dir.path().join(PROFILES_BACKUP_FILE_NAME);
+        fs::write(&bak, b"older").unwrap();
+        let problem = ProfileStore::inspect(&corrupt, FIXED_SECS).unwrap();
+        assert_eq!(
+            problem.backup_path,
+            dir.path().join("profiles.json.1700000000.bak")
+        );
+        fs::write(&corrupt, br#"{"version": 99, "profiles": []}"#).unwrap();
+        assert!(ProfileStore::inspect(&corrupt, FIXED_SECS).is_some());
+
+        // A directory in place of the file counts as unreadable.
+        let dir_as_file = dir.path().join("dir.json");
+        fs::create_dir(&dir_as_file).unwrap();
+        assert!(ProfileStore::inspect(&dir_as_file, FIXED_SECS).is_some());
     }
 }

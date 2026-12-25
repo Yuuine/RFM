@@ -16,8 +16,9 @@
 use std::path::{Path, PathBuf};
 
 use crate::config::{
-    LOG_FILE_NAME, PROFILES_FILE_NAME, PathError, SETTINGS_FILE_NAME, default_known_hosts_path,
-    default_log_path, default_profiles_path, default_settings_path,
+    ConfigProblem, LOG_FILE_NAME, PROFILES_FILE_NAME, PathError, ProfileStore, SETTINGS_FILE_NAME,
+    SettingsStore, default_known_hosts_path, default_log_path, default_profiles_path,
+    default_settings_path,
 };
 
 /// Environment variable equivalent to `--data-dir <DIR>` (automation only).
@@ -77,6 +78,22 @@ impl AppPaths {
     }
 }
 
+/// Read-only startup check for `profiles.json` and `settings.json` (M4-3).
+///
+/// Returns every unreadable, corrupt or unsupported file (profiles first,
+/// then settings) with the backup path preview. Missing files are normal and
+/// never reported; nothing is modified here.
+pub fn startup_config_problems(paths: &AppPaths, unix_secs: u64) -> Vec<ConfigProblem> {
+    let mut problems = Vec::new();
+    if let Some(problem) = ProfileStore::inspect(&paths.profiles_path, unix_secs) {
+        problems.push(problem);
+    }
+    if let Some(problem) = SettingsStore::inspect(&paths.settings_path, unix_secs) {
+        problems.push(problem);
+    }
+    problems
+}
+
 /// Reads the automation-only data directory override from the environment.
 pub fn env_data_dir() -> Option<PathBuf> {
     std::env::var_os(DATA_DIR_ENV)
@@ -128,11 +145,19 @@ pub enum AutomationScenario {
     TransferPanel,
     /// Connected remote view with the conflict dialog (design 07) open.
     TransferConflict,
+    /// Connected remote view with automatic reconnect in its first attempt.
+    Reconnecting,
+    /// Connected remote view reconnecting after repeated failures.
+    ReconnectFailed,
+    /// Standalone startup recovery window (design 15) with a demo problem.
+    StartupRecovery,
+    /// Main window rendering the crash error page (design 14) without crashing.
+    CrashError,
 }
 
 impl AutomationScenario {
     /// Every accepted scenario name, in help-text order.
-    pub const NAMES: [&'static str; 18] = [
+    pub const NAMES: [&'static str; 22] = [
         "dialog-password",
         "dialog-privatekey",
         "dialog-errors",
@@ -151,6 +176,10 @@ impl AutomationScenario {
         "tabs",
         "transfer-panel",
         "transfer-conflict",
+        "reconnecting",
+        "reconnect-failed",
+        "startup-recovery",
+        "crash-error",
     ];
 
     /// Parses a scenario name from the command line.
@@ -174,6 +203,10 @@ impl AutomationScenario {
             "tabs" => Some(Self::Tabs),
             "transfer-panel" => Some(Self::TransferPanel),
             "transfer-conflict" => Some(Self::TransferConflict),
+            "reconnecting" => Some(Self::Reconnecting),
+            "reconnect-failed" => Some(Self::ReconnectFailed),
+            "startup-recovery" => Some(Self::StartupRecovery),
+            "crash-error" => Some(Self::CrashError),
             _ => None,
         }
     }
@@ -200,6 +233,10 @@ impl AutomationScenario {
             Self::Tabs => "tabs",
             Self::TransferPanel => "transfer-panel",
             Self::TransferConflict => "transfer-conflict",
+            Self::Reconnecting => "reconnecting",
+            Self::ReconnectFailed => "reconnect-failed",
+            Self::StartupRecovery => "startup-recovery",
+            Self::CrashError => "crash-error",
         }
     }
 }
@@ -245,8 +282,37 @@ mod tests {
             let scenario = AutomationScenario::parse(name).expect(name);
             assert_eq!(scenario.key(), name);
         }
-        assert_eq!(AutomationScenario::NAMES.len(), 18);
+        assert_eq!(AutomationScenario::NAMES.len(), 22);
         assert!(AutomationScenario::parse("nope").is_none());
         assert!(AutomationScenario::parse("").is_none());
+    }
+
+    #[test]
+    fn startup_config_problems_lists_corrupt_files_and_skips_missing_or_valid_ones() {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("rfm-launch-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let paths = AppPaths::under(&dir);
+        assert!(startup_config_problems(&paths, 1_700_000_000).is_empty());
+
+        fs::write(&paths.profiles_path, b"{bad").unwrap();
+        let problems = startup_config_problems(&paths, 1_700_000_000);
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].path, paths.profiles_path);
+        assert_eq!(problems[0].backup_path, dir.join("profiles.json.bak"));
+
+        fs::write(&paths.settings_path, b"also bad").unwrap();
+        let problems = startup_config_problems(&paths, 1_700_000_000);
+        assert_eq!(problems.len(), 2);
+        assert_eq!(problems[0].path, paths.profiles_path);
+        assert_eq!(problems[1].path, paths.settings_path);
+        assert_eq!(problems[1].backup_path, dir.join("settings.json.bak"));
+
+        // Validation never modifies the files.
+        assert_eq!(fs::read(&paths.profiles_path).unwrap(), b"{bad");
+        assert_eq!(fs::read(&paths.settings_path).unwrap(), b"also bad");
+        assert!(!dir.join("profiles.json.bak").exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

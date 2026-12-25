@@ -18,6 +18,7 @@ mod auth;
 #[cfg(test)]
 mod engine_tests;
 mod known_hosts;
+mod power;
 mod service;
 #[cfg(test)]
 pub(crate) mod test_server;
@@ -28,6 +29,6 @@ pub(crate) use service::runtime_handle;
 pub use service::{
     ActiveSftp, Command, ConnectAuth, ConnectCredential, ConnectError, ConnectFailure,
     ConnectRequest, ConnectStage, ConnectedInfo, ConnectionState, DisconnectReason,
-    DisconnectedInfo, Event, HostKeyDecision, HostKeyPrompt, HostKeyPromptKind, SshService,
-    SshServiceConfig, SshServiceError, TransferChannelError,
+    DisconnectedInfo, Event, HostKeyDecision, HostKeyPrompt, HostKeyPromptKind, ReconnectPhase,
+    ReconnectSnapshot, SshService, SshServiceConfig, SshServiceError, TransferChannelError,
 };

@@ -11,8 +11,21 @@ use gpui_kit::{AssetSource, SharedString};
 icon_assets!(
     ExtraIcons,
     [
-        Lock, Server, House, Pencil, Trash, LogOut, Plug, X, Upload, Download, FolderPlus,
-        FolderUp, Link, Funnel
+        Lock,
+        Server,
+        House,
+        Pencil,
+        Trash,
+        LogOut,
+        Plug,
+        X,
+        Upload,
+        Download,
+        FolderPlus,
+        FolderUp,
+        Link,
+        Funnel,
+        ArrowUpDown
     ]
 );
 

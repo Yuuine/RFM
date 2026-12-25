@@ -45,7 +45,7 @@
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use russh::Disconnect;
 use russh::client::{self, DisconnectReason as RusshDisconnectReason, Handle};
@@ -83,6 +83,9 @@ pub enum ConnectionState {
     Authenticating,
     /// Authenticated, SFTP subsystem ready.
     Connected,
+    /// A live session dropped unexpectedly and is being re-established
+    /// automatically (with backoff).
+    Reconnecting,
     /// Cleanly closing an existing session (or cancelling an attempt).
     Disconnecting,
 }
@@ -96,6 +99,7 @@ impl ConnectionState {
             ConnectionState::WaitingHostKey => "等待确认主机指纹",
             ConnectionState::Authenticating => "正在认证",
             ConnectionState::Connected => "已连接",
+            ConnectionState::Reconnecting => "正在重连",
             ConnectionState::Disconnecting => "正在断开",
         }
     }
@@ -299,6 +303,23 @@ impl ConnectError {
     }
 }
 
+impl ConnectError {
+    /// Whether an automatic reconnect attempt should retry after this error.
+    /// Authentication, key, credential and host-key failures are terminal so
+    /// the application never loops against a locked account or a changed key.
+    pub fn is_reconnect_retryable(&self) -> bool {
+        matches!(
+            self,
+            ConnectError::ConnectionTimedOut
+                | ConnectError::ConnectionRefused
+                | ConnectError::HostUnreachable
+                | ConnectError::DnsResolutionFailed
+                | ConnectError::Transport(_)
+                | ConnectError::SftpUnavailable(_)
+        )
+    }
+}
+
 impl fmt::Display for ConnectError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.user_message())
@@ -354,6 +375,18 @@ impl DisconnectReason {
             DisconnectReason::KeepaliveTimeout => "keepalive_timeout",
             DisconnectReason::Transport(_) => "transport_error",
         }
+    }
+
+    /// Whether losing the session this way should trigger automatic
+    /// reconnect (network/server drops). Explicit user disconnect and
+    /// replacement never reconnect.
+    pub fn is_unexpected(&self) -> bool {
+        matches!(
+            self,
+            DisconnectReason::Remote { .. }
+                | DisconnectReason::KeepaliveTimeout
+                | DisconnectReason::Transport(_)
+        )
     }
 }
 
@@ -495,6 +528,47 @@ pub struct DisconnectedInfo {
     pub reason: DisconnectReason,
 }
 
+/// Phase of an automatic reconnect cycle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReconnectPhase {
+    /// A connection attempt is currently in flight.
+    Attempting,
+    /// Waiting for the backoff timer before the next attempt.
+    Waiting {
+        /// When the next attempt will start (process-local clock).
+        next_retry_at: Instant,
+    },
+}
+
+/// Snapshot of an automatic reconnect cycle, emitted by
+/// [`Event::Reconnect`] whenever the attempt/failure state changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReconnectSnapshot {
+    /// Profile that is being reconnected.
+    pub profile_id: ProfileId,
+    /// Host of the profile.
+    pub host: String,
+    /// Port of the profile.
+    pub port: u16,
+    /// Number of the current (or next) reconnect attempt, starting at 1.
+    pub attempt: u32,
+    /// Number of failed reconnect attempts so far.
+    pub failures: u32,
+    /// Whether an attempt is in flight or a backoff timer is pending.
+    pub phase: ReconnectPhase,
+    /// Failure of the most recent attempt, if any.
+    pub last_error: Option<ConnectError>,
+    /// Reason the live session ended before reconnecting.
+    pub last_disconnect: Option<DisconnectReason>,
+}
+
+impl ReconnectSnapshot {
+    /// `host:port` for banners and logs.
+    pub fn endpoint(&self) -> String {
+        format_endpoint(&self.host, self.port)
+    }
+}
+
 /// Events emitted by [`SshService`] (poll from the UI thread).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -509,6 +583,10 @@ pub enum Event {
     ConnectFailed(ConnectFailure),
     /// A live session ended (user, new connection, server or network).
     Disconnected(DisconnectedInfo),
+    /// Automatic reconnect status changed (first emitted immediately after an
+    /// unexpected disconnect; `Disconnected` is only emitted when reconnect
+    /// terminates).
+    Reconnect(ReconnectSnapshot),
 }
 
 /// Authentication method requested for a connection attempt.
@@ -654,8 +732,14 @@ pub enum Command {
     Connect(ConnectRequest),
     /// Answer the most recent `HostKeyPrompt`; ignored when no prompt is open.
     RespondHostKey(HostKeyDecision),
-    /// Disconnect the active session, or cancel an attempt in progress.
+    /// Disconnect the active session, cancel an attempt in progress, or stop
+    /// automatic reconnect.
     Disconnect,
+    /// Skip the pending reconnect backoff and attempt immediately.
+    RetryNow,
+    /// Probe the active session after a system resume (or test hook); a
+    /// failed/timed-out probe forces a reconnect.
+    ProbeAfterWake,
     /// Open an extra SFTP channel on the active authenticated connection for
     /// file transfers (does not reconnect or affect the browsing session).
     OpenTransferSftp {
@@ -729,6 +813,12 @@ pub struct SshServiceConfig {
     pub keepalive_max: usize,
     /// `russh::client::Config::inactivity_timeout` (`None`).
     pub inactivity_timeout: Option<Duration>,
+    /// Automatically reconnect after an unexpected session drop.
+    pub auto_reconnect: bool,
+    /// Backoff delays after failed reconnect attempts (indexed by
+    /// `failures - 1`, clamped to the last value). Ignored when
+    /// `auto_reconnect` is false.
+    pub reconnect_backoff: Vec<Duration>,
 }
 
 impl SshServiceConfig {
@@ -747,7 +837,27 @@ impl SshServiceConfig {
             keepalive_interval: Some(Duration::from_secs(10)),
             keepalive_max: 2,
             inactivity_timeout: None,
+            auto_reconnect: true,
+            reconnect_backoff: vec![
+                Duration::from_millis(500),
+                Duration::from_secs(1),
+                Duration::from_secs(2),
+                Duration::from_secs(5),
+                Duration::from_secs(10),
+            ],
         }
+    }
+
+    /// Enables or disables automatic reconnect (tests / automation).
+    pub fn with_auto_reconnect(mut self, enabled: bool) -> Self {
+        self.auto_reconnect = enabled;
+        self
+    }
+
+    /// Replaces the reconnect backoff delays (tests use short delays).
+    pub fn with_reconnect_backoff(mut self, backoff: Vec<Duration>) -> Self {
+        self.reconnect_backoff = backoff;
+        self
     }
 
     /// Production defaults: `%APPDATA%\RemoteFileManager\known_hosts` and
@@ -875,6 +985,8 @@ impl SshService {
             keepalive_interval: config.keepalive_interval,
             keepalive_max: config.keepalive_max,
             inactivity_timeout: config.inactivity_timeout,
+            auto_reconnect: config.auto_reconnect,
+            reconnect_backoff: config.reconnect_backoff,
         };
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
@@ -908,9 +1020,20 @@ impl SshService {
         self.send(Command::RespondHostKey(decision))
     }
 
-    /// Disconnects the active session or cancels an attempt in progress.
+    /// Disconnects the active session, cancels an attempt in progress or
+    /// stops automatic reconnect.
     pub fn disconnect(&self) -> bool {
         self.send(Command::Disconnect)
+    }
+
+    /// Skips the remaining reconnect backoff wait (ignored unless waiting).
+    pub fn retry_now(&self) -> bool {
+        self.send(Command::RetryNow)
+    }
+
+    /// Probes the active session after a system resume (also a test hook).
+    pub fn probe_after_wake(&self) -> bool {
+        self.send(Command::ProbeAfterWake)
     }
 
     /// Requests an extra SFTP channel on the active connection. The reply
@@ -964,6 +1087,8 @@ struct WorkerConfig {
     keepalive_interval: Option<Duration>,
     keepalive_max: usize,
     inactivity_timeout: Option<Duration>,
+    auto_reconnect: bool,
+    reconnect_backoff: Vec<Duration>,
 }
 
 #[derive(Clone)]
@@ -977,6 +1102,10 @@ struct ConnectingAttempt {
     task: JoinHandle<Result<ConnectedParts, ConnectError>>,
     gate: Arc<HostKeyGate>,
     ctx: ConnectContext,
+    /// `true` for an automatic reconnect attempt.
+    is_reconnect: bool,
+    /// 1-based reconnect attempt number (0 for a manual connect).
+    attempt_no: u32,
 }
 
 struct ConnectedParts {
@@ -993,10 +1122,62 @@ struct ActiveSession {
     info: ConnectedInfo,
 }
 
+/// In-flight automatic reconnect cycle owned by the worker.
+struct ReconnectPlan {
+    request: ConnectRequest,
+    /// Number of the current/next reconnect attempt (1-based).
+    attempt: u32,
+    /// Failed reconnect attempts so far.
+    failures: u32,
+    last_disconnect: Option<DisconnectReason>,
+    last_error: Option<ConnectError>,
+    next_retry_at: Option<Instant>,
+}
+
+impl ReconnectPlan {
+    fn new(request: ConnectRequest, reason: DisconnectReason) -> Self {
+        Self {
+            request,
+            attempt: 1,
+            failures: 0,
+            last_disconnect: Some(reason),
+            last_error: None,
+            next_retry_at: None,
+        }
+    }
+
+    fn snapshot(&self, phase: ReconnectPhase) -> ReconnectSnapshot {
+        ReconnectSnapshot {
+            profile_id: self.request.profile_id.clone(),
+            host: self.request.host.clone(),
+            port: self.request.port,
+            attempt: self.attempt,
+            failures: self.failures,
+            phase,
+            last_error: self.last_error.clone(),
+            last_disconnect: self.last_disconnect.clone(),
+        }
+    }
+}
+
+/// Delay before the next reconnect attempt after `failures` failed attempts.
+/// Index 0 (0.5 s) follows the first failure, index 1 (1 s) the second, etc.;
+/// beyond the configured list the last delay (10 s in production) repeats.
+pub(crate) fn reconnect_delay(backoff: &[Duration], failures: u32) -> Duration {
+    if backoff.is_empty() {
+        return Duration::from_secs(10);
+    }
+    let index = (failures.saturating_sub(1) as usize).min(backoff.len() - 1);
+    backoff[index]
+}
+
 enum Wake {
     Command(Option<Command>),
     AttemptDone(Result<Result<ConnectedParts, ConnectError>, tokio::task::JoinError>),
     SessionEnded(DisconnectReason),
+    ReconnectTimer,
+    ProbeDone(bool),
+    PowerResume(bool),
 }
 
 /// Records a raw SSH event for both `app.log` and the in-app log console.
@@ -1004,6 +1185,194 @@ fn record_line(log: &Option<AppLog>, level: LogLevel, category: &str, message: &
     if let Some(log) = log {
         let _ = log.record(level, category, message);
     }
+}
+
+/// Starts one reconnect attempt and emits the matching status events/logs.
+fn start_reconnect_attempt(
+    plan: &mut ReconnectPlan,
+    event_tx: &mpsc::UnboundedSender<Event>,
+    config: &WorkerConfig,
+) -> ConnectingAttempt {
+    plan.next_retry_at = None;
+    let endpoint = format_endpoint(&plan.request.host, plan.request.port);
+    let attempt_no = plan.attempt;
+    record_line(
+        &config.log,
+        LogLevel::Info,
+        "connect",
+        &raw_event(
+            "reconnect_attempt",
+            &[("host", &endpoint), ("attempt", &attempt_no.to_string())],
+        ),
+    );
+    let _ = event_tx.send(Event::StateChanged(ConnectionState::Reconnecting));
+    let _ = event_tx.send(Event::Reconnect(plan.snapshot(ReconnectPhase::Attempting)));
+    let gate = Arc::new(HostKeyGate::new());
+    let ctx = ConnectContext {
+        profile_id: plan.request.profile_id.clone(),
+        host: plan.request.host.clone(),
+        port: plan.request.port,
+    };
+    let task = tokio::spawn(connect_task(
+        plan.request.clone(),
+        gate.clone(),
+        event_tx.clone(),
+        config.clone(),
+        false,
+    ));
+    ConnectingAttempt {
+        task,
+        gate,
+        ctx,
+        is_reconnect: true,
+        attempt_no,
+    }
+}
+
+/// Handles the end of an active session: enters automatic reconnect for
+/// unexpected drops, or reports the old `Disconnected` sequence otherwise.
+#[allow(clippy::too_many_arguments)]
+fn finish_active_session(
+    session: ActiveSession,
+    reason: DisconnectReason,
+    event_tx: &mpsc::UnboundedSender<Event>,
+    config: &WorkerConfig,
+    reconnect: &mut Option<ReconnectPlan>,
+    connecting: &mut Option<ConnectingAttempt>,
+    session_request: &mut Option<ConnectRequest>,
+) {
+    let info = session.info;
+    let level = match &reason {
+        DisconnectReason::UserRequested | DisconnectReason::ReplacedByNewConnection => {
+            LogLevel::Info
+        }
+        DisconnectReason::KeepaliveTimeout
+        | DisconnectReason::Remote { .. }
+        | DisconnectReason::Transport(_) => LogLevel::Warn,
+    };
+    record_line(
+        &config.log,
+        level,
+        "connect",
+        &raw_event(
+            "disconnected",
+            &[
+                ("host", &format_endpoint(&info.host, info.port)),
+                ("reason", reason.kind()),
+            ],
+        ),
+    );
+    drop(session.sftp);
+    drop(session.handle);
+
+    if config.auto_reconnect
+        && reason.is_unexpected()
+        && let Some(request) = session_request.clone()
+    {
+        record_line(
+            &config.log,
+            LogLevel::Info,
+            "connect",
+            &raw_event(
+                "reconnect_started",
+                &[
+                    ("host", &format_endpoint(&request.host, request.port)),
+                    ("reason", reason.kind()),
+                ],
+            ),
+        );
+        let mut plan = ReconnectPlan::new(request, reason);
+        let attempt = start_reconnect_attempt(&mut plan, event_tx, config);
+        *reconnect = Some(plan);
+        *connecting = Some(attempt);
+        return;
+    }
+
+    *session_request = None;
+    let _ = event_tx.send(Event::Disconnected(DisconnectedInfo {
+        profile_id: info.profile_id,
+        host: info.host,
+        port: info.port,
+        reason,
+    }));
+    let _ = event_tx.send(Event::StateChanged(ConnectionState::Disconnected));
+}
+
+/// Applies a failed reconnect attempt: schedules the next backoff wait for
+/// transient failures, or terminates the reconnect cycle for terminal errors.
+#[allow(clippy::too_many_arguments)]
+fn handle_reconnect_failure(
+    error: ConnectError,
+    attempt_no: u32,
+    ctx: &ConnectContext,
+    event_tx: &mpsc::UnboundedSender<Event>,
+    config: &WorkerConfig,
+    reconnect: &mut Option<ReconnectPlan>,
+    session_request: &mut Option<ConnectRequest>,
+) {
+    let endpoint = format_endpoint(&ctx.host, ctx.port);
+    record_line(
+        &config.log,
+        LogLevel::Warn,
+        "connect",
+        &raw_event(
+            "reconnect_failed",
+            &[
+                ("host", &endpoint),
+                ("attempt", &attempt_no.to_string()),
+                ("stage", error.stage().name()),
+                ("kind", error.kind()),
+            ],
+        ),
+    );
+    let Some(plan) = reconnect.as_mut() else {
+        return;
+    };
+    plan.failures += 1;
+    plan.last_error = Some(error.clone());
+    if error.is_reconnect_retryable() {
+        let failures = plan.failures;
+        let delay = reconnect_delay(&config.reconnect_backoff, failures);
+        let next = Instant::now() + delay;
+        plan.attempt = failures + 1;
+        plan.next_retry_at = Some(next);
+        record_line(
+            &config.log,
+            LogLevel::Info,
+            "connect",
+            &raw_event(
+                "reconnect_wait",
+                &[
+                    ("host", &endpoint),
+                    ("attempt", &plan.attempt.to_string()),
+                    ("failures", &failures.to_string()),
+                    ("delay_ms", &(delay.as_millis() as u64).to_string()),
+                ],
+            ),
+        );
+        let _ = event_tx.send(Event::Reconnect(plan.snapshot(ReconnectPhase::Waiting {
+            next_retry_at: next,
+        })));
+        return;
+    }
+
+    let _ = reconnect.take();
+    *session_request = None;
+    record_line(
+        &config.log,
+        LogLevel::Warn,
+        "connect",
+        &raw_event(
+            "reconnect_stopped",
+            &[
+                ("host", &endpoint),
+                ("reason", "terminal_error"),
+                ("kind", error.kind()),
+            ],
+        ),
+    );
+    let _ = event_tx.send(Event::ConnectFailed(ConnectFailure::new(ctx, error)));
+    let _ = event_tx.send(Event::StateChanged(ConnectionState::Disconnected));
 }
 
 async fn run_worker(
@@ -1014,17 +1383,34 @@ async fn run_worker(
 ) {
     let mut active: Option<ActiveSession> = None;
     let mut connecting: Option<ConnectingAttempt> = None;
+    let mut reconnect: Option<ReconnectPlan> = None;
+    let mut session_request: Option<ConnectRequest> = None;
+    let mut probe: Option<JoinHandle<bool>> = None;
+    let mut power_wake = super::power::subscribe();
 
     loop {
         let wake = if let Some(session) = active.as_ref() {
             tokio::select! {
                 command = command_rx.recv() => Wake::Command(command),
                 reason = wait_session_end(&session.handle, &session.events) => Wake::SessionEnded(reason),
+                result = async {
+                    match probe.as_mut() {
+                        Some(handle) => handle.await.unwrap_or(false),
+                        None => std::future::pending::<bool>().await,
+                    }
+                } => Wake::ProbeDone(result),
+                changed = power_wake.changed() => Wake::PowerResume(changed.is_ok()),
             }
         } else if let Some(attempt) = connecting.as_mut() {
             tokio::select! {
                 command = command_rx.recv() => Wake::Command(command),
                 result = &mut attempt.task => Wake::AttemptDone(result),
+            }
+        } else if let Some(next) = reconnect.as_ref().and_then(|plan| plan.next_retry_at) {
+            let timer = tokio::time::sleep_until(tokio::time::Instant::from_std(next));
+            tokio::select! {
+                command = command_rx.recv() => Wake::Command(command),
+                _ = timer => Wake::ReconnectTimer,
             }
         } else {
             match command_rx.recv().await {
@@ -1036,6 +1422,9 @@ async fn run_worker(
         match wake {
             Wake::Command(None) => {
                 // SshService was dropped: close everything and exit.
+                if let Some(handle) = probe.take() {
+                    handle.abort();
+                }
                 if let Some(attempt) = connecting.take() {
                     attempt.gate.close();
                     attempt.task.abort();
@@ -1048,13 +1437,34 @@ async fn run_worker(
                 break;
             }
             Wake::Command(Some(Command::Connect(request))) => {
-                // US-107 AC1: at most one session at a time.
+                // A manual connect cancels any pending reconnect/attempt.
                 if let Some(attempt) = connecting.take() {
                     attempt.gate.close();
                     attempt.task.abort();
                     let _ = attempt.task.await;
                 }
+                if let Some(plan) = reconnect.take() {
+                    record_line(
+                        &config.log,
+                        LogLevel::Info,
+                        "connect",
+                        &raw_event(
+                            "reconnect_stopped",
+                            &[
+                                (
+                                    "host",
+                                    &format_endpoint(&plan.request.host, plan.request.port),
+                                ),
+                                ("reason", "replaced_by_new_connect"),
+                            ],
+                        ),
+                    );
+                }
+                // US-107 AC1: at most one session at a time.
                 if let Some(session) = active.take() {
+                    if let Some(handle) = probe.take() {
+                        handle.abort();
+                    }
                     *lock(&active_sftp) = None;
                     let _ = event_tx.send(Event::StateChanged(ConnectionState::Disconnecting));
                     let info = session.info.clone();
@@ -1078,6 +1488,7 @@ async fn run_worker(
                         reason: DisconnectReason::ReplacedByNewConnection,
                     }));
                 }
+                session_request = Some(request.clone());
                 record_line(
                     &config.log,
                     LogLevel::Info,
@@ -1099,8 +1510,15 @@ async fn run_worker(
                     gate.clone(),
                     event_tx.clone(),
                     config.clone(),
+                    true,
                 ));
-                connecting = Some(ConnectingAttempt { task, gate, ctx });
+                connecting = Some(ConnectingAttempt {
+                    task,
+                    gate,
+                    ctx,
+                    is_reconnect: false,
+                    attempt_no: 0,
+                });
             }
             Wake::Command(Some(Command::RespondHostKey(decision))) => {
                 if let Some(attempt) = connecting.as_ref() {
@@ -1130,21 +1548,93 @@ async fn run_worker(
                     let _ = reply.send(Err(TransferChannelError::NotConnected));
                 }
             }
+            Wake::Command(Some(Command::RetryNow)) | Wake::ReconnectTimer => {
+                // Skip the remaining backoff wait for an active reconnect
+                // cycle (the timer arm is just the backoff expiry).
+                if connecting.is_none()
+                    && let Some(plan) = reconnect.as_mut()
+                {
+                    plan.attempt = plan.failures + 1;
+                    let attempt = start_reconnect_attempt(plan, &event_tx, &config);
+                    connecting = Some(attempt);
+                }
+            }
+            Wake::Command(Some(Command::ProbeAfterWake)) => {
+                if let Some(session) = active.as_ref()
+                    && probe.is_none()
+                {
+                    let sftp = session.sftp.clone();
+                    let handle = tokio::spawn(async move {
+                        matches!(
+                            tokio::time::timeout(Duration::from_secs(3), sftp.canonicalize("."),)
+                                .await,
+                            Ok(Ok(_))
+                        )
+                    });
+                    probe = Some(handle);
+                }
+            }
             Wake::Command(Some(Command::Disconnect)) => {
-                if let Some(attempt) = connecting.take() {
+                if reconnect.is_some() {
+                    // Explicit user disconnect during reconnect: stop waiting
+                    // and report the session as cleanly closed.
+                    if let Some(attempt) = connecting.take() {
+                        attempt.gate.close();
+                        attempt.task.abort();
+                        let _ = attempt.task.await;
+                    }
+                    let plan = reconnect.take();
+                    session_request = None;
+                    if let Some(plan) = plan {
+                        let endpoint = format_endpoint(&plan.request.host, plan.request.port);
+                        record_line(
+                            &config.log,
+                            LogLevel::Info,
+                            "connect",
+                            &raw_event(
+                                "reconnect_stopped",
+                                &[("host", &endpoint), ("reason", "user_disconnect")],
+                            ),
+                        );
+                        record_line(
+                            &config.log,
+                            LogLevel::Info,
+                            "connect",
+                            &raw_event(
+                                "disconnected",
+                                &[
+                                    ("host", &endpoint),
+                                    ("reason", DisconnectReason::UserRequested.kind()),
+                                ],
+                            ),
+                        );
+                        let _ = event_tx.send(Event::Disconnected(DisconnectedInfo {
+                            profile_id: plan.request.profile_id.clone(),
+                            host: plan.request.host.clone(),
+                            port: plan.request.port,
+                            reason: DisconnectReason::UserRequested,
+                        }));
+                        let _ = event_tx.send(Event::StateChanged(ConnectionState::Disconnected));
+                    }
+                } else if let Some(attempt) = connecting.take() {
                     attempt.gate.close();
                     attempt.task.abort();
                     let _ = attempt.task.await;
+                    session_request = None;
                     let _ = event_tx.send(Event::ConnectFailed(ConnectFailure::new(
                         &attempt.ctx,
                         ConnectError::Cancelled,
                     )));
                     let _ = event_tx.send(Event::StateChanged(ConnectionState::Disconnected));
                 } else if let Some(session) = active.take() {
+                    if let Some(handle) = probe.take() {
+                        handle.abort();
+                    }
                     *lock(&active_sftp) = None;
                     let _ = event_tx.send(Event::StateChanged(ConnectionState::Disconnecting));
                     let info = session.info.clone();
                     close_session(session).await;
+                    session_request = None;
                     record_line(
                         &config.log,
                         LogLevel::Info,
@@ -1174,6 +1664,26 @@ async fn run_worker(
                 attempt.gate.close();
                 match result {
                     Ok(Ok(parts)) => {
+                        if attempt.is_reconnect
+                            && let Some(plan) = reconnect.take()
+                        {
+                            record_line(
+                                &config.log,
+                                LogLevel::Info,
+                                "connect",
+                                &raw_event(
+                                    "reconnected",
+                                    &[
+                                        (
+                                            "host",
+                                            &format_endpoint(&plan.request.host, plan.request.port),
+                                        ),
+                                        ("attempt", &attempt.attempt_no.to_string()),
+                                        ("failures", &plan.failures.to_string()),
+                                    ],
+                                ),
+                            );
+                        }
                         let info = parts.info.clone();
                         *lock(&active_sftp) = Some(ActiveSftp {
                             profile_id: info.profile_id.clone(),
@@ -1200,55 +1710,84 @@ async fn run_worker(
                             sftp: parts.sftp,
                             info: parts.info,
                         });
+                        probe = None;
                     }
                     Ok(Err(error)) => {
-                        record_line(
-                            &config.log,
-                            LogLevel::Error,
-                            "connect",
-                            &raw_event(
-                                "failed",
-                                &[
-                                    (
-                                        "host",
-                                        &format_endpoint(&attempt.ctx.host, attempt.ctx.port),
-                                    ),
-                                    ("stage", error.stage().name()),
-                                    ("kind", error.kind()),
-                                ],
-                            ),
-                        );
-                        let _ = event_tx.send(Event::ConnectFailed(ConnectFailure::new(
-                            &attempt.ctx,
-                            error,
-                        )));
-                        let _ = event_tx.send(Event::StateChanged(ConnectionState::Disconnected));
+                        if attempt.is_reconnect && reconnect.is_some() {
+                            handle_reconnect_failure(
+                                error,
+                                attempt.attempt_no,
+                                &attempt.ctx,
+                                &event_tx,
+                                &config,
+                                &mut reconnect,
+                                &mut session_request,
+                            );
+                        } else {
+                            record_line(
+                                &config.log,
+                                LogLevel::Error,
+                                "connect",
+                                &raw_event(
+                                    "failed",
+                                    &[
+                                        (
+                                            "host",
+                                            &format_endpoint(&attempt.ctx.host, attempt.ctx.port),
+                                        ),
+                                        ("stage", error.stage().name()),
+                                        ("kind", error.kind()),
+                                    ],
+                                ),
+                            );
+                            session_request = None;
+                            let _ = event_tx.send(Event::ConnectFailed(ConnectFailure::new(
+                                &attempt.ctx,
+                                error,
+                            )));
+                            let _ =
+                                event_tx.send(Event::StateChanged(ConnectionState::Disconnected));
+                        }
                     }
                     Err(join_error) => {
-                        // The connect task panicked or was cancelled unexpectedly.
                         let error =
                             ConnectError::Transport(format!("连接任务异常结束：{join_error}"));
-                        record_line(
-                            &config.log,
-                            LogLevel::Error,
-                            "connect",
-                            &raw_event(
-                                "failed",
-                                &[
-                                    (
-                                        "host",
-                                        &format_endpoint(&attempt.ctx.host, attempt.ctx.port),
-                                    ),
-                                    ("stage", "connecting"),
-                                    ("kind", "task_join_error"),
-                                ],
-                            ),
-                        );
-                        let _ = event_tx.send(Event::ConnectFailed(ConnectFailure::new(
-                            &attempt.ctx,
-                            error,
-                        )));
-                        let _ = event_tx.send(Event::StateChanged(ConnectionState::Disconnected));
+                        if attempt.is_reconnect && reconnect.is_some() {
+                            handle_reconnect_failure(
+                                error,
+                                attempt.attempt_no,
+                                &attempt.ctx,
+                                &event_tx,
+                                &config,
+                                &mut reconnect,
+                                &mut session_request,
+                            );
+                        } else {
+                            // The connect task panicked or was cancelled unexpectedly.
+                            record_line(
+                                &config.log,
+                                LogLevel::Error,
+                                "connect",
+                                &raw_event(
+                                    "failed",
+                                    &[
+                                        (
+                                            "host",
+                                            &format_endpoint(&attempt.ctx.host, attempt.ctx.port),
+                                        ),
+                                        ("stage", "connecting"),
+                                        ("kind", "task_join_error"),
+                                    ],
+                                ),
+                            );
+                            session_request = None;
+                            let _ = event_tx.send(Event::ConnectFailed(ConnectFailure::new(
+                                &attempt.ctx,
+                                error,
+                            )));
+                            let _ =
+                                event_tx.send(Event::StateChanged(ConnectionState::Disconnected));
+                        }
                     }
                 }
             }
@@ -1256,37 +1795,60 @@ async fn run_worker(
                 let Some(session) = active.take() else {
                     continue;
                 };
+                if let Some(handle) = probe.take() {
+                    handle.abort();
+                }
                 *lock(&active_sftp) = None;
-                let info = session.info;
-                let level = match &reason {
-                    DisconnectReason::UserRequested | DisconnectReason::ReplacedByNewConnection => {
-                        LogLevel::Info
-                    }
-                    DisconnectReason::KeepaliveTimeout
-                    | DisconnectReason::Remote { .. }
-                    | DisconnectReason::Transport(_) => LogLevel::Warn,
-                };
+                finish_active_session(
+                    session,
+                    reason,
+                    &event_tx,
+                    &config,
+                    &mut reconnect,
+                    &mut connecting,
+                    &mut session_request,
+                );
+            }
+            Wake::PowerResume(ok) => {
+                power_wake.borrow_and_update();
+                if ok
+                    && let Some(session) = active.as_ref()
+                    && probe.is_none()
+                {
+                    let sftp = session.sftp.clone();
+                    let handle = tokio::spawn(async move {
+                        matches!(
+                            tokio::time::timeout(Duration::from_secs(3), sftp.canonicalize("."),)
+                                .await,
+                            Ok(Ok(_))
+                        )
+                    });
+                    probe = Some(handle);
+                }
+            }
+            Wake::ProbeDone(ok) => {
+                probe = None;
                 record_line(
                     &config.log,
-                    level,
+                    if ok { LogLevel::Info } else { LogLevel::Warn },
                     "connect",
                     &raw_event(
-                        "disconnected",
-                        &[
-                            ("host", &format_endpoint(&info.host, info.port)),
-                            ("reason", reason.kind()),
-                        ],
+                        "wake_probe",
+                        &[("result", if ok { "ok" } else { "failed" })],
                     ),
                 );
-                drop(session.sftp);
-                drop(session.handle);
-                let _ = event_tx.send(Event::Disconnected(DisconnectedInfo {
-                    profile_id: info.profile_id,
-                    host: info.host,
-                    port: info.port,
-                    reason,
-                }));
-                let _ = event_tx.send(Event::StateChanged(ConnectionState::Disconnected));
+                if !ok && let Some(session) = active.take() {
+                    *lock(&active_sftp) = None;
+                    finish_active_session(
+                        session,
+                        DisconnectReason::Transport("系统唤醒后连接已失效".to_string()),
+                        &event_tx,
+                        &config,
+                        &mut reconnect,
+                        &mut connecting,
+                        &mut session_request,
+                    );
+                }
             }
         }
     }
@@ -1326,8 +1888,9 @@ async fn connect_task(
     gate: Arc<HostKeyGate>,
     event_tx: mpsc::UnboundedSender<Event>,
     config: WorkerConfig,
+    announce_authenticating: bool,
 ) -> Result<ConnectedParts, ConnectError> {
-    connect_inner(request, gate, event_tx, config).await
+    connect_inner(request, gate, event_tx, config, announce_authenticating).await
 }
 
 enum PreparedAuth {
@@ -1341,6 +1904,7 @@ async fn connect_inner(
     gate: Arc<HostKeyGate>,
     event_tx: mpsc::UnboundedSender<Event>,
     config: WorkerConfig,
+    announce_authenticating: bool,
 ) -> Result<ConnectedParts, ConnectError> {
     let ConnectRequest {
         profile_id,
@@ -1432,7 +1996,9 @@ async fn connect_inner(
     };
 
     // 5. Authentication (US-102 / US-103).
-    let _ = event_tx.send(Event::StateChanged(ConnectionState::Authenticating));
+    if announce_authenticating {
+        let _ = event_tx.send(Event::StateChanged(ConnectionState::Authenticating));
+    }
     let auth_future = authenticate(&mut handle, &username, prepared);
     let outcome = match tokio::time::timeout(config.auth_timeout, auth_future).await {
         Err(_) => return Err(ConnectError::ConnectionTimedOut),

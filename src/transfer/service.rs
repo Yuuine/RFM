@@ -54,6 +54,7 @@ enum TransferCommand {
         local_dir: PathBuf,
     },
     SessionLost,
+    SessionClosed,
     CancelRoot {
         root_id: u64,
     },
@@ -208,9 +209,17 @@ impl TransferService {
         });
     }
 
-    /// Tells the worker the tab's SSH session ended.
+    /// Tells the worker the tab's SSH session ended unexpectedly; unfinished
+    /// tasks wait for automatic reconnect.
     pub fn session_lost(&self) {
         self.send(TransferCommand::SessionLost);
+    }
+
+    /// Tells the worker the tab's SSH session was closed deliberately (user
+    /// disconnect, reconnect terminated): unfinished tasks fail with
+    /// "连接已断开" and keep their `.rfmpart` files for a manual retry.
+    pub fn session_closed(&self) {
+        self.send(TransferCommand::SessionClosed);
     }
 
     pub fn cancel_root(&self, root_id: u64) {
@@ -586,6 +595,7 @@ impl Worker {
                 self.dirty = true;
             }
             TransferCommand::SessionLost => self.handle_session_lost(now),
+            TransferCommand::SessionClosed => self.handle_session_closed(now),
             TransferCommand::CancelRoot { root_id } => self.cancel_root(root_id, now),
             TransferCommand::CancelItem { root_id, item_id } => {
                 self.cancel_item(root_id, item_id, now)
@@ -613,6 +623,59 @@ impl Worker {
         let id = self.next_item_id;
         self.next_item_id += 1;
         id
+    }
+
+    fn handle_session_closed(&mut self, now: Instant) {
+        self.channel = None;
+        self.pending_conflict = None;
+        self.dirty = true;
+        let log = self.log.clone();
+        for root in &mut self.roots {
+            if root.task.status.is_finished() {
+                continue;
+            }
+            if let Some(handle) = root.scan_handle.take() {
+                handle.abort();
+            }
+            root.scanning = false;
+            root.prepared = false;
+            if let Some(cancel) = root.active_cancel.take() {
+                cancel.cancel();
+            }
+            // Drop the active item id so late pipeline messages are ignored.
+            root.active_item = None;
+            let error = TransferError::new(
+                crate::transfer::error::TransferErrorKind::ConnectionLost,
+                TransferStage::Prepare,
+            );
+            root.task.status = TransferStatus::Failed;
+            root.task.error = Some(error.clone());
+            root.task.note = None;
+            root.task.current_name = None;
+            root.task.speed_bps = 0.0;
+            root.task.eta_secs = None;
+            root.finished_at = Some(now);
+            for (j, rt) in root.item_runtimes.iter_mut().enumerate() {
+                rt.retry_at = None;
+                let item = &mut root.task.items[j];
+                if !item.status.is_finished() {
+                    item.status = TransferStatus::Failed;
+                    item.error = Some(error.clone());
+                    item.speed_bps = 0.0;
+                    item.note = None;
+                }
+            }
+            log_event(
+                &log,
+                LogLevel::Error,
+                "transfer_failed",
+                &[
+                    ("task", &root.task.id.to_string()),
+                    ("stage", error.stage_name()),
+                    ("kind", error.kind_name()),
+                ],
+            );
+        }
     }
 
     fn handle_session_lost(&mut self, _now: Instant) {

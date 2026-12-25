@@ -65,14 +65,14 @@ flowchart TB
 |---|---|---|
 | `ui/` | 已有（含多标签、远程浏览与文件操作） | GPUI 视图、交互状态、输入映射；不直接碰 russh/tokio |
 | `app.rs` | 已有 | 组装 `AppServices`、多标签外壳与每标签 slot、事件分发与折叠、根渲染；保持"薄" |
-| `ssh/` | 已有，M2 起扩展为连接管理器 | 物理连接生命周期、认证、known_hosts、KeepAlive、重连（M4）；只管连接 |
+| `ssh/` | 已有 | 物理连接生命周期、认证、known_hosts、KeepAlive、自动重连（首试立即 + 0.5→1→2→5→10 s 封顶，`RetryNow` / `Disconnect`、终止类错误分类、凭证内存复用）、Windows 电源恢复通知与 SFTP 3 s 唤醒探测（`power.rs`）；只管连接 |
 | `sftp/` | 已有 | 基于控制连接的目录列举、元数据、新建/重命名/删除；命令 + 事件 |
 | `transfer/` | 已有 | 每标签独立 `TransferService`（每标签串行文件任务、独立 SFTP 通道 `RawSftpSession`、`.rfmpart` 续传、冲突确认、重试、等待重连、速度/进度聚合）；`pipeline.rs` 上传下载、`service.rs` 队列与事件、`error.rs`/`model.rs`/`speed.rs` 纯逻辑 |
-| `config/` | 已有 profiles / settings | `profiles.json`、`settings.json` 原子读写与损坏检测；列宽/排序/隐藏文件/上次下载目录/共享底部抽屉开合、高度、当前页签已持久化；窗口位置与上次连接随 M4 接入 |
+| `config/` | 已有 | `profiles.json`、`settings.json` 原子读写、只读启动预检 `inspect`（不修改文件）与损坏检测；持久化列宽/排序/隐藏文件/上次下载目录/共享底部抽屉/窗口几何 `window`/上次连接 `last_profile_id` |
 | `credentials.rs` | 已有 | Windows 凭据管理器 + 内存实现 |
-| `logging.rs` | 已有基础版 | 分级日志、内存环形缓冲、轮转/panic 记录（见 §6） |
+| `logging.rs` | 已有 | 分级日志、内存环形缓冲、2 MiB × 3 份轮转、全局 panic 钩子（写 `[ERROR] [panic]` 与 `crash.json` 后退出 101）、崩溃元数据读写与陈旧清理（见 §6） |
 | `platform/`（或 `ui/` 内薄封装） | 新增 | rfd 对话框、拖入路径、剪贴板、资源管理器打开日志/定位文件 |
-| 看守进程 | M4 新增 | 同一 exe 的隐藏模式 `--crash-guard <pid>`，见 §5 |
+| `crash_guard.rs` | 新增 | 同一 exe 的隐藏看守模式解析/启动、Win32 进程等待（`OpenProcess` / `WaitForSingleObject` / `GetExitCodeProcess`）、崩溃报告构造、日志目录打开与重新启动（见 §5） |
 
 **不做**：多 crate workspace、插件系统、通用事件总线、多窗口/标签拖出/分屏；单窗口内支持多标签（每标签独立会话），以后需要扩展（编辑、本地视图、独立传输连接）时在现有模块边界上增加，不提前搭架子。
 
@@ -84,16 +84,17 @@ flowchart TB
 | `rust-toolchain.toml` | Rust 1.100.1（rustfmt、clippy） |
 | `.cargo/config.toml` | `x86_64-pc-windows-msvc` 启用 `+crt-static` |
 | `themes/rfm-light.json` | RFM Light 主题与设计 token |
-| `src/main.rs` | 入口、CLI 参数（`--version`、`--help`、`--exit-after-ms`、`--data-dir`、`--memory-credentials`、`--automation-scenario`；M4 增 `--crash-guard`） |
+| `src/main.rs` | 入口、CLI 参数（`--version`、`--help`、`--exit-after-ms`、`--data-dir`、`--memory-credentials`、`--automation-scenario`、内部看守模式 `--crash-guard`） |
 | `src/app.rs` | 主窗口外壳（全局状态、标签列表、激活标签 slot 与事件处理） |
 | `src/theme.rs` | 主题预置与字体探测（避免启动时字体枚举开销） |
 | `src/launch.rs` | 数据目录解析、自动化场景启动 |
 | `src/assets.rs` | 图标等内嵌资源 |
-| `src/logging.rs` | 日志（`%LOCALAPPDATA%\RemoteFileManager\logs\app.log`） |
+| `src/logging.rs` | 日志（`%LOCALAPPDATA%\RemoteFileManager\logs\app.log`；轮转、panic 记录、`crash.json`） |
+| `src/crash_guard.rs` | 看守进程等待/报告/启动与崩溃页动作（`--crash-guard <pid>`） |
 | `src/config/` | `paths.rs`、`profile.rs`、`store.rs`、`settings.rs`：`profiles.json` 与 `settings.json` 读写 |
 | `src/credentials.rs` | keyring 凭据存储 + 内存测试实现 |
-| `src/ssh/` | `service.rs`（连接引擎/运行时/通道）、`known_hosts.rs`、`auth.rs`、`test_server.rs`、`engine_tests.rs` |
-| `src/ui/` | `state.rs`、`palette.rs`、`widgets.rs`、`tabs.rs`（标签状态槽、标签顺序逻辑、40 px 标题/标签栏与快捷键）、`home.rs`、`connect_dialog.rs`、`hostkey.rs`、`remote.rs`（远程视图与交互）、`files.rs`（远程浏览纯状态与格式化）、`log_console.rs`（单行全局状态栏、共享底部抽屉两页与日志筛选/复制）、`overlays.rs`（右键菜单、删除确认） |
+| `src/ssh/` | `service.rs`（连接引擎/运行时/通道/自动重连）、`power.rs`（Windows 电源恢复通知）、`known_hosts.rs`、`auth.rs`、`test_server.rs`、`engine_tests.rs` |
+| `src/ui/` | `state.rs`、`palette.rs`、`widgets.rs`、`tabs.rs`（标签状态槽、标签顺序逻辑、40 px 标题/标签栏与快捷键）、`home.rs`（上次连接高亮）、`connect_dialog.rs`、`hostkey.rs`、`remote.rs`（远程视图、重连横幅/遮罩与交互）、`files.rs`（远程浏览纯状态与格式化）、`log_console.rs`（单行全局状态栏、共享底部抽屉两页与日志筛选/复制）、`overlays.rs`（右键菜单、删除确认、断开确认）、`recovery.rs`（独立启动恢复窗口）、`crash.rs`（全窗口错误页） |
 | `scripts/check-exe.ps1` | Release 独立 exe 门禁（非系统导入 = 0、同目录 DLL = 0） |
 | `scripts/e2e-m1b.ps1` | 连接闭环端到端自动化脚本（截图输出到 `docs/screenshots/`，已被忽略） |
 | `.github/workflows/ci.yml` | CI：fmt / clippy / test / release / 独立 exe 门禁 / `cargo audit` |
@@ -107,7 +108,7 @@ flowchart TB
 | **UI 线程**（GPUI 主线程） | 渲染、输入、把事件折叠进各标签 UI 状态；小文件配置读写（毫秒级原子写） | 不做网络/长阻塞 I/O；不直接调用 russh/tokio API |
 | **`rfm-ssh` 运行时**（单后台线程 tokio，进程内共享，已有） | 各标签的物理 SSH 连接（每标签一个 `SshService` worker，各自的 `active_sftp` 与会话）、认证、known_hosts、KeepAlive；`sftp/` 每标签一个 `FsService` worker 的目录与文件操作任务；`transfer/` 每标签一个 `TransferService` worker 的传输调度、`RawSftpSession` pipeline、进度/速度聚合（不新建线程或运行时） | 通过各自命令/事件通道与 UI 通信 |
 | **短阻塞任务** | 私钥解密（`spawn_blocking`）、rfd 原生对话框（独立后台线程 + channel） | 绝不在 UI 线程或异步 worker 上执行 |
-| **看守进程**（M4） | `RFM.exe --crash-guard <pid>`，普通运行时只等待主进程，不加载界面 | 正常退出时随主进程结束，不留孤儿 |
+| **看守进程** | `RFM.exe --crash-guard <pid>`，普通运行时只等待主进程，不加载界面 | 正常退出时随主进程结束，不留孤儿 |
 
 ### 3.2 连接模型（单窗口多标签，每标签独立会话）
 
@@ -143,7 +144,7 @@ flowchart TB
 - 传输通道：`SshService::open_transfer_sftp(timeout)` 向 worker 发送一次性请求，worker 在活动会话上 `channel_open_session` + `request_subsystem(true, "sftp")`（默认 10 s 超时）并返回 `Arc<RawSftpSession>`（`init().await`，请求超时 10 s）；打开/失败分别记录 `transfer_channel_opened` / `transfer_channel_failed kind=<not_connected|timeout|transport>`。
 - 连接参数默认：`client::Config` 中 `keepalive_interval = 10 s`、`keepalive_max = 2`（禁用为 0）、`inactivity_timeout = None`、`nodelay = true`；静默黑洞发现 ≈ `(max + 1) × interval` ≈ 30 s；`russh-sftp` 单请求 10 s 超时视为连接异常信号。
 - 重连状态机：退避 `[0.5, 1, 2, 5, 10]` 秒封顶 10 s；状态 `Disconnected / Connecting / Reconnecting{Waiting, Attempting} / Connected`；快照含 `failures`、`next_retry_at`、`last_disconnect_kind`（`Remote{reason,message}` / `KeepaliveTimeout` / `Error`）；命令 `connect / retry_now / disconnect / set_current_dir`；不并发、不重叠重连。
-- 连接引擎：进程级共享 tokio 运行时（`rfm-ssh`）+ 每标签独立的 `SshService` 命令/事件通道；事件 `StateChanged / HostKeyPrompt / Connected / ConnectFailed / Disconnected` 顺序有保证；等待指纹决策期间暂停连接超时；任何决定前不发送认证凭据；`ConnectError` 稳定分类并给出中文提示；每个标签同一时间最多一个活动会话，同标签内发起新连接先断开旧会话；自动重连/退避在 M4 接入。
+- 连接引擎：进程级共享 tokio 运行时（`rfm-ssh`）+ 每标签独立的 `SshService` 命令/事件通道；事件 `StateChanged / HostKeyPrompt / Connected / ConnectFailed / Disconnected` 顺序有保证；等待指纹决策期间暂停连接超时；任何决定前不发送认证凭据；`ConnectError` 稳定分类并给出中文提示；每个标签同一时间最多一个活动会话，同标签内发起新连接先断开旧会话；自动重连/退避由 `ssh/power.rs` 与 `ssh/service.rs` 提供（见 §5/§6）。
 
 ### 4.3 传输引擎
 
@@ -158,8 +159,8 @@ flowchart TB
 - **递归**：文件夹枚举（`scan_upload` / `scan_download`）按名称排序；不跟随符号链接/目录联接（遇到跳过并计入 `skipped`）；显式选择的单个根符号链接按目标处理；空目录也会创建。下载扫描（`scan_download_with_progress`）以最多 8 个并发目录列举（`JoinSet`，同一额外 SFTP 通道）避免高延迟链路逐目录串行等待，并节流上报 `ScanProgress { root_id, items, bytes }` 到 worker，更新准备中任务的总字节与已发现项数（`TransferTask::scan_items`），界面副行实时显示「已发现 N 项 · 大小」；`readdir` 遇到 `SSH_FX_EOF` 或空 `Name` 包即结束目录，避免异常服务器导致死循环；最终文件列表按相对路径排序。
 ### 4.4 配置与凭据存储
 - `%APPDATA%\RemoteFileManager\profiles.json`：`{"version":1,"profiles":[...]}`；version 不匹配视为不可用；不含密码/口令/私钥内容；写入为同目录 `.tmp` + rename 原子替换；复制配置不复制已保存凭据；删除配置同步删除凭据。
-- `settings.json`：`{"version":1,"show_hidden":true,"sort":{"column":"name|size|modified|permission","ascending":true},"column_widths":{"name":400,"size":92,"modified":136,"permission":108,"kind":88},"last_download_dir":null,"bottom_drawer_open":false,"bottom_drawer_height":280.0,"bottom_drawer_page":"transfer"}`；与 profiles 相同的原子写入、版本校验与损坏备份（`.bak`，已存在则追加时间戳）逻辑。列宽读取时钳制在 48–1200 px；抽屉高度默认 280、读取/写入钳制 140–1200、实际使用再按窗口高度动态限制，非法页签回退 `transfer`，旧文件缺省字段使用默认值。排序、隐藏文件、列宽、上次下载目录、抽屉开合/页签/拖拽释放高度在交互后立即写入（拖拽中只改内存）。窗口位置与上次连接等其余偏好随 M4 接入。
-- 配置损坏/不可读时不覆盖原文件：M1~M3 启动时自动改名为 `.bak` 并提示；M4 起改为先弹出启动恢复对话框，用户选择"备份并重建"才改名（见 §5）。
+- `settings.json`：`{"version":1,"show_hidden":true,"sort":{"column":"name|size|modified|permission","ascending":true},"column_widths":{"name":400,"size":92,"modified":136,"permission":108,"kind":88},"last_download_dir":null,"bottom_drawer_height":280.0,"bottom_drawer_page":"transfer","window":null,"last_profile_id":null}`；与 profiles 相同的原子写入、版本校验与损坏备份（`.bak`，已存在则追加时间戳）逻辑。列宽读取时钳制在 48–1200 px；抽屉高度默认 280、读取/写入钳制 140–1200、实际使用再按窗口高度动态限制，非法页签回退 `transfer`；`window`（`x`/`y`/`width`/`height`/`maximized`）尺寸须在 720×480 ~ 10000×10000 且启动时至少与一个显示器可见区域重叠 160×80 px，否则回退居中 1120×720；变化经 `observe_window_bounds` 去抖约 400 ms 写入，关闭前补写；`last_profile_id` 在连接成功时写入，仅首页高亮不自动连接；旧文件缺省字段使用默认值。排序、隐藏文件、列宽、上次下载目录、抽屉页签/拖拽释放高度在交互后立即写入（拖拽中只改内存）；抽屉开合状态不持久化，每次启动默认收起（旧文件中的 `bottom_drawer_open` 字段被忽略）。
+- 配置损坏/不可读时不覆盖原文件：启动先做只读 `inspect` 预检，`profiles.json` / `settings.json` 异常时显示启动恢复窗口，只有用户选择"备份并重建"才对损坏文件改名为 `.bak` 并以默认配置继续（健康文件保留），选择"退出程序"不改动文件（见 §5）。
 - Windows 凭据管理器服务名 `RemoteFileManager`，账号 `<profile-id>:password` / `<profile-id>:passphrase`；选择"记住"且留空表示保持已保存，不勾选"记住"则删除已保存凭据；Windows 上 `keyring` 仅编译 `keyring-core` + `windows-native-keyring-store`。
 
 ### 4.5 首页"连接"规则
@@ -181,7 +182,7 @@ flowchart TB
 ### 4.7 多标签与界面状态隔离
 
 - **每标签状态**：`TabSlot` 持有 `SshService`、`FsService`、`TransferService`、`ConnectionUi`、`RemoteBrowser`、`RemoteUi`（过滤/路径/行内输入及订阅、滚动位置、加载指示）、传输快照与 `TransferUi`（展开的根任务、冲突「全部应用」勾选、拖放高亮）以及该标签的右键菜单、连接删除确认、远程删除确认、连接对话框与其订阅、主机指纹焦点、待打开的预填连接对话框。切换标签不丢失各标签的传输任务与冲突对话框（冲突状态在 worker 快照中保留，后台任务继续运行）。
-- **全局状态**：`ProfileStore`、`SettingsStore`、`AppLog`、共享底部抽屉 `LogConsoleState`（开合、高度、当前页签 传输/日志、日志列表、滚动与拖拽状态、滑动开关动画起点，持久化开合/高度/页签到 settings；模块筛选、仅错误/警告与筛选菜单开合为会话内 UI 状态）、`ToastQueue`、根焦点、活动标签列表与 `SshServiceConfig` 模板。状态栏/抽屉的日志与传输按钮通过纯函数 `visible_log_indices()` 过滤日志可见索引；`筛选日志` 下拉菜单位于根 overlay 层，Esc/点击外部/切页/收起/切标签/打开其他菜单时关闭；滑动开关用 GPUI `with_animation`（180 ms ease-out）在页面切换时平移白色滑块，从收起展开时静态定位。
+- **全局状态**：`ProfileStore`、`SettingsStore`、`AppLog`、共享底部抽屉 `LogConsoleState`（开合、高度、当前页签 传输/日志、日志列表、滚动与拖拽状态、滑动开关动画起点，开合仅会话内、每次启动默认收起，持久化高度/页签到 settings；模块筛选、仅错误/警告与筛选菜单开合为会话内 UI 状态）、`ToastQueue`、根焦点、活动标签列表与 `SshServiceConfig` 模板。状态栏/抽屉的日志与传输按钮通过纯函数 `visible_log_indices()` 过滤日志可见索引；`筛选日志` 下拉菜单位于根 overlay 层，Esc/点击外部/切页/收起/切标签/打开其他菜单时关闭；滑动开关用 GPUI `with_animation`（180 ms ease-out）在页面切换时平移白色滑块，从收起展开时静态定位。
 - **输入订阅路由**：过滤/路径/行内输入订阅在创建时绑定所属 `TabId`，回调仅在 `AppShell::active.id == tab_id` 时执行，避免后台标签的编程式 `set_value` 或残留事件落到当前标签；对话框与原生私钥选择器结果同样绑定发起标签，切换后忽略旧结果。
 - **切换清理**：切换前关闭当前标签的菜单、删除确认、连接对话框（不取消其在途连接）并取消行内/路径编辑，随后交换槽并把焦点交还根节点；目标标签的待聚焦标志（如主机指纹模态框）在其渲染时消费。
 - **新建标签**：`+` / `Ctrl+T` 由 `new_tab_following_active` 处理：先记录激活标签的已连接会话所属 `profile_id`，创建并激活新标签后按首页「连接」同一流程重新连接（有已保存凭据直连；缺少已保存密码时打开预填连接对话框）；连接成功后 `begin_remote_session` 以 `session.home_dir` 打开该服务的用户主目录。激活标签为首页或连接中时，`followed_profile` 返回 `None`，新标签为普通首页标签；胶囊「新建连接…」与自动化场景仍调用 `new_tab` 创建空白首页标签。
@@ -191,15 +192,22 @@ flowchart TB
 ## 5. 崩溃恢复与启动恢复
 
 ### 5.1 运行时崩溃（画板 14）
-- **Rust panic（可展开）**：启动时安装全局 `std::panic::set_hook`。钩子先把 `[ERROR] [panic]` 写入日志：panic 文本、线程名、`file:line`、`Backtrace::force_capture()`（release 开了 `strip = "symbols"`，backtrace 函数名为地址，定位以文本 + `file:line` 为主；必要时本地保留 `.pdb` 排查，不随 exe 分发），并记录结构化崩溃信息（错误类型、发生时间、日志路径）供错误页使用。若当前进程还能安全渲染（需在 M4 验证 GPUI 在 panic 后能否继续运行），在进程内切到错误页；否则由看守进程兜底。
-- **硬崩溃**（访问冲突、栈溢出、`abort` 等进程内无法捕获的错误）：由**看守进程**兜底。主程序启动时拉起 `RFM.exe --crash-guard <pid>`（同一 exe 的隐藏模式，等待期间不加载 GPUI）。主进程正常退出时看守进程随之退出；主进程异常退出时，看守进程显示全窗口错误页：错误类型（panic 类型的错误信息来自日志/状态文件；硬崩溃无机会写入时显示"进程异常退出 + 退出码 + 时间"）、发生时间、日志路径，以及「打开日志文件夹」「复制错误信息」「退出程序」「重新启动」（主按钮：启动新的主进程后看守进程退出）。
-- 看守进程相关约束：不留下孤儿进程；自动化/测试运行（`--exit-after-ms`、e2e 脚本）正常退出时同样不留看守进程并需回归；错误页与崩溃信息不含凭据。具体进程间信息传递与重启实现细节在 M4 细化。
+- **Rust panic**：生产进程在 `AppServices::open` 后安装一次全局 `std::panic::set_hook`（`#[cfg(not(test))]`，看守进程不安装）。钩子带重入保护（再次进入直接退出 101）并在 `catch_unwind` 内执行：
+  - 用非阻塞 `try_lock` 尽力写入 `[ERROR] [panic] event=panic kind=unexpected_error location=<file:line:col> thread=<name> message=<文本> backtrace=<单行>`（日志锁被占用时跳过文件写入，避免自锁）；
+  - 原子写 `logs/crash.json`（`version`、`parent_pid`、`kind: "panic"`、`occurred_at` unix 秒、`log_path`；不含凭据或配置内容）；
+  - 调用 `std::process::exit(101)` 结束主进程。不做进程内 GPUI 切页（避免 unwind 穿过 GPUI 的不确定性），统一由看守进程显示错误页。
+- **看守进程**：主进程在 `AppServices::open` 成功后、打开主窗口前拉起 `RFM.exe --crash-guard <pid> [原始参数...]`（`CREATE_NO_WINDOW`，stdio 置空；启动失败只写 `crash_guard_spawn_failed` 警告日志，不影响主流程）。看守进程解析 `--crash-guard` 后先用 `kernel32` 原始 FFI 等待目标进程退出（不加载 GPUI）：`OpenProcess` 失败或退出码为 0（正常关闭、`--exit-after-ms`、退出程序）时静默退出；非 0 退出码时进入错误页：
+  - 读取与 `pid` 匹配且 `kind = "panic"` 的 `crash.json` → 错误类型 `意外错误（UNEXPECTED_ERROR）`、发生时间来自元数据；
+  - 否则（硬崩溃、无匹配元数据）→ `进程异常退出（退出码 0x…）`、发生时间为当前时间；
+  - 读取后删除元数据；随后加载 GPUI 显示 1120×720 错误页（`ui/crash.rs`）。`--exit-after-ms` 同时用于错误页自动退出，便于自动化测试与截图。
+- **错误页动作**：「打开日志文件夹」用资源管理器打开日志目录；「复制错误信息」复制错误类型/发生时间/日志路径并 Toast「已复制错误信息」；「退出程序」退出看守进程；「重新启动」以原始参数（去掉 `--crash-guard <pid>`）启动新主进程后看守退出，启动失败显示错误 Toast。
+- **约束**：不留下孤儿看守进程（正常退出/自动化/`--exit-after-ms` 均回归检查）；看守自身不安装 panic 钩子、不再拉起看守；错误页/崩溃元数据不含凭据；关闭错误页等同退出看守。`--automation-scenario crash-error` 在主窗口内渲染同一 `CrashView` 用于截图回归（不实际崩溃）。
+- 启动时 `AppServices::open` 清理与当前进程不匹配、损坏或陈旧的 `logs/crash.json`，避免误报上一次崩溃。
 
-### 5.2 启动恢复（画板 15）
-- 启动时读取 `profiles.json`、`settings.json`，区分"不存在（首次启动，使用默认配置）"与"损坏/不可读"；后者不覆盖、不改名原文件，先显示恢复对话框（无关闭按钮，二选一）：
-  - **备份并重建**：原文件重命名为 `<名称>.bak`（已存在则追加时间戳），以默认配置继续启动；
-  - **退出程序**：直接退出。
-- 该流程在 M4 接入；M1~M3 期间启动时自动备份重建的行为届时由对话框流程取代。
+### 5.2 启动恢复（画板 15 / 15b）
+- 启动流程：解析参数与数据路径 → 只读预检 `profiles.json` 与 `settings.json`（`ProfileStore::inspect` / `SettingsStore::inspect`：区分不存在、可读、损坏/不可读/版本不支持，返回原路径与备份路径预览；**不备份、不改名、不覆盖**）。无问题时按原流程打开服务与主窗口。
+- 有问题时先打开独立恢复窗口（`ui/recovery.rs`，560×352；两个文件同时损坏时高度 416 并在同一卡片列出两组路径；无原生关闭按钮/不可缩放、无 Esc 关闭）：「备份并重建」调用 `AppServices::open`（仅对损坏文件按现有规则改名为 `<名称>.bak`，已存在则追加时间戳；健康文件保留原样），写 `config_recovered` 日志（`file` / `backup`），关闭恢复窗口并打开主窗口（应用几何、不再弹旧 toast）；「退出程序」或关闭恢复窗口直接退出，不改动任何文件。
+- 恢复窗口不可缩放；启动失败时在按钮左侧显示错误信息。自动化场景 `startup-recovery` 使用演示路径（`%APPDATA%\RemoteFileManager\profiles.json`）展示同一窗口，不触碰真实文件。
 
 ## 6. 日志
 
@@ -209,15 +217,16 @@ flowchart TB
 - **格式**：`<RFC3339 UTC> [级别] [模块] 消息`，级别 `ERROR / WARN / INFO / DEBUG`；应用事件消息统一为原始结构化行 `event=<名称> key=value ...`（由 `raw_event()` 生成；值含空白、`=`、引号或反斜杠时用双引号包裹并转义），便于 grep 且无需为每条事件编写中文文案（如 `[ERROR] [connect] event=failed host=192.0.2.10:22 stage=connecting kind=connection_refused`）。错误事件只记录 `kind` / `stage` 等稳定字段；中文 `user_message()` 仅用于 Toast / 对话框，不写入日志。
 - **级别**：`LogLevel` 顺序 `Error < Warn < Info < Debug`，文件与日志台均使用英文标记（`ERROR/WARN/INFO/DEBUG`），日志台按等级着色。
 - **级别与开关**：默认记录 `INFO` 及以上应用事件与 `WARN`/`ERROR` 第三方库日志；设置 `RFM_LOG=debug` 后，`AppLog` 额外接收 `DEBUG` 应用事件，`log` 桥接器把 `russh` / `russh-sftp` 的级别上限提高到 `DEBUG`（含 `INFO`，不含 `TRACE`）。错误始终记录；`DEBUG` 过滤在 `AppLog::log` / `record` 内统一执行。
-- **记录范围**：启动（版本）；连接生命周期（`connecting` / `connected` / `failed` / `disconnected`）；主机指纹事件（`matched` / `unknown_prompt` / `trusted_saved` / `unknown_cancelled` / `changed_prompt` / `changed_accepted` / `changed_rejected` / `store_error` / `lookup_error`）；目录读取与文件操作（`op_failed`、`folder_created`、`renamed`、`delete_finished`）的成功与失败；配置损坏备份（`config_recovered`）；传输任务生命周期（`transfer_queued` / `transfer_started` / `transfer_finished` / `transfer_failed` / `transfer_retry` / `transfer_resumed` / `transfer_source_changed` / `transfer_conflict` / `transfer_cancelled` / `transfer_waiting_reconnect` / `transfer_removed` / `transfer_channel_opened` / `transfer_channel_failed` / `transfer_drop`，`transfer_child_started` 为 DEBUG）；与 M4 panic / 看守进程配合。
+- **记录范围**：启动（版本）；连接生命周期（`connecting` / `connected` / `failed` / `disconnected`）；自动重连（`reconnect_started` / `reconnect_attempt` / `reconnect_failed` / `reconnect_wait` / `reconnected` / `reconnect_stopped`；唤醒探测 `wake_probe result=ok|failed`；看守拉起失败 `crash_guard_spawn_failed`）；主机指纹事件（`matched` / `unknown_prompt` / `trusted_saved` / `unknown_cancelled` / `changed_prompt` / `changed_accepted` / `changed_rejected` / `store_error` / `lookup_error`）；目录读取与文件操作（`op_failed`、`folder_created`、`renamed`、`delete_finished`）的成功与失败；配置损坏备份（`config_recovered file=... backup=...`）；传输任务生命周期（`transfer_queued` / `transfer_started` / `transfer_finished` / `transfer_failed` / `transfer_retry` / `transfer_resumed` / `transfer_source_changed` / `transfer_conflict` / `transfer_cancelled` / `transfer_waiting_reconnect` / `transfer_channel_opened` / `transfer_channel_failed` / `transfer_drop`，`transfer_child_started` 为 DEBUG）；panic 记录 `[ERROR] [panic] event=panic kind=unexpected_error location=... thread=... message=... backtrace=...`。
 - **写入路径与来源边界**：
   - `AppLog::record(level, module, message)`：写文件并追加到日志台内存缓冲。用于应用层原始事件，由 SSH 引擎、SFTP 服务和 `AppShell` 在事件源头直接记录（UI 层不再拼中文日志）。
   - `AppLog::log(level, module, message)`：只写文件，不进入日志台。用于第三方库原始日志的 `log` crate 桥接器：仅接收 target 为 `russh` / `russh::*` / `russh_sftp` / `russh_sftp::*` 的记录，模块名使用 target，默认上限 `Warn`，`RFM_LOG=debug` 时上限 `Debug`；即使开启 debug 也不会挤占日志台的 500 条缓冲。
 - **内存缓冲（日志台）**：`AppLog` 持有共享的 `LogBuffer`（`Arc<Mutex<VecDeque<LogEntry>>>`，容量 500，超出丢最旧；`seq` 单调递增）；`LogEntry { seq, time_secs, level, module, message }`。UI 每 25 ms 轮询按 `last_seen_seq` 增量取新条目到日志台状态；模块筛选（`connect`/`ssh`/`hostkey` 归「连接」、`fs` 归「文件」、`transfer` 归「传输」、其余归「应用」）与「仅错误/警告」只决定可见索引，复制把可见行按 `HH:MM:SS LEVEL message` 写入剪贴板并 Toast 计数；界面不提供清空按钮，筛选/复制不修改缓冲与 `app.log`。日志台为易失性会话视图，不读取历史文件、不持久化。`AppLog` 由 `AppServices` 创建后共享给所有标签的 SSH、SFTP 服务与 `AppShell`（日志台全局显示全部标签事件）；`AppServices::open` 安装一次性的 `log` 全局桥接器（不新增依赖包，`log = "=0.4.35"` 已在依赖树中）。
 - **不记录**：密码、口令、令牌、私钥内容、文件内容；默认不记每次进度或每次点击，避免日志膨胀。
-- **轮转**：写入前检查文件大小（如 1~2 MiB），超过则 `app.log → app.log.1`、依次保留 3 份；单文件追加由进程内互斥锁串行化。
+- **轮转**：写入前在进程内互斥锁下检查 `app.log` 大小，达到/超过 2 MiB 时删除 `app.log.3`，依次 `app.log.2 → .3`、`.1 → .2`、`app.log → .1`，随后新建追加；最多保留 3 份历史。改名/删除失败不 panic，继续追加当前文件；单文件追加与轮转由同一互斥锁串行化。阈值可由测试注入较小值。
 - **降级**：写日志失败（磁盘满、无权限等）不得影响主流程，也不得导致 panic；行内换行符替换为空格，保证一条事件一行。
-- M4 与画板 14 的「打开日志文件夹」「复制错误信息」配合；当前已接入原始连接生命周期、主机指纹、SFTP 目录/文件操作、传输生命周期与第三方库桥接日志；轮转、panic 与看守进程随 M4 补齐。
+- **崩溃元数据与启动清理**：`logs/crash.json` 由 panic 钩子原子写入（`config::write_atomic`），看守进程读取匹配 `parent_pid` 的 `kind=panic` 记录后删除；`AppServices::open` 启动时删除不匹配当前进程或损坏的陈旧元数据；元数据只含版本、PID、类型、时间与日志路径，不含凭据。
+- 与画板 14 的「打开日志文件夹」「复制错误信息」配合；已接入连接生命周期、自动重连、唤醒探测、主机指纹、SFTP 目录/文件操作、传输生命周期、第三方库桥接日志、轮转、panic 元数据与看守进程。
 
 ## 7. 依赖与许可
 
@@ -257,7 +266,7 @@ flowchart TB
 
 已知限制与待复测项：
 - 传输吞吐在真实测试机上经用户自建加密组网测得，**有线千兆内网需复测**。
-- 休眠唤醒事件尚未接入 Windows 唤醒通知触发重连探测（以 KeepAlive 超时近似）。
+- 休眠唤醒通过 Windows 电源恢复通知（`PowerRegisterSuspendResumeNotification` 回调 → 全局 `watch`）触发 SFTP 3 s 超时 `canonicalize(".")` 探测；探测失败进入自动重连（非 Windows 平台为 no-op stub）。
 - 独立 exe 尚未在真正全新、无任何开发工具的 Windows 系统上实测；"全新系统首次冷启动"为主要已知风险。
 
 ## 9. 正式工程配置
@@ -266,7 +275,7 @@ flowchart TB
 - `rust-toolchain.toml`：`channel = "1.100.1"`，`components = ["rustfmt", "clippy"]`。
 - `.cargo/config.toml`：`[target.x86_64-pc-windows-msvc] rustflags = ["-C", "target-feature=+crt-static"]`。
 - `[profile.release]`：`strip = "symbols"`、`lto = "thin"`、`codegen-units = 1`（保持默认 `opt-level = 3` 与 `panic = "unwind"`，不做激进压榨；单 exe ≤ 25 MiB）。
-- 自动化/测试专用 CLI：`--data-dir <DIR>`（或 `RFM_DATA_DIR`）、`--memory-credentials`、`--automation-scenario <NAME>`、`--exit-after-ms <MS>`；另有 `--version`、`--help`；M4 增 `--crash-guard <pid>`（内部使用，不出现在正常界面）。
+- 自动化/测试专用 CLI：`--data-dir <DIR>`（或 `RFM_DATA_DIR`）、`--memory-credentials`、`--automation-scenario <NAME>`（含 `reconnecting` / `reconnect-failed` / `startup-recovery` / `crash-error`）、`--exit-after-ms <MS>`；另有 `--version`、`--help`；内部看守模式 `--crash-guard <pid> [原始参数...]`（不出现在帮助与正常界面）。
 
 ## 10. 版本锁定与依赖策略
 
@@ -325,5 +334,5 @@ cargo audit --no-fetch
 
 ### 界面与范围变更流程
 
-- `docs/design/` 的 19 张导出图与 `docs/ui-spec.md` 为 P0 界面基线：界面调整须先修改 Penpot 设计稿并重新导出对应 PNG，再同步更新 `docs/ui-spec.md`；已定稿画板不得被随意改动，变更需在文档中说明原因。
+- `docs/design/` 的 20 张导出图与 `docs/ui-spec.md` 为 P0 界面基线：界面调整须先修改 Penpot 设计稿并重新导出对应 PNG，再同步更新 `docs/ui-spec.md`；已定稿画板不得被随意改动，变更需在文档中说明原因。
 - 产品范围或验收标准变更须同步修订 `docs/product.md`（及 `docs/ui-spec.md`、`docs/architecture.md` 如涉及），并在本地 `CLAUDE.md` 记录缘由。

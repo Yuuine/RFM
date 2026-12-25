@@ -1269,7 +1269,9 @@ async fn server_disconnect_reports_reason_and_clears_session() {
         &server.host_key_pub(),
     )
     .unwrap();
-    let mut service = env.service();
+    // This test covers the legacy passive-disconnect path, so disable the
+    // automatic reconnect cycle that production enables.
+    let mut service = SshService::new(env.config().with_auto_reconnect(false)).expect("service");
 
     let mut seen = Vec::new();
     assert!(service.connect(password_request("p-passive", server.port(), PASSWORD)));
@@ -1297,6 +1299,232 @@ async fn server_disconnect_reports_reason_and_clears_session() {
     let log_text = env.log_text();
     assert!(log_text.contains("event=disconnected"), "{log_text}");
     assert!(!log_text.contains(PASSWORD), "{log_text}");
+}
+
+#[tokio::test]
+async fn unexpected_disconnect_reconnects_after_server_restart() {
+    let env = TestEnv::new("reconnect-restart");
+    let server = TestServer::start(&env, Vec::new()).await;
+    let port = server.port();
+    let host_key = server.host_key.clone();
+    let state = server.state.clone();
+    known_hosts::learn(&env.known_hosts, "127.0.0.1", port, &server.host_key_pub()).unwrap();
+    let config = env
+        .config()
+        .with_reconnect_backoff(vec![Duration::from_millis(60), Duration::from_millis(80)]);
+    let mut service = SshService::new(config).expect("service");
+
+    let mut seen = Vec::new();
+    assert!(service.connect(password_request("p-reconnect", port, PASSWORD)));
+    expect_connected(&mut service, &mut seen).await;
+
+    // Stopping the server drops the live session; automatic reconnect starts
+    // immediately and keeps retrying with the configured backoff.
+    server.stop().await;
+    let wait = recv_until(&mut service, &mut seen, |event| {
+        matches!(
+            event,
+            Event::Reconnect(snapshot)
+                if snapshot.failures >= 1
+                    && matches!(snapshot.phase, ReconnectPhase::Waiting { .. })
+        )
+    })
+    .await;
+    let Event::Reconnect(snapshot) = wait else {
+        unreachable!()
+    };
+    assert_eq!(snapshot.profile_id, ProfileId::from("p-reconnect"));
+    assert!(matches!(
+        snapshot.last_error,
+        Some(ConnectError::ConnectionRefused)
+    ));
+    assert!(service.active_sftp().is_none());
+
+    // Bring the same server back on the same port: the next backoff attempt
+    // reconnects and the SFTP session is active again.
+    let restarted = test_server::start_on(host_key, state, env.sftp_root.clone(), port)
+        .await
+        .expect("restart server");
+    let seen_after = &mut Vec::new();
+    let info = expect_connected(&mut service, seen_after).await;
+    assert_eq!(info.profile_id, ProfileId::from("p-reconnect"));
+    assert_eq!(service.active_sftp().expect("active").port, port);
+    assert!(
+        seen_after.iter().any(|event| matches!(
+            event,
+            Event::Reconnect(snapshot) if snapshot.failures >= 1
+        )),
+        "expected reconnect status before success: {seen_after:?}"
+    );
+    let log_text = env.log_text();
+    for needle in [
+        "event=reconnect_started",
+        "event=reconnect_attempt",
+        "event=reconnect_failed",
+        "event=reconnect_wait",
+        "event=reconnected",
+    ] {
+        assert!(log_text.contains(needle), "missing {needle} in {log_text}");
+    }
+    assert!(!log_text.contains(PASSWORD), "{log_text}");
+
+    service.disconnect();
+    let _ = expect_disconnected(&mut service, &mut Vec::new()).await;
+    restarted.stop().await;
+}
+
+#[tokio::test]
+async fn retry_now_skips_backoff_and_disconnect_stops_reconnect() {
+    let env = TestEnv::new("reconnect-control");
+    let server = TestServer::start(&env, Vec::new()).await;
+    let port = server.port();
+    known_hosts::learn(&env.known_hosts, "127.0.0.1", port, &server.host_key_pub()).unwrap();
+    // A very long backoff proves RetryNow does not wait for the timer.
+    let config = env
+        .config()
+        .with_reconnect_backoff(vec![Duration::from_secs(30)]);
+    let mut service = SshService::new(config).expect("service");
+
+    let mut seen = Vec::new();
+    assert!(service.connect(password_request("p-control", port, PASSWORD)));
+    expect_connected(&mut service, &mut seen).await;
+    server.stop().await;
+
+    recv_until(&mut service, &mut seen, |event| {
+        matches!(
+            event,
+            Event::Reconnect(snapshot)
+                if snapshot.failures >= 1
+                    && matches!(snapshot.phase, ReconnectPhase::Waiting { .. })
+        )
+    })
+    .await;
+    assert!(service.retry_now());
+    let attempt = recv_until(&mut service, &mut seen, |event| {
+        matches!(
+            event,
+            Event::Reconnect(snapshot)
+                if snapshot.attempt == 2
+                    && snapshot.failures == 1
+                    && matches!(snapshot.phase, ReconnectPhase::Attempting)
+        )
+    })
+    .await;
+    assert!(matches!(attempt, Event::Reconnect(_)));
+
+    // Explicit disconnect cancels the reconnect cycle and reports the old
+    // user-requested disconnect sequence.
+    assert!(service.disconnect());
+    let mut after = Vec::new();
+    let info = expect_disconnected(&mut service, &mut after).await;
+    assert_eq!(info.profile_id, ProfileId::from("p-control"));
+    assert_eq!(info.reason, DisconnectReason::UserRequested);
+    assert!(service.active_sftp().is_none());
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        !matches!(
+            service.try_recv_event(),
+            Some(Event::Reconnect(_) | Event::Connected(_))
+        ),
+        "reconnect must stay stopped after user disconnect"
+    );
+    let log_text = env.log_text();
+    assert!(
+        log_text.contains("event=reconnect_stopped") && log_text.contains("reason=user_disconnect"),
+        "{log_text}"
+    );
+}
+
+#[tokio::test]
+async fn terminal_auth_failure_stops_reconnect_instead_of_looping() {
+    let env = TestEnv::new("reconnect-auth");
+    let server = TestServer::start(&env, Vec::new()).await;
+    let port = server.port();
+    let host_key = server.host_key.clone();
+    let sftp_root = env.sftp_root.clone();
+    known_hosts::learn(&env.known_hosts, "127.0.0.1", port, &server.host_key_pub()).unwrap();
+    let config = env
+        .config()
+        .with_reconnect_backoff(vec![Duration::from_millis(40)]);
+    let mut service = SshService::new(config).expect("service");
+
+    let mut seen = Vec::new();
+    assert!(service.connect(password_request("p-auth", port, PASSWORD)));
+    expect_connected(&mut service, &mut seen).await;
+
+    // Restart the server with the same host key but a different password: the
+    // next reconnect attempt fails authentication and must not loop.
+    server.stop().await;
+    let rejecting_state = Arc::new(ServerState::new(USER, "different-password", Vec::new()));
+    let restarted = test_server::start_on(host_key, rejecting_state, sftp_root, port)
+        .await
+        .expect("restart server");
+
+    let mut after = Vec::new();
+    let failure = expect_connect_failed(&mut service, &mut after).await;
+    assert_eq!(failure.profile_id, ProfileId::from("p-auth"));
+    assert_eq!(failure.error, ConnectError::AuthFailedPassword);
+    assert!(service.active_sftp().is_none());
+    // No reconnect wait/attempt follows a terminal failure.
+    tokio::time::sleep(Duration::from_millis(180)).await;
+    assert!(!matches!(
+        service.try_recv_event(),
+        Some(Event::Reconnect(_) | Event::Connected(_))
+    ));
+    let log_text = env.log_text();
+    assert!(log_text.contains("reason=terminal_error"), "{log_text}");
+    restarted.stop().await;
+}
+
+#[test]
+fn reconnect_delay_sequence_caps_at_the_last_backoff() {
+    let backoff = vec![
+        Duration::from_millis(500),
+        Duration::from_secs(1),
+        Duration::from_secs(2),
+        Duration::from_secs(5),
+        Duration::from_secs(10),
+    ];
+    assert_eq!(
+        super::service::reconnect_delay(&backoff, 1),
+        Duration::from_millis(500)
+    );
+    assert_eq!(
+        super::service::reconnect_delay(&backoff, 2),
+        Duration::from_secs(1)
+    );
+    assert_eq!(
+        super::service::reconnect_delay(&backoff, 3),
+        Duration::from_secs(2)
+    );
+    assert_eq!(
+        super::service::reconnect_delay(&backoff, 4),
+        Duration::from_secs(5)
+    );
+    assert_eq!(
+        super::service::reconnect_delay(&backoff, 5),
+        Duration::from_secs(10)
+    );
+    assert_eq!(
+        super::service::reconnect_delay(&backoff, 99),
+        Duration::from_secs(10)
+    );
+    assert_eq!(
+        super::service::reconnect_delay(&[], 1),
+        Duration::from_secs(10)
+    );
+    assert!(ConnectError::ConnectionRefused.is_reconnect_retryable());
+    assert!(ConnectError::Transport("x".into()).is_reconnect_retryable());
+    assert!(!ConnectError::AuthFailedPassword.is_reconnect_retryable());
+    assert!(
+        !ConnectError::HostKeyChangedRejected {
+            saved_algorithm: "ssh-ed25519".into(),
+            saved_fingerprint: "SHA256:old".into(),
+            current_algorithm: "ssh-ed25519".into(),
+            current_fingerprint: "SHA256:new".into(),
+        }
+        .is_reconnect_retryable()
+    );
 }
 
 // ---------------------------------------------------------------------------

@@ -724,6 +724,133 @@ impl AppShell {
                 .into_any_element(),
         )
     }
+
+    /// Confirmation before disconnecting a tab that still has transfers.
+    pub(crate) fn render_disconnect_confirm(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let Some(confirm) = self.active.disconnect_confirm.clone() else {
+            self.active.disconnect_focus_pending = false;
+            return None;
+        };
+        if self.active.disconnect_focus_pending {
+            self.active.disconnect_focus_pending = false;
+            let handle = self.active.delete_cancel_focus.clone();
+            window.on_next_frame(move |window, cx| window.focus(&handle, cx));
+        }
+        let view = cx.entity();
+        let view_cancel = view.clone();
+        let cancel = btn("disconnect-cancel", "取消", BtnKind::Secondary, 36., 28.)
+            .w(px(84.))
+            .track_focus(&self.active.delete_cancel_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    this.cancel_disconnect(cx);
+                }
+            }))
+            .on_click(move |_, _window, cx| {
+                view_cancel.update(cx, |this, cx| this.cancel_disconnect(cx));
+            });
+        let view_confirm = view.clone();
+        let confirm_button = btn("disconnect-confirm", "断开", BtnKind::Primary, 36., 28.)
+            .w(px(84.))
+            .on_click(move |_, _window, cx| {
+                view_confirm.update(cx, |this, cx| this.confirm_disconnect(cx));
+            });
+
+        let header = h_flex()
+            .items_center()
+            .gap(px(8.))
+            .pt(px(20.))
+            .px(px(24.))
+            .h(px(44.))
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .size(px(18.))
+                    .text_color(rgb(WARNING)),
+            )
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT))
+                    .child("断开连接"),
+            );
+
+        let body = v_flex()
+            .w_full()
+            .px(px(24.))
+            .child(
+                div()
+                    .mt(px(16.))
+                    .text_size(px(14.))
+                    .line_height(px(22.))
+                    .text_color(rgb(TEXT))
+                    .child(format!(
+                        "有 {} 个传输正在进行，断开将停止它们，之后可手动重试（临时文件会保留）。",
+                        confirm.count
+                    )),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .mt(px(12.))
+                    .px(px(12.))
+                    .py(px(9.))
+                    .gap(px(8.))
+                    .rounded(px(4.))
+                    .bg(rgb(WARNING_BG))
+                    .border_1()
+                    .border_color(rgb(0xF1D08A))
+                    .child(
+                        Icon::new(IconName::TriangleAlert)
+                            .size(px(16.))
+                            .flex_shrink_0()
+                            .text_color(rgb(WARNING)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(13.))
+                            .line_height(px(18.))
+                            .text_color(rgb(TEXT))
+                            .child("等待重连的任务也会停止并标记为失败。"),
+                    ),
+            )
+            .child(div().w_full().h(px(1.)).mt(px(24.)).bg(rgb(DIVIDER)));
+
+        let footer = h_flex()
+            .items_center()
+            .justify_end()
+            .w_full()
+            .px(px(24.))
+            .mt(px(20.))
+            .pb(px(24.))
+            .gap(px(8.))
+            .child(cancel)
+            .child(confirm_button);
+
+        let card = v_flex()
+            .w(px(480.))
+            .bg(rgb(WHITE))
+            .border_1()
+            .border_color(rgb(INPUT_BORDER))
+            .rounded(px(8.))
+            .shadow_lg()
+            .child(header)
+            .child(body)
+            .child(footer);
+
+        Some(
+            modal_layer("disconnect-modal", true)
+                .child(card)
+                .into_any_element(),
+        )
+    }
 }
 
 /// One 32 px context-menu row (icon 15 + label 14; danger rows in red).

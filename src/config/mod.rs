@@ -34,11 +34,14 @@ pub use profile::{
 };
 #[allow(unused_imports)] // re-exported for the UI layer (M2); unused until then
 pub use settings::{
-    ColumnWidths, DEFAULT_DRAWER_HEIGHT, DrawerPage, MAX_DRAWER_HEIGHT, MIN_DRAWER_HEIGHT,
-    SETTINGS_FORMAT_VERSION, Settings, SettingsError, SettingsStore, SortColumn, SortPreference,
+    ColumnWidths, DEFAULT_DRAWER_HEIGHT, DrawerPage, MAX_DRAWER_HEIGHT, MAX_WINDOW_SIZE,
+    MIN_DRAWER_HEIGHT, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, SETTINGS_FORMAT_VERSION, Settings,
+    SettingsError, SettingsStore, SortColumn, SortPreference, WindowGeometry,
 };
 #[allow(unused_imports)] // re-exported for the UI layer (M1b); unused until then
-pub use store::{DeleteOutcome, ProfileStore, SecretInput, StoreError, StoreNotice, write_atomic};
+pub use store::{
+    ConfigProblem, DeleteOutcome, ProfileStore, SecretInput, StoreError, StoreNotice, write_atomic,
+};
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};

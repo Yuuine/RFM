@@ -21,12 +21,23 @@ use std::fmt;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::config::{Clock, format_rfc3339};
+use serde::{Deserialize, Serialize};
+
+use crate::config::{Clock, format_rfc3339, write_atomic};
 
 /// Maximum number of entries kept in the in-memory console buffer.
 pub const LOG_BUFFER_CAPACITY: usize = 500;
+/// Size threshold at which `app.log` is rotated (2 MiB).
+pub const LOG_MAX_BYTES: u64 = 2 * 1024 * 1024;
+/// Number of rotated history files kept (`app.log.1` … `app.log.3`).
+pub const LOG_ROTATED_FILES: usize = 3;
+/// Crash metadata written by the panic hook for the crash guard / error page.
+pub const CRASH_METADATA_FILE_NAME: &str = "crash.json";
+/// Version of the crash metadata JSON document.
+pub const CRASH_METADATA_VERSION: u32 = 1;
 
 /// Severity of a log entry (ordered by increasing verbosity).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -151,6 +162,7 @@ pub struct AppLog {
     lock: Arc<Mutex<()>>,
     buffer: Arc<LogBuffer>,
     debug_enabled: bool,
+    max_bytes: u64,
 }
 
 impl fmt::Debug for AppLog {
@@ -201,7 +213,26 @@ impl AppLog {
             lock: Arc::new(Mutex::new(())),
             buffer: Arc::new(LogBuffer::new()),
             debug_enabled,
+            max_bytes: LOG_MAX_BYTES,
         }
+    }
+
+    /// Creates a logger with an explicit rotation threshold (tests).
+    #[cfg(test)]
+    pub(crate) fn with_max_bytes(
+        path: impl Into<PathBuf>,
+        clock: Arc<dyn Clock>,
+        debug_enabled: bool,
+        max_bytes: u64,
+    ) -> Self {
+        let mut log = Self::with_debug(path, clock, debug_enabled);
+        log.max_bytes = max_bytes;
+        log
+    }
+
+    /// Unix timestamp from the configured clock.
+    pub fn now_unix_secs(&self) -> u64 {
+        self.clock.now_unix_secs()
     }
 
     /// Whether `DEBUG` entries are currently recorded.
@@ -262,6 +293,7 @@ impl AppLog {
                 message: format!("无法创建日志目录：{e}"),
             })?;
         }
+        self.rotate_if_needed();
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
@@ -273,6 +305,212 @@ impl AppLog {
             message: format!("无法写入日志文件：{e}"),
         })
     }
+
+    /// Rotates `app.log` when it has reached `max_bytes`: deletes `.3`, shifts
+    /// `.2 → .3`, `.1 → .2`, `app.log → .1`. Rename/remove failures are ignored
+    /// so logging can continue in the current file. Caller holds `self.lock`.
+    fn rotate_if_needed(&self) {
+        if self.max_bytes == 0 {
+            return;
+        }
+        match std::fs::metadata(&self.path) {
+            Ok(meta) if meta.len() >= self.max_bytes => {}
+            _ => return,
+        }
+        let rotated = |n: usize| rotated_path(&self.path, n);
+        let _ = std::fs::remove_file(rotated(LOG_ROTATED_FILES));
+        for index in (1..LOG_ROTATED_FILES).rev() {
+            let _ = std::fs::rename(rotated(index), rotated(index + 1));
+        }
+        let _ = std::fs::rename(&self.path, rotated(1));
+    }
+
+    /// Writes a panic record without blocking: if another thread holds the
+    /// file lock (possibly the panicking thread itself) the file write is
+    /// skipped instead of deadlocking. The line is always a single line:
+    /// `<RFC3339> [ERROR] [panic] event=panic kind=unexpected_error ...`.
+    pub(crate) fn record_panic(
+        &self,
+        thread: &str,
+        location: &str,
+        message: &str,
+        backtrace: &str,
+    ) -> Result<(), LogError> {
+        let time_secs = self.clock.now_unix_secs();
+        let flat_backtrace = backtrace
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let message = raw_event(
+            "panic",
+            &[
+                ("kind", "unexpected_error"),
+                ("location", location),
+                ("thread", thread),
+                ("message", message),
+                ("backtrace", &flat_backtrace),
+            ],
+        );
+        let line = format!(
+            "{} [ERROR] [panic] {}\n",
+            format_rfc3339(time_secs),
+            sanitize(&message),
+        );
+        let _guard = match self.lock.try_lock() {
+            Ok(guard) => guard,
+            Err(_) => return Ok(()),
+        };
+        if let Some(parent) = self.path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| LogError {
+                message: format!("无法创建日志目录：{e}"),
+            })?;
+        }
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .map_err(|e| LogError {
+                message: format!("无法打开日志文件：{e}"),
+            })?;
+        file.write_all(line.as_bytes()).map_err(|e| LogError {
+            message: format!("无法写入日志文件：{e}"),
+        })
+    }
+}
+
+/// Path of the rotated log file (`app.log.1` … `app.log.3`).
+fn rotated_path(path: &Path, index: usize) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
+    name.push(format!(".{index}"));
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(name),
+        _ => PathBuf::from(name),
+    }
+}
+
+/// Structured crash metadata shared between the panic hook, the crash guard
+/// and the error page. Never contains credentials or configuration contents.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrashMetadata {
+    /// Document version ([`CRASH_METADATA_VERSION`]).
+    pub version: u32,
+    /// PID of the crashed main process.
+    pub parent_pid: u32,
+    /// Crash kind (`panic`).
+    pub kind: String,
+    /// Occurrence time in Unix seconds (UTC).
+    pub occurred_at: u64,
+    /// Path of the application log file.
+    pub log_path: String,
+}
+
+/// Path of the crash metadata file next to the log file (`logs/crash.json`).
+pub fn crash_metadata_path(log_path: &Path) -> PathBuf {
+    match log_path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(CRASH_METADATA_FILE_NAME),
+        _ => PathBuf::from(CRASH_METADATA_FILE_NAME),
+    }
+}
+
+/// Atomically writes crash metadata for `parent_pid`. Returns the file path.
+pub fn write_crash_metadata(
+    log_path: &Path,
+    parent_pid: u32,
+    kind: &str,
+    occurred_at: u64,
+) -> std::io::Result<PathBuf> {
+    let path = crash_metadata_path(log_path);
+    let metadata = CrashMetadata {
+        version: CRASH_METADATA_VERSION,
+        parent_pid,
+        kind: kind.to_string(),
+        occurred_at,
+        log_path: log_path.display().to_string(),
+    };
+    let bytes = serde_json::to_vec_pretty(&metadata)
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    write_atomic(&path, &bytes)?;
+    Ok(path)
+}
+
+/// Reads crash metadata next to `log_path`; `None` when missing, unreadable,
+/// malformed or of an unsupported version.
+pub fn read_crash_metadata(log_path: &Path) -> Option<CrashMetadata> {
+    let bytes = std::fs::read(crash_metadata_path(log_path)).ok()?;
+    let metadata: CrashMetadata = serde_json::from_slice(&bytes).ok()?;
+    (metadata.version == CRASH_METADATA_VERSION).then_some(metadata)
+}
+
+/// Removes the crash metadata file, ignoring a missing file.
+pub fn remove_crash_metadata(log_path: &Path) {
+    let _ = std::fs::remove_file(crash_metadata_path(log_path));
+}
+
+/// Startup cleanup: removes crash metadata that belongs to another process
+/// (or is unreadable) so an old crash is never reported for a new session.
+pub fn clear_stale_crash_metadata(log_path: &Path, current_pid: u32) {
+    let path = crash_metadata_path(log_path);
+    match std::fs::read(&path) {
+        Ok(bytes) => match serde_json::from_slice::<CrashMetadata>(&bytes) {
+            Ok(metadata) if metadata.parent_pid == current_pid => {}
+            _ => {
+                let _ = std::fs::remove_file(&path);
+            }
+        },
+        Err(_) => {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+static PANIC_HOOK_INSTALLED: OnceLock<()> = OnceLock::new();
+static PANIC_IN_HOOK: AtomicBool = AtomicBool::new(false);
+
+/// Installs the process-wide panic hook once: writes a `[ERROR] [panic]`
+/// record (best effort, non-blocking), atomically writes `crash.json` for the
+/// crash guard, then exits with code 101 so the guard can show the error page.
+/// Never panics itself; a panic inside the hook or a re-entrant panic exits
+/// with 101 immediately.
+pub fn install_panic_hook(log: AppLog) {
+    if PANIC_HOOK_INSTALLED.set(()).is_err() {
+        return;
+    }
+    std::panic::set_hook(Box::new(move |info| {
+        if PANIC_IN_HOOK.swap(true, Ordering::SeqCst) {
+            std::process::exit(101);
+        }
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            handle_panic(&log, info);
+        }));
+        std::process::exit(101);
+    }));
+}
+
+fn handle_panic(log: &AppLog, info: &std::panic::PanicHookInfo<'_>) {
+    let thread = std::thread::current()
+        .name()
+        .unwrap_or("<unnamed>")
+        .to_string();
+    let payload = info.payload();
+    let message = payload
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic".to_string());
+    let location = info
+        .location()
+        .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
+        .unwrap_or_else(|| "<unknown>".to_string());
+    let backtrace = std::backtrace::Backtrace::force_capture().to_string();
+    let _ = log.record_panic(&thread, &location, &message, &backtrace);
+    let _ = write_crash_metadata(log.path(), std::process::id(), "panic", log.now_unix_secs());
 }
 
 fn sanitize(text: &str) -> String {
@@ -676,6 +914,183 @@ mod tests {
         // Console/buffer recording still works even when the file fails.
         let _ = log.record(LogLevel::Error, "app", "console still gets this");
         assert_eq!(log.buffer().len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rotation_keeps_three_history_files_and_current_log() {
+        let dir = temp_dir("rotation");
+        let path = dir.join("app.log");
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock(FIXED_SECS));
+        let log = AppLog::with_max_bytes(&path, clock, false, 60);
+        for i in 0..12 {
+            log.log(LogLevel::Info, "app", &format!("event=tick n={i:02}"))
+                .unwrap();
+        }
+        assert!(path.exists(), "current app.log exists");
+        assert!(dir.join("app.log.1").exists(), "first rotation exists");
+        assert!(dir.join("app.log.2").exists(), "second rotation exists");
+        assert!(dir.join("app.log.3").exists(), "third rotation exists");
+        assert!(
+            !dir.join("app.log.4").exists(),
+            "only three history files are kept"
+        );
+
+        // Every non-empty line is complete and the current file is the newest.
+        let mut by_file = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        by_file.sort();
+        for file in &by_file {
+            let text = std::fs::read_to_string(file).unwrap();
+            assert!(!text.is_empty(), "{} is non-empty", file.display());
+            for line in text.lines() {
+                assert!(
+                    line.starts_with("2023-11-14T22:13:20Z [INFO] [app] event=tick n="),
+                    "torn line in {}: {line}",
+                    file.display()
+                );
+                assert!(line.ends_with(|c: char| c.is_ascii_digit()), "{line}");
+            }
+        }
+        let current = std::fs::read_to_string(&path).unwrap();
+        assert!(current.contains("n=11"), "{current}");
+        assert!(!dir.join("app.log.tmp").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn concurrent_writes_stay_complete_across_rotations() {
+        let dir = temp_dir("rotation-concurrent");
+        let path = dir.join("app.log");
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock(FIXED_SECS));
+        let log = AppLog::with_max_bytes(&path, clock, false, 2000);
+        let mut handles = Vec::new();
+        for thread in 0..4 {
+            let log = log.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..25 {
+                    log.log(
+                        LogLevel::Info,
+                        "app",
+                        &format!("event=concurrent t={thread} n={i:02}"),
+                    )
+                    .unwrap();
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let mut lines = Vec::new();
+        for suffix in ["", ".1", ".2", ".3"] {
+            let file = dir.join(format!("app.log{suffix}"));
+            if let Ok(text) = std::fs::read_to_string(&file) {
+                for line in text.lines() {
+                    assert!(
+                        line.starts_with("2023-11-14T22:13:20Z [INFO] [app] event=concurrent t="),
+                        "torn line in {suffix:?}: {line}"
+                    );
+                    assert!(line.contains(" n="), "{line}");
+                    lines.push(line.to_string());
+                }
+            }
+        }
+        assert_eq!(lines.len(), 100, "all lines are preserved");
+        assert!(!dir.join("app.log.4").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rotation_failure_does_not_stop_logging() {
+        let dir = temp_dir("rotation-fail");
+        let path = dir.join("app.log");
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock(FIXED_SECS));
+        let log = AppLog::with_max_bytes(&path, clock, false, 1);
+        // Non-empty directories at `.1` … `.3` make every step of the
+        // rotation chain fail, yet writing must continue in `app.log`.
+        for index in 1..=3 {
+            std::fs::create_dir_all(dir.join(format!("app.log.{index}")).join("child")).unwrap();
+        }
+        log.log(LogLevel::Info, "app", "event=one").unwrap();
+        log.log(LogLevel::Info, "app", "event=two").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("event=one"), "{text}");
+        assert!(text.contains("event=two"), "{text}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn panic_record_is_single_line_non_blocking_and_contains_location() {
+        let dir = temp_dir("panic-record");
+        let path = dir.join("logs").join("app.log");
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock(FIXED_SECS));
+        let log = AppLog::new(&path, clock);
+        log.record_panic(
+            "main",
+            "src/app.rs:42:7",
+            "boom\nsecond line",
+            "0: backtrace::one\n1: backtrace::two",
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(text.contains("[ERROR] [panic] event=panic"), "{text}");
+        assert!(text.contains("kind=unexpected_error"), "{text}");
+        assert!(text.contains("location=src/app.rs:42:7"), "{text}");
+        assert!(text.contains("thread=main"), "{text}");
+        assert!(text.contains("message=\"boom second line\""), "{text}");
+        assert!(
+            text.contains("backtrace=\"0: backtrace::one | 1: backtrace::two\""),
+            "{text}"
+        );
+        // A held lock is skipped instead of deadlocking the panic hook.
+        let guard = log.lock.lock().unwrap();
+        log.record_panic("main", "x.rs:1:1", "held", "").unwrap();
+        drop(guard);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn crash_metadata_roundtrips_and_cleans_stale_files() {
+        let dir = temp_dir("crash-meta");
+        let log_path = dir.join("logs").join("app.log");
+        let file = write_crash_metadata(&log_path, 4242, "panic", FIXED_SECS).unwrap();
+        assert_eq!(file, dir.join("logs").join("crash.json"));
+        let text = std::fs::read_to_string(&file).unwrap();
+        for key in [
+            "\"version\"",
+            "\"parent_pid\"",
+            "\"kind\"",
+            "\"occurred_at\"",
+            "\"log_path\"",
+        ] {
+            assert!(text.contains(key), "{key} missing from {text}");
+        }
+        let meta = read_crash_metadata(&log_path).unwrap();
+        assert_eq!(meta.version, CRASH_METADATA_VERSION);
+        assert_eq!(meta.parent_pid, 4242);
+        assert_eq!(meta.kind, "panic");
+        assert_eq!(meta.occurred_at, FIXED_SECS);
+        assert_eq!(meta.log_path, log_path.display().to_string());
+
+        // Matching pid is kept; another pid is treated as stale and removed.
+        clear_stale_crash_metadata(&log_path, 4242);
+        assert!(file.exists());
+        clear_stale_crash_metadata(&log_path, 9999);
+        assert!(!file.exists());
+        assert!(read_crash_metadata(&log_path).is_none());
+
+        // Malformed / unsupported metadata is removed on startup and ignored.
+        std::fs::write(&file, b"{bad").unwrap();
+        assert!(read_crash_metadata(&log_path).is_none());
+        clear_stale_crash_metadata(&log_path, 4242);
+        assert!(!file.exists());
+
+        write_crash_metadata(&log_path, 4242, "panic", FIXED_SECS).unwrap();
+        remove_crash_metadata(&log_path);
+        assert!(!file.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

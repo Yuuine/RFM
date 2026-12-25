@@ -556,3 +556,78 @@ async fn scan_download_reports_progress_and_sorts_files() {
     drop(sftp);
     ctx.shutdown().await;
 }
+
+#[tokio::test]
+async fn session_closed_fails_tasks_that_were_waiting_for_reconnect() {
+    let ctx = setup("session-closed").await;
+    let mut service = TransferService::new(Some(ctx.log.clone())).expect("transfer service");
+    let target = ctx.dir.path().join("downloads");
+    fs::create_dir_all(&target).unwrap();
+    service.enqueue_downloads(vec!["/a.bin".to_string()], target);
+
+    // Wait until the queued task has been snapshotted.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut status = None;
+    while tokio::time::Instant::now() < deadline {
+        match service.try_recv_event() {
+            Some(TransferEvent::Snapshot(snapshot)) => {
+                if let Some(task) = snapshot.tasks.first() {
+                    status = Some(task.status.clone());
+                    break;
+                }
+            }
+            Some(TransferEvent::UploadCompleted { .. }) => {}
+            None => tokio::time::sleep(Duration::from_millis(10)).await,
+        }
+    }
+    assert_eq!(status, Some(TransferStatus::Queued));
+
+    service.session_lost();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut waiting = false;
+    while tokio::time::Instant::now() < deadline {
+        match service.try_recv_event() {
+            Some(TransferEvent::Snapshot(snapshot)) => {
+                if snapshot
+                    .tasks
+                    .first()
+                    .is_some_and(|task| task.status == TransferStatus::WaitingReconnect)
+                {
+                    waiting = true;
+                    break;
+                }
+            }
+            Some(TransferEvent::UploadCompleted { .. }) => {}
+            None => tokio::time::sleep(Duration::from_millis(10)).await,
+        }
+    }
+    assert!(
+        waiting,
+        "unexpected loss should park the task in waiting reconnect"
+    );
+
+    service.session_closed();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut failed = None;
+    while tokio::time::Instant::now() < deadline {
+        match service.try_recv_event() {
+            Some(TransferEvent::Snapshot(snapshot)) => {
+                if let Some(task) = snapshot.tasks.first()
+                    && task.status == TransferStatus::Failed
+                {
+                    failed = Some(task.clone());
+                    break;
+                }
+            }
+            Some(TransferEvent::UploadCompleted { .. }) => {}
+            None => tokio::time::sleep(Duration::from_millis(10)).await,
+        }
+    }
+    let task = failed.expect("explicit close should fail the waiting task");
+    let error = task.error.expect("failure error");
+    assert_eq!(error.kind_name(), "connection_lost");
+    assert!(task.note.is_none());
+
+    drop(service);
+    ctx.shutdown().await;
+}

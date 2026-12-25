@@ -17,6 +17,7 @@ mod assets;
 // milestones/tests, so the shared modules keep their dead-code allowance.
 #[allow(dead_code)]
 mod config;
+mod crash_guard;
 #[allow(dead_code)]
 mod credentials;
 mod launch;
@@ -31,13 +32,16 @@ mod theme;
 mod transfer;
 mod ui;
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use gpui_kit::*;
 
 use app::{AppServices, AppShell};
+use config::ConfigProblem;
 use launch::{AppPaths, AutomationScenario};
 use theme::APP_NAME;
+use ui::recovery::{RecoveryLaunch, RecoveryView, recovery_window_options};
 
 const USAGE: &str = "\
 usage: RFM [OPTIONS]
@@ -57,7 +61,8 @@ Options:
                               dialog-password, dialog-privatekey, dialog-errors,
                               hostkey-unknown, hostkey-changed, connected,
                               toasts, remote-*, log-console, tabs,
-                              transfer-panel, transfer-conflict)
+                              transfer-panel, transfer-conflict, reconnecting,
+                              reconnect-failed, startup-recovery, crash-error)
   -V, --version               Print the version and exit
   -h, --help                  Print this help and exit";
 
@@ -156,6 +161,18 @@ fn version_line() -> String {
 }
 
 fn main() {
+    let raw_args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    match crash_guard::parse_guard_args(raw_args.clone()) {
+        Ok(Some(invocation)) => {
+            run_crash_guard(invocation);
+            return;
+        }
+        Ok(None) => {}
+        Err(message) => {
+            eprintln!("error: {message}");
+            std::process::exit(2);
+        }
+    }
     let options = match parse_args(std::env::args().skip(1)) {
         Ok(Command::ShowVersion) => {
             println!("{}", version_line());
@@ -183,40 +200,131 @@ fn main() {
             std::process::exit(1);
         }
     };
-    // Profile store + credential store + SSH engine (no network yet).
-    let services = match AppServices::open(&paths, options.memory_credentials) {
-        Ok(services) => services,
-        Err(message) => {
-            eprintln!("error: {message}");
-            std::process::exit(1);
-        }
-    };
     let exit_after_ms = options.exit_after_ms;
+    let memory_credentials = options.memory_credentials;
     let scenario = options.scenario;
+
+    // Read-only startup validation (M4-3): corrupt/unreadable config files are
+    // never modified here; the recovery window asks the user first.
+    let unix_secs = config::system_clock().now_unix_secs();
+    let problems: Vec<ConfigProblem> = match scenario {
+        Some(AutomationScenario::StartupRecovery) => {
+            // Demo problem for screenshots (design 15 path style); no real
+            // files are inspected or touched.
+            vec![ConfigProblem::preview(
+                PathBuf::from(r"%APPDATA%\RemoteFileManager\profiles.json"),
+                unix_secs,
+            )]
+        }
+        Some(AutomationScenario::CrashError) => Vec::new(),
+        _ => launch::startup_config_problems(&paths, unix_secs),
+    };
+
+    // Profile store + credential store + SSH engine (no network yet). When
+    // the recovery window is shown these are opened only after confirmation.
+    let services = if problems.is_empty() {
+        match AppServices::open(&paths, memory_credentials) {
+            Ok(services) => Some(services),
+            Err(message) => {
+                eprintln!("error: {message}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
+
+    if let Some(services) = &services {
+        crash_guard::spawn_guard_logged(services.log(), &raw_args);
+    }
+    let window_geometry = services
+        .as_ref()
+        .and_then(|services| services.window_geometry());
 
     gpui_kit::application()
         .with_assets(assets::AppAssets)
         .run(move |cx| {
-            // Cold-start path from Spike S-3: probe fonts before `gpui_kit::init`,
-            // pre-seed the global Theme with explicit families (skips the library's
-            // ~0.3 s missing-font probe), then apply the embedded RFM Light palette.
-            let fonts = theme::probe_fonts(cx);
-            theme::preseed_theme(cx, &fonts);
-            gpui_kit::init(cx);
-            let theme_info = theme::apply_rfm_theme(cx, &fonts);
-            if !theme_info.loaded {
-                let error = theme_info.error.as_deref().unwrap_or("unknown error");
-                eprintln!(
-                    "warning: RFM Light theme was not loaded ({error}); using the default light theme"
-                );
+            init_gpui(cx);
+            if let Some(services) = services {
+                let window_options = app::window_options_with_geometry(cx, window_geometry);
+                gpui_kit::open_window(window_options, cx, move |window, cx| {
+                    cx.new(|cx| AppShell::new(window, cx, services, exit_after_ms, scenario, false))
+                })
+                .detach_and_log_err(cx);
+            } else {
+                let window_options = recovery_window_options(cx, problems.len());
+                gpui_kit::open_window(window_options, cx, move |window, cx| {
+                    cx.new(|cx| {
+                        RecoveryView::new(
+                            window,
+                            cx,
+                            RecoveryLaunch {
+                                problems,
+                                paths,
+                                memory_credentials,
+                                exit_after_ms,
+                                scenario,
+                                forwarded_args: raw_args,
+                            },
+                        )
+                    })
+                })
+                .detach_and_log_err(cx);
             }
+        });
+}
 
+/// Hidden `--crash-guard <pid>` mode: wait for the main process without
+/// loading GPUI; exit silently on a normal exit (code 0) or when the process
+/// cannot be opened; show the full-window error page on a crash.
+fn run_crash_guard(invocation: crash_guard::GuardInvocation) {
+    let Some(exit_code) = crash_guard::wait_for_process(invocation.target_pid) else {
+        return;
+    };
+    if !crash_guard::is_crash_exit_code(exit_code) {
+        return;
+    }
+    let override_dir =
+        crash_guard::forwarded_data_dir(&invocation.forwarded_args).or_else(launch::env_data_dir);
+    let log_path = AppPaths::resolve(override_dir.as_deref())
+        .map(|paths| paths.log_path)
+        .unwrap_or_else(|_| {
+            config::default_log_path().unwrap_or_else(|_| PathBuf::from("app.log"))
+        });
+    let report = crash_guard::report_for_exit(
+        invocation.target_pid,
+        exit_code,
+        &log_path,
+        invocation.forwarded_args,
+        invocation.exit_after_ms,
+    );
+    gpui_kit::application()
+        .with_assets(assets::AppAssets)
+        .run(move |cx| {
+            init_gpui(cx);
             let window_options = app::window_options(cx);
             gpui_kit::open_window(window_options, cx, move |window, cx| {
-                cx.new(|cx| AppShell::new(window, cx, services, exit_after_ms, scenario))
+                cx.new(|cx| ui::crash::CrashView::new(window, cx, report))
             })
             .detach_and_log_err(cx);
         });
+}
+
+/// Cold-start UI bootstrap shared by the main and recovery windows: probe
+/// fonts before `gpui_kit::init`, pre-seed the global Theme with explicit
+/// families (skips the library's ~0.3 s missing-font probe), then apply the
+/// embedded RFM Light palette.
+fn init_gpui(cx: &mut App) {
+    let fonts = theme::probe_fonts(cx);
+    theme::preseed_theme(cx, &fonts);
+    gpui_kit::init(cx);
+    let theme_info = theme::apply_rfm_theme(cx, &fonts);
+    if !theme_info.loaded {
+        let error = theme_info.error.as_deref().unwrap_or("unknown error");
+        eprintln!(
+            "warning: RFM Light theme was not loaded ({error}); using the default light theme"
+        );
+    }
 }
 
 #[cfg(test)]

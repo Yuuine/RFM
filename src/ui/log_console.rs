@@ -25,7 +25,9 @@ use crate::ssh::ConnectionState;
 use crate::ui::files::selection_summary;
 use crate::ui::palette::*;
 use crate::ui::remote::match_count;
-use crate::ui::state::{RemoteSession, Screen, ToastKind, format_local_clock, local_offset_secs};
+use crate::ui::state::{
+    RemoteSession, Screen, ToastKind, format_local_clock, local_offset_secs, reconnect_status_label,
+};
 use crate::ui::transfer::{has_active_transfer, total_transfer_speed, transfer_summary};
 use crate::ui::widgets::dot;
 
@@ -214,7 +216,8 @@ impl LogConsoleState {
         };
         Self {
             entries: Vec::new(),
-            open: stored.bottom_drawer_open,
+            // The drawer is always collapsed at launch; open state is not persisted.
+            open: false,
             last_seen_seq: 0,
             scroll: UniformListScrollHandle::new(),
             scrollbar_drag: None,
@@ -324,11 +327,9 @@ impl AppShell {
     }
 
     fn persist_drawer(&mut self) {
-        let open = self.log_console.open;
         let height = self.log_console.height;
         let page = self.log_console.page;
         if let Err(error) = self.settings.update(|settings| {
-            settings.bottom_drawer_open = open;
             settings.bottom_drawer_height = height;
             settings.bottom_drawer_page = page;
         }) {
@@ -808,6 +809,24 @@ impl AppShell {
         mono: &SharedString,
     ) -> Vec<AnyElement> {
         let disconnecting = self.active.ui.state == ConnectionState::Disconnecting;
+        let reconnect = self.active.ui.reconnect.as_ref();
+        let (dot_color, status_text, status_color) = if let Some(snapshot) = reconnect {
+            (
+                WARNING,
+                reconnect_status_label(&session.display_name, snapshot, Instant::now()),
+                WARNING,
+            )
+        } else {
+            (
+                if disconnecting {
+                    TEXT_DISABLED
+                } else {
+                    SUCCESS
+                },
+                format!("已连接 {}", session.display_name),
+                TEXT,
+            )
+        };
         let total = self.active.remote.total_len();
         let selected = selection_summary(&self.active.remote);
         let filter_text = self
@@ -816,20 +835,12 @@ impl AppShell {
             .has_filter()
             .then(|| match_count(&self.active.remote));
         let mut items: Vec<AnyElement> = vec![
-            dot(
-                7.,
-                if disconnecting {
-                    TEXT_DISABLED
-                } else {
-                    SUCCESS
-                },
-            )
-            .into_any_element(),
+            dot(7., dot_color).into_any_element(),
             div()
                 .text_size(px(12.))
-                .text_color(rgb(TEXT))
+                .text_color(rgb(status_color))
                 .whitespace_nowrap()
-                .child(format!("已连接 {}", session.display_name))
+                .child(status_text)
                 .into_any_element(),
             div()
                 .ml(px(8.))

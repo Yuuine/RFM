@@ -8,7 +8,7 @@
 - **Low latency**: GPU-native rendering; control and transfer sessions are separated so browsing stays responsive during transfers
 - **Reliable**: KeepAlive, automatic reconnect that restores the current directory, retry with resume (`.rfmpart`) for transfers
 
-> Current version **0.1.0** (early development). The P0 connection loop, remote browsing, and remote file operations are complete; transfers, reconnect, and stability features are being implemented milestone by milestone.
+> Current version **0.1.0** (early development). The P0 connection loop, remote browsing, remote file operations, transfers, and stability features are complete; the project is moving into acceptance and release preparation.
 
 ## Preview
 
@@ -16,7 +16,7 @@
 |---|---|
 | ![Home](docs/design/01-home.png) | ![Remote view](docs/design/02-remote-view.png) |
 
-See [`docs/design/`](docs/design/) for all 19 design boards (shared bottom drawer, connection dialog, host key prompts, conflict, delete confirmation, reconnecting, toasts, context menus, crash fallback page, etc.).
+See [`docs/design/`](docs/design/) for all 20 design boards (shared bottom drawer, connection dialog, host key prompts, conflict, delete confirmation, reconnecting, toasts, context menus, crash fallback page, etc.).
 
 ## Status
 
@@ -30,14 +30,16 @@ See [`docs/design/`](docs/design/) for all 19 design boards (shared bottom drawe
 - Host key first-use confirmation (TOFU, no credentials sent before confirmation) and change warning (disconnect by default; updating requires a second confirmation)
 - Home "Connect" rule: passphrase-less keys connect directly; passphrase required/wrong falls back to a prefilled dialog
 - Remote browsing: directory list (name / size / modified / permissions / type, folders first, symlink targets), virtual scrolling, draggable remembered column widths; back/forward/up/refresh, breadcrumbs, Ctrl+L / Alt+D path jump (validated before switching)
-- Global bottom status bar (single 28 px row: active tab connection/path/selection; collapsed, its right side shows the read-only transfer speed value with no text label, the aggregate summary and a fixed Log ∧ toggle; open, it merges into the drawer header with fixed-width slots for the current page action (Clear all or Filter log ▾), Errors/warnings only, the Transfer / Log sliding switch with a light-shadow thumb, copy-visible-logs, Log ∨, speed value and summary so controls never shift when pages or labels change) and a shared bottom drawer: the drawer content sits directly below the status bar with no separate tab strip, and both pages share one height and top-edge resize handle (default 280 px, range 140 px to window height − 236 px); open state, height and active page persist in `settings.json` across restarts; the Log page shows this session's raw event lines (connection, host-key, file operations, transfers: `event=... key=value`) with levels (ERROR/WARN/INFO/DEBUG), supports module filtering (All / Connection / Files / Transfer / App) combined with Errors/warnings only, and copies visible log lines; there is no search box or clear button, and filtering/copying never modifies the log buffer or `app.log`; raw library logs go to `app.log` only and `RFM_LOG=debug` enables debug detail
+- Global bottom status bar (single 28 px row: active tab connection/path/selection; collapsed, its right side shows the read-only transfer speed value with no text label, the aggregate summary and a fixed Log ∧ toggle; open, it merges into the drawer header with fixed-width slots for the current page action (Clear all or Filter log ▾), Errors/warnings only, the Transfer / Log sliding switch with a light-shadow thumb, copy-visible-logs, Log ∨, speed value and summary so controls never shift when pages or labels change) and a shared bottom drawer: the drawer content sits directly below the status bar with no separate tab strip, and both pages share one height and top-edge resize handle (default 280 px, range 140 px to window height − 236 px); height and active page persist in `settings.json` across restarts (the open state is not remembered; the drawer always starts collapsed); the Log page shows this session's raw event lines (connection, host-key, file operations, transfers: `event=... key=value`) with levels (ERROR/WARN/INFO/DEBUG), supports module filtering (All / Connection / Files / Transfer / App) combined with Errors/warnings only, and copies visible log lines; there is no search box or clear button, and filtering/copying never modifies the log buffer or `app.log`; raw library logs go to `app.log` only and `RFM_LOG=debug` enables debug detail
 - Filter as you type, column-header sorting, hidden-files toggle, multi-select (click / Ctrl / Shift / Ctrl+A), selection count and size in the status bar; preferences stored in `settings.json`
 - Context menus and keyboard shortcuts; new folder (auto-numbered when the default name is taken, then inline naming), inline rename, delete confirmation with per-item feedback
 - Transfers: per-tab queues with serial file transfers within a tab (tabs run in parallel) over a dedicated SFTP channel on the same SSH connection so browsing is never blocked; upload files/folders (recursive, symlinks skipped), download to a folder or the system Downloads folder, drag-and-drop from Explorer anywhere in the window, live aggregate speed and ETA in the status bar; same-name conflict strategies (overwrite / skip / rename / cancel + apply to all), cancel within 500 ms, automatic retry twice for transient errors (1 s / 3 s), `.rfmpart` resume with source-change restart, waiting-for-reconnect state that resumes from the saved offset after reconnecting to the same profile; native dialog results bind to the originating tab and the download folder persists in `settings.json`
 
+- Stability and recovery: automatic reconnect on unexpected disconnects (first attempt immediately, then backoff 0.5→1→2→5→10 s capped at 10 s; terminal failures such as auth/key/fingerprint stop reconnecting and return home), directory snapshot with disabled mask while reconnecting, reconnect banner (attempting/failed states with Retry now / Disconnect), status bar / tab / pill indicators with per-second countdown, sleep-wake power notification with a 3 s SFTP probe; confirmation before disconnecting with unfinished transfers (unfinished tasks become failed with `.rfmpart` kept); read-only startup preflight of corrupt config with a standalone 560×352 recovery window (560×416 for both files) offering Back up and rebuild / Quit; `app.log` rotation at 2 MiB keeping 3 files, panic hook writing the log and `crash.json` then exiting 101, hidden crash guard (`--crash-guard`) showing a full-window error page (type/time/log path; open log folder / copy error info / quit / restart); `settings.json` remembers window position/size/maximized state and the last-used profile (highlighted on Home, never auto-connected)
+- Automation scenarios: `reconnecting`, `reconnect-failed`, `startup-recovery`, `crash-error`
+
 **Planned**
 
-- M4 Stability and UX: reconnect banner and recovery, connection status indicator, crash fallback page, startup recovery, preferences persistence, log rotation and crash guard
 - M5 Acceptance and release
 
 Full scope and acceptance criteria: [`docs/product.md`](docs/product.md) (Simplified Chinese).

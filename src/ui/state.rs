@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::config::{AuthMethod, AuthMethodKind, Profile, ProfileId};
 use crate::ssh::{
     ConnectCredential, ConnectError, ConnectFailure, ConnectionState, DisconnectReason,
-    DisconnectedInfo, Event, HostKeyDecision, HostKeyPrompt,
+    DisconnectedInfo, Event, HostKeyDecision, HostKeyPrompt, ReconnectPhase, ReconnectSnapshot,
 };
 
 // ---------------------------------------------------------------------------
@@ -247,12 +247,79 @@ pub fn format_local_clock(unix_secs: u64, offset_secs: i64) -> String {
     )
 }
 
+/// Formats Unix seconds as local `YYYY-MM-DD HH:MM:SS` using `offset_secs`
+/// (seconds east of UTC) for the crash error page.
+pub fn format_local_datetime(unix_secs: u64, offset_secs: i64) -> String {
+    let local = unix_secs as i64 + offset_secs;
+    let days = local.div_euclid(86_400);
+    let secs = local.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let hour = secs / 3_600;
+    let minute = (secs % 3_600) / 60;
+    let second = secs % 60;
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
+}
+
 /// Text shown in the home connection list: the stored UTC timestamp rendered
 /// in local time as `YYYY-MM-DD HH:MM`, or `从未连接` when absent/unreadable.
 pub fn format_last_used(last_used_at: Option<&str>, offset_secs: i64) -> String {
     match last_used_at.and_then(parse_rfc3339_utc) {
         Some(unix_secs) => format_local_minute(unix_secs, offset_secs),
         None => "从未连接".to_string(),
+    }
+}
+
+/// Seconds shown in reconnect countdowns: ceiling of the remaining wait,
+/// never below 1.
+pub fn reconnect_remaining_secs(next_retry_at: Instant, now: Instant) -> u64 {
+    let secs = next_retry_at
+        .saturating_duration_since(now)
+        .as_secs_f64()
+        .ceil() as u64;
+    secs.max(1)
+}
+
+/// Left side of the status bar while a tab is reconnecting.
+pub fn reconnect_status_label(
+    display_name: &str,
+    snapshot: &ReconnectSnapshot,
+    now: Instant,
+) -> String {
+    match &snapshot.phase {
+        ReconnectPhase::Attempting => {
+            format!("正在重连 {display_name}（第 {} 次）", snapshot.attempt)
+        }
+        ReconnectPhase::Waiting { next_retry_at } => format!(
+            "正在重连 {display_name}（第 {} 次，{} 秒后）",
+            snapshot.attempt,
+            reconnect_remaining_secs(*next_retry_at, now)
+        ),
+    }
+}
+
+/// Banner text above the remote list while reconnecting.
+pub fn reconnect_banner_message(snapshot: &ReconnectSnapshot, now: Instant) -> String {
+    match (&snapshot.phase, &snapshot.last_error) {
+        (ReconnectPhase::Attempting, _) => {
+            format!("连接已断开，正在重连（第 {} 次）…", snapshot.attempt)
+        }
+        (ReconnectPhase::Waiting { next_retry_at }, Some(error)) => {
+            let secs = reconnect_remaining_secs(*next_retry_at, now);
+            format!(
+                "无法连接到 {}：{}（第 {} 次重连失败）。将在 {} 秒后重试。",
+                snapshot.host,
+                error.user_message(),
+                snapshot.failures,
+                secs
+            )
+        }
+        (ReconnectPhase::Waiting { next_retry_at }, None) => {
+            let secs = reconnect_remaining_secs(*next_retry_at, now);
+            format!(
+                "连接已断开，正在重连（第 {} 次，{} 秒后）…",
+                snapshot.attempt, secs
+            )
+        }
     }
 }
 
@@ -543,6 +610,18 @@ pub enum UiSignal {
         /// Engine disconnect payload (reason, host, port).
         info: DisconnectedInfo,
     },
+    /// An unexpected disconnect started automatic reconnect: keep the remote
+    /// snapshot disabled and switch the tab/status UI to reconnecting.
+    ReconnectStarted(ReconnectSnapshot),
+    /// A reconnect cycle succeeded: refresh the existing remote session
+    /// instead of resetting it to the home directory.
+    Reconnected(RemoteSession),
+    /// Automatic reconnect stopped for a terminal error (auth, key, host key,
+    /// etc.): return the tab to the home view with the error.
+    ReconnectFailed {
+        /// Terminal failure from the engine.
+        failure: ConnectFailure,
+    },
 }
 
 /// All connection-related UI state, independent of GPUI.
@@ -556,6 +635,8 @@ pub struct ConnectionUi {
     pub host_key: Option<HostKeyState>,
     /// Last engine connection state (drives subtle UI states).
     pub state: ConnectionState,
+    /// Active automatic reconnect cycle, if any.
+    pub reconnect: Option<ReconnectSnapshot>,
 }
 
 impl Default for ConnectionUi {
@@ -565,6 +646,7 @@ impl Default for ConnectionUi {
             pending: None,
             host_key: None,
             state: ConnectionState::Disconnected,
+            reconnect: None,
         }
     }
 }
@@ -594,6 +676,7 @@ impl ConnectionUi {
             phase: ConnectionState::Connecting,
         });
         self.host_key = None;
+        self.reconnect = None;
         self.state = ConnectionState::Connecting;
         true
     }
@@ -622,7 +705,20 @@ impl ConnectionUi {
         let mut signals = Vec::new();
         match event {
             Event::StateChanged(state) => {
-                self.state = *state;
+                // Reconnect attempts keep the authoritative state at
+                // `Reconnecting`; intermediate auth phases must not replace
+                // the banner/status state.
+                if !(self.reconnect.is_some()
+                    && matches!(
+                        state,
+                        ConnectionState::Connecting
+                            | ConnectionState::WaitingHostKey
+                            | ConnectionState::Authenticating
+                            | ConnectionState::Disconnecting
+                    ))
+                {
+                    self.state = *state;
+                }
                 if let Some(pending) = self.pending.as_mut()
                     && matches!(
                         state,
@@ -638,11 +734,18 @@ impl ConnectionUi {
                 self.host_key = Some(HostKeyState::new(prompt.clone()));
             }
             Event::Connected(info) => {
+                let was_reconnecting = self.reconnect.is_some();
                 let display_name = self
                     .pending
                     .as_ref()
                     .filter(|pending| pending.profile_id == info.profile_id)
                     .map(|pending| pending.display_name.clone())
+                    .or_else(|| match &self.screen {
+                        Screen::Remote(existing) if existing.profile_id == info.profile_id => {
+                            Some(existing.display_name.clone())
+                        }
+                        _ => None,
+                    })
                     .unwrap_or_else(|| format!("{}@{}", info.username, info.host));
                 let session = RemoteSession {
                     profile_id: info.profile_id.clone(),
@@ -655,8 +758,13 @@ impl ConnectionUi {
                 self.screen = Screen::Remote(session.clone());
                 self.pending = None;
                 self.host_key = None;
+                self.reconnect = None;
                 self.state = ConnectionState::Connected;
-                signals.push(UiSignal::Connected(session));
+                if was_reconnecting {
+                    signals.push(UiSignal::Reconnected(session));
+                } else {
+                    signals.push(UiSignal::Connected(session));
+                }
             }
             Event::ConnectFailed(failure) => {
                 // Only the attempt currently in flight owns a failure; a
@@ -676,6 +784,18 @@ impl ConnectionUi {
                         failure: failure.clone(),
                         source,
                     });
+                } else if self
+                    .reconnect
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.profile_id == failure.profile_id)
+                {
+                    self.reconnect = None;
+                    self.host_key = None;
+                    self.state = ConnectionState::Disconnected;
+                    self.screen = Screen::Home;
+                    signals.push(UiSignal::ReconnectFailed {
+                        failure: failure.clone(),
+                    });
                 }
                 // The engine's trailing StateChanged(Disconnected) still
                 // updates `state` when an ignored failure belonged to a
@@ -688,8 +808,17 @@ impl ConnectionUi {
                     self.screen = Screen::Home;
                 }
                 self.host_key = None;
+                self.reconnect = None;
                 if !replaced {
                     signals.push(UiSignal::Disconnected { info: info.clone() });
+                }
+            }
+            Event::Reconnect(snapshot) => {
+                let first = self.reconnect.is_none();
+                self.reconnect = Some(snapshot.clone());
+                self.state = ConnectionState::Reconnecting;
+                if first {
+                    signals.push(UiSignal::ReconnectStarted(snapshot.clone()));
                 }
             }
         }
@@ -1272,6 +1401,11 @@ mod tests {
         assert_eq!(format_local_clock(0, 0), "00:00:00");
         assert_eq!(format_local_clock(3_661, 0), "01:01:01");
         assert_eq!(format_local_clock(0, 8 * 3_600), "08:00:00");
+        assert_eq!(
+            format_local_datetime(1_700_000_000, 8 * 3_600),
+            "2023-11-15 06:13:20"
+        );
+        assert_eq!(format_local_datetime(0, 0), "1970-01-01 00:00:00");
         assert_eq!(format_local_clock(0, -5 * 3_600), "19:00:00");
     }
 
@@ -1330,5 +1464,162 @@ mod tests {
         assert!(signals.is_empty());
         assert!(matches!(ui.screen, Screen::Remote(_)));
         let _ = ConnectStage::Connecting; // keep the import used in debug builds
+    }
+    fn reconnect_snapshot(
+        profile_id: &str,
+        attempt: u32,
+        failures: u32,
+        phase: crate::ssh::ReconnectPhase,
+    ) -> ReconnectSnapshot {
+        ReconnectSnapshot {
+            profile_id: ProfileId::from(profile_id),
+            host: "192.0.2.10".to_string(),
+            port: 22,
+            attempt,
+            failures,
+            phase,
+            last_error: None,
+            last_disconnect: Some(DisconnectReason::KeepaliveTimeout),
+        }
+    }
+
+    #[test]
+    fn reconnect_keeps_the_remote_snapshot_until_it_succeeds() {
+        let mut ui = ConnectionUi::new();
+        assert!(ui.start_attempt(&profile("p1"), "linux-lab".into(), ConnectSource::Home));
+        ui.on_event(&Event::Connected(connected("p1")));
+        assert!(matches!(ui.screen, Screen::Remote(_)));
+
+        let first = reconnect_snapshot("p1", 1, 0, crate::ssh::ReconnectPhase::Attempting);
+        let signals = ui.on_event(&Event::Reconnect(first.clone()));
+        assert_eq!(ui.state, ConnectionState::Reconnecting);
+        assert!(matches!(ui.screen, Screen::Remote(_)));
+        assert_eq!(ui.reconnect.as_ref(), Some(&first));
+        assert!(matches!(
+            signals.as_slice(),
+            [UiSignal::ReconnectStarted(snapshot)] if snapshot == &first
+        ));
+
+        // Attempt progress updates do not re-emit ReconnectStarted and auth
+        // phases must not overwrite the Reconnecting state.
+        let waiting = reconnect_snapshot(
+            "p1",
+            2,
+            1,
+            crate::ssh::ReconnectPhase::Waiting {
+                next_retry_at: Instant::now(),
+            },
+        );
+        assert!(ui.on_event(&Event::Reconnect(waiting.clone())).is_empty());
+        assert_eq!(ui.reconnect.as_ref(), Some(&waiting));
+        ui.on_event(&Event::StateChanged(ConnectionState::Authenticating));
+        assert_eq!(ui.state, ConnectionState::Reconnecting);
+
+        // A successful reconnect keeps the profile display name and emits
+        // Reconnected instead of resetting a brand-new session.
+        let signals = ui.on_event(&Event::Connected(connected("p1")));
+        let [UiSignal::Reconnected(session)] = signals.as_slice() else {
+            panic!("expected Reconnected, got {signals:?}");
+        };
+        assert_eq!(session.display_name, "linux-lab");
+        assert!(ui.reconnect.is_none());
+        assert_eq!(ui.state, ConnectionState::Connected);
+        assert!(matches!(ui.screen, Screen::Remote(_)));
+
+        // A terminal failure ends automatic reconnect and returns to home.
+        ui.on_event(&Event::Reconnect(reconnect_snapshot(
+            "p1",
+            1,
+            0,
+            crate::ssh::ReconnectPhase::Attempting,
+        )));
+        let signals = ui.on_event(&Event::ConnectFailed(failed(
+            "p1",
+            ConnectError::AuthFailedPassword,
+        )));
+        assert!(matches!(
+            signals.as_slice(),
+            [UiSignal::ReconnectFailed { failure }] if failure.error == ConnectError::AuthFailedPassword
+        ));
+        assert_eq!(ui.screen, Screen::Home);
+        assert!(ui.reconnect.is_none());
+        assert_eq!(ui.state, ConnectionState::Disconnected);
+    }
+
+    #[test]
+    fn user_disconnect_during_reconnect_returns_home_and_clears_reconnect() {
+        let mut ui = ConnectionUi::new();
+        assert!(ui.start_attempt(&profile("p1"), "linux-lab".into(), ConnectSource::Home));
+        ui.on_event(&Event::Connected(connected("p1")));
+        ui.on_event(&Event::Reconnect(reconnect_snapshot(
+            "p1",
+            1,
+            0,
+            crate::ssh::ReconnectPhase::Attempting,
+        )));
+        let info = DisconnectedInfo {
+            profile_id: ProfileId::from("p1"),
+            host: "192.0.2.10".to_string(),
+            port: 22,
+            reason: DisconnectReason::UserRequested,
+        };
+        let signals = ui.on_event(&Event::Disconnected(info));
+        assert!(matches!(
+            signals.as_slice(),
+            [UiSignal::Disconnected { .. }]
+        ));
+        assert_eq!(ui.screen, Screen::Home);
+        assert!(ui.reconnect.is_none());
+    }
+
+    #[test]
+    fn reconnect_copy_uses_ceiling_countdown_and_failure_details() {
+        let now = Instant::now();
+        let next = now + Duration::from_millis(1500);
+        assert_eq!(
+            reconnect_remaining_secs(next, now),
+            2,
+            "1.5s rounds up to 2s"
+        );
+        assert_eq!(
+            reconnect_remaining_secs(now + Duration::from_millis(50), now),
+            1,
+            "countdown never shows 0"
+        );
+        let attempting = ReconnectSnapshot {
+            profile_id: ProfileId::from("p1"),
+            host: "192.0.2.10".to_string(),
+            port: 22,
+            attempt: 1,
+            failures: 0,
+            phase: ReconnectPhase::Attempting,
+            last_error: None,
+            last_disconnect: Some(DisconnectReason::KeepaliveTimeout),
+        };
+        assert_eq!(
+            reconnect_status_label("linux-lab", &attempting, now),
+            "正在重连 linux-lab（第 1 次）"
+        );
+        assert_eq!(
+            reconnect_banner_message(&attempting, now),
+            "连接已断开，正在重连（第 1 次）…"
+        );
+        let waiting = ReconnectSnapshot {
+            attempt: 3,
+            failures: 2,
+            phase: ReconnectPhase::Waiting {
+                next_retry_at: next,
+            },
+            last_error: Some(ConnectError::ConnectionTimedOut),
+            ..attempting
+        };
+        assert_eq!(
+            reconnect_status_label("linux-lab", &waiting, now),
+            "正在重连 linux-lab（第 3 次，2 秒后）"
+        );
+        let banner = reconnect_banner_message(&waiting, now);
+        assert!(banner.contains("无法连接到 192.0.2.10："), "{banner}");
+        assert!(banner.contains("（第 2 次重连失败）"), "{banner}");
+        assert!(banner.ends_with("将在 2 秒后重试。"), "{banner}");
     }
 }

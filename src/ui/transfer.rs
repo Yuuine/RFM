@@ -665,7 +665,8 @@ impl AppShell {
             cx.notify();
             return;
         }
-        if !matches!(self.active.ui.screen, Screen::Remote(_)) {
+        if !matches!(self.active.ui.screen, Screen::Remote(_)) || self.active.ui.reconnect.is_some()
+        {
             self.toasts.push(
                 ToastKind::Warning,
                 "当前未连接，无法上传".to_string(),

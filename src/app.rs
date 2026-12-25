@@ -34,19 +34,21 @@ use gpui_kit::*;
 
 use crate::config::{
     AuthMethod, AuthMethodKind, Profile, ProfileId, ProfileStore, SettingsStore, StoreNotice,
-    format_endpoint, system_clock,
+    WindowGeometry, format_endpoint, system_clock,
 };
 use crate::credentials::{CredentialStore, KeyringCredentialStore, MemoryCredentialStore};
 use crate::launch::{AppPaths, AutomationScenario};
 use crate::logging::{AppLog, LogLevel, install_raw_log_bridge, raw_event};
 use crate::sftp::FsService;
 use crate::ssh::{
-    ConnectCredential, ConnectRequest, ConnectedInfo, ConnectionState, DisconnectReason, Event,
-    HostKeyDecision, HostKeyPrompt, HostKeyPromptKind, SshService, SshServiceConfig,
+    ConnectCredential, ConnectError, ConnectRequest, ConnectedInfo, ConnectionState,
+    DisconnectReason, Event, HostKeyDecision, HostKeyPrompt, HostKeyPromptKind, ReconnectPhase,
+    ReconnectSnapshot, SshService, SshServiceConfig,
 };
 use crate::theme::APP_NAME;
 use crate::transfer::{TransferEvent, TransferService};
 use crate::ui::connect_dialog::DialogMode;
+use crate::ui::crash::CrashView;
 use crate::ui::log_console::LogConsoleState;
 use crate::ui::palette::{TEXT, WHITE, WINDOW_HEIGHT, WINDOW_WIDTH};
 use crate::ui::remote::{RemoteDeleteConfirm, RemoteToolbarAction};
@@ -66,17 +68,63 @@ const POLL_INTERVAL_MS: u64 = 25;
 /// The native window title is still set for Alt+Tab, the taskbar and smoke
 /// checks (`MainWindowTitle`).
 pub fn window_options(cx: &mut App) -> WindowOptions {
+    window_options_with_geometry(cx, None)
+}
+
+/// Main-window options; restores the persisted geometry when it is valid and
+/// overlaps a visible display, otherwise centers 1120×720.
+pub fn window_options_with_geometry(
+    cx: &mut App,
+    geometry: Option<WindowGeometry>,
+) -> WindowOptions {
     let mut options = TitleBar::window_options();
-    options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
-        None,
-        size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)),
-        cx,
-    )));
+    options.window_bounds = Some(
+        geometry
+            .and_then(|geometry| restored_window_bounds(cx, geometry))
+            .unwrap_or_else(|| {
+                WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)),
+                    cx,
+                ))
+            }),
+    );
     options.titlebar = Some(TitlebarOptions {
         title: Some(APP_NAME.into()),
         ..TitleBar::title_bar_options()
     });
     options
+}
+
+/// Restores a persisted window geometry if it is valid and still visible on
+/// at least one display's usable area (otherwise `None` → centered default).
+fn restored_window_bounds(cx: &mut App, geometry: WindowGeometry) -> Option<WindowBounds> {
+    let geometry = geometry.sanitized()?;
+    let screens: Vec<(f32, f32, f32, f32)> = cx
+        .displays()
+        .iter()
+        .map(|display| {
+            let bounds = display.visible_bounds();
+            (
+                f32::from(bounds.origin.x),
+                f32::from(bounds.origin.y),
+                f32::from(bounds.size.width),
+                f32::from(bounds.size.height),
+            )
+        })
+        .collect();
+    if !geometry.visible_on(&screens) {
+        return None;
+    }
+    let bounds = Bounds::new(
+        point(px(geometry.x), px(geometry.y)),
+        size(px(geometry.width), px(geometry.height)),
+    );
+    Some(if geometry.maximized {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    })
 }
 
 /// Services opened from the resolved data paths before the window exists.
@@ -113,6 +161,9 @@ impl AppServices {
             clock.clone(),
         );
         let log = AppLog::new(paths.log_path.clone(), clock.clone());
+        crate::logging::clear_stale_crash_metadata(&paths.log_path, std::process::id());
+        #[cfg(not(test))]
+        crate::logging::install_panic_hook(log.clone());
         install_raw_log_bridge(log.clone());
         let ssh_config =
             SshServiceConfig::new(paths.known_hosts_path.clone(), Some(paths.log_path.clone()))
@@ -132,6 +183,16 @@ impl AppServices {
             store_notice,
             settings_notice,
         })
+    }
+
+    /// Shared application logger (used by the crash guard report path).
+    pub fn log(&self) -> &AppLog {
+        &self.log
+    }
+
+    /// Persisted main-window geometry, if any (read before the window opens).
+    pub fn window_geometry(&self) -> Option<WindowGeometry> {
+        self.settings.settings().window
     }
 }
 
@@ -191,6 +252,13 @@ pub(crate) enum MenuAction {
     RefreshRemote,
 }
 
+/// Pending confirmation before disconnecting a tab with active transfers.
+#[derive(Clone, Debug)]
+pub(crate) struct DisconnectConfirm {
+    /// Number of unfinished transfer tasks that will be stopped.
+    pub(crate) count: usize,
+}
+
 /// Pending delete confirmation.
 #[derive(Clone, Debug)]
 pub(crate) struct DeleteConfirm {
@@ -223,9 +291,21 @@ pub struct AppShell {
     /// `true` while background tabs' engine events are drained through the
     /// temporarily swapped-in `active` slot; suppresses focus changes.
     pub(crate) background_poll: bool,
+    /// Last countdown second painted for the active reconnect banner, so the
+    /// 25 ms poll loop only repaints when the visible countdown changes.
+    pub(crate) last_reconnect_countdown: Option<u64>,
     /// Automation only: keep the injected demo transfer snapshot from being
     /// overwritten by the idle worker's initial `Snapshot` event.
     pub(crate) demo_transfer_locked: bool,
+    /// Automation only (`crash-error`): the error page rendered in place of
+    /// the main UI (same view the crash guard shows).
+    pub(crate) crash_view: Option<Entity<CrashView>>,
+    /// Latest observed window geometry waiting for the debounce timer.
+    pub(crate) window_geometry_pending: Option<WindowGeometry>,
+    /// Debounce timer for persisting window geometry (replaced on each change).
+    window_geometry_task: Option<Task<()>>,
+    /// Keeps the window-bounds observer subscription alive.
+    _window_bounds_subscription: Option<Subscription>,
     /// Root focus target: focused whenever no text input owns focus (e.g. a
     /// context menu is open) so the root Esc handler still receives keys.
     pub(crate) root_focus: FocusHandle,
@@ -242,6 +322,7 @@ impl AppShell {
         services: AppServices,
         exit_after_ms: Option<u64>,
         scenario: Option<AutomationScenario>,
+        recovery_confirmed: bool,
     ) -> Self {
         let AppServices {
             store,
@@ -304,7 +385,12 @@ impl AppShell {
             next_tab_id: 2,
             ssh_config,
             background_poll: false,
+            last_reconnect_countdown: None,
             demo_transfer_locked: false,
+            crash_view: None,
+            window_geometry_pending: None,
+            window_geometry_task: None,
+            _window_bounds_subscription: None,
             root_focus,
             _poll_task: Some(poll_task),
             _exit_task: exit_task,
@@ -326,8 +412,10 @@ impl AppShell {
                     &[("file", "profiles.json"), ("backup", &backup)],
                 ),
             );
-            this.toasts
-                .push(ToastKind::Warning, notice.message, Instant::now());
+            if !recovery_confirmed {
+                this.toasts
+                    .push(ToastKind::Warning, notice.message, Instant::now());
+            }
         }
         if let Some(notice) = settings_notice {
             let backup = notice
@@ -343,9 +431,16 @@ impl AppShell {
                     &[("file", "settings.json"), ("backup", &backup)],
                 ),
             );
-            this.toasts
-                .push(ToastKind::Warning, notice.message, Instant::now());
+            if !recovery_confirmed {
+                this.toasts
+                    .push(ToastKind::Warning, notice.message, Instant::now());
+            }
         }
+        // Persist window position/size/maximized state with a ~400 ms debounce.
+        this._window_bounds_subscription =
+            Some(cx.observe_window_bounds(window, |this, window, cx| {
+                this.on_window_bounds_changed(window, cx)
+            }));
         this.log_event(
             LogLevel::Info,
             "app",
@@ -356,6 +451,61 @@ impl AppShell {
             this.apply_scenario(scenario, window, cx);
         }
         this
+    }
+
+    // -- window geometry ---------------------------------------------------
+
+    fn capture_window_geometry(window: &Window) -> Option<WindowGeometry> {
+        let bounds = window.window_bounds().get_bounds();
+        WindowGeometry {
+            x: f32::from(bounds.origin.x),
+            y: f32::from(bounds.origin.y),
+            width: f32::from(bounds.size.width),
+            height: f32::from(bounds.size.height),
+            maximized: window.is_maximized(),
+        }
+        .sanitized()
+    }
+
+    /// Window bounds changed (move/resize/maximize): remember the latest
+    /// value and persist it after a short debounce so dragging does not write
+    /// on every frame.
+    pub(crate) fn on_window_bounds_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(geometry) = Self::capture_window_geometry(window) else {
+            return;
+        };
+        self.window_geometry_pending = Some(geometry);
+        self.window_geometry_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.flush_window_geometry();
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Writes the pending geometry to `settings.json` if it changed.
+    pub(crate) fn flush_window_geometry(&mut self) {
+        let Some(geometry) = self.window_geometry_pending.take() else {
+            return;
+        };
+        if self.settings.settings().window == Some(geometry) {
+            return;
+        }
+        let _ = self.settings.update(|settings| {
+            settings.window = Some(geometry);
+        });
+    }
+
+    /// Captures the current bounds and writes them immediately (last tab /
+    /// window close) so a change made just before closing is not lost.
+    pub(crate) fn remember_window_geometry_now(&mut self, window: &Window) {
+        if let Some(geometry) = Self::capture_window_geometry(window) {
+            self.window_geometry_pending = Some(geometry);
+        }
+        self.flush_window_geometry();
     }
 
     // -- engine events -----------------------------------------------------
@@ -397,6 +547,23 @@ impl AppShell {
         }
         if self.poll_logs(cx) && self.log_console.open {
             changed = true;
+        }
+        let countdown =
+            self.active
+                .ui
+                .reconnect
+                .as_ref()
+                .and_then(|snapshot| match snapshot.phase {
+                    crate::ssh::ReconnectPhase::Waiting { next_retry_at } => Some(
+                        crate::ui::state::reconnect_remaining_secs(next_retry_at, Instant::now()),
+                    ),
+                    crate::ssh::ReconnectPhase::Attempting => None,
+                });
+        if self.last_reconnect_countdown != countdown {
+            if countdown.is_some() || self.last_reconnect_countdown.is_some() {
+                changed = true;
+            }
+            self.last_reconnect_countdown = countdown;
         }
         if changed {
             cx.notify();
@@ -450,8 +617,21 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         let is_prompt = matches!(event, Event::HostKeyPrompt(_));
-        if matches!(event, Event::Disconnected(_)) {
-            self.active.transfer.session_lost();
+        let was_reconnecting = self.active.ui.state == ConnectionState::Reconnecting;
+        match &event {
+            Event::Reconnect(_) => {
+                if !was_reconnecting {
+                    self.active.transfer.session_lost();
+                }
+            }
+            Event::Disconnected(info) => {
+                if was_reconnecting || !info.reason.is_unexpected() {
+                    self.active.transfer.session_closed();
+                } else {
+                    self.active.transfer.session_lost();
+                }
+            }
+            _ => {}
         }
         let signals = self.active.ui.on_event(&event);
         if is_prompt && self.active.ui.host_key.is_some() {
@@ -468,6 +648,12 @@ impl AppShell {
                             .transfer
                             .open_channel(session.profile_id.clone(), receiver);
                     }
+                    // Remember the most recently connected profile for the
+                    // home-list highlight (never auto-connected at startup).
+                    let profile_id = session.profile_id.as_str().to_string();
+                    let _ = self.settings.update(|settings| {
+                        settings.last_profile_id = Some(profile_id);
+                    });
                     // US-101: remember when the profile was last connected.
                     if self.store.get(&session.profile_id).is_some()
                         && let Err(error) = self.store.record_last_used(&session.profile_id)
@@ -539,6 +725,42 @@ impl AppShell {
                     };
                     self.toasts
                         .push(kind, info.reason.user_message(), Instant::now());
+                }
+                UiSignal::ReconnectStarted(_snapshot) => {
+                    self.active.follow_connecting = false;
+                    self.suspend_remote_session_for_reconnect(cx);
+                }
+                UiSignal::Reconnected(session) => {
+                    self.active.follow_connecting = false;
+                    if let Some(receiver) =
+                        self.active.ssh.open_transfer_sftp(Duration::from_secs(10))
+                    {
+                        self.active
+                            .transfer
+                            .open_channel(session.profile_id.clone(), receiver);
+                    }
+                    self.active.dialog = None;
+                    self.active.dialog_subscriptions.clear();
+                    self.active.dialog_focus_pending = false;
+                    self.active.menu = None;
+                    self.active.delete_confirm = None;
+                    self.active.delete_focus_pending = false;
+                    self.restore_remote_session_after_reconnect(&session, window, cx);
+                }
+                UiSignal::ReconnectFailed { failure } => {
+                    self.active.follow_connecting = false;
+                    self.active.transfer.session_closed();
+                    self.active.menu = None;
+                    self.active.delete_confirm = None;
+                    self.active.delete_focus_pending = false;
+                    self.end_remote_session(window, cx);
+                    let message = failure.user_message();
+                    if should_reopen_connect_dialog(ConnectSource::Home, &failure.error) {
+                        self.active.pending_connect_dialog =
+                            Some((failure.profile_id.clone(), message));
+                    } else {
+                        self.toasts.push(ToastKind::Error, message, Instant::now());
+                    }
                 }
             }
         }
@@ -651,12 +873,59 @@ impl AppShell {
         }
     }
 
-    /// User disconnect (pill menu 断开连接).
+    /// User disconnect (pill menu 断开连接 / reconnect banner 断开): asks for
+    /// confirmation when the tab has unfinished transfer tasks, then closes
+    /// the session (stopping those tasks and keeping `.rfmpart` files).
     pub(crate) fn disconnect(&mut self, cx: &mut Context<Self>) {
         self.active.menu = None;
-        if matches!(self.active.ui.screen, Screen::Remote(_)) || self.active.ui.pending.is_some() {
+        let connected = matches!(self.active.ui.screen, Screen::Remote(_))
+            || self.active.ui.pending.is_some()
+            || self.active.ui.reconnect.is_some();
+        if !connected {
+            cx.notify();
+            return;
+        }
+        let active_transfers = self
+            .active
+            .transfer_snapshot
+            .tasks
+            .iter()
+            .filter(|task| !task.status.is_finished())
+            .count();
+        if active_transfers > 0 {
+            self.active.disconnect_confirm = Some(DisconnectConfirm {
+                count: active_transfers,
+            });
+            self.active.disconnect_focus_pending = true;
+            cx.notify();
+            return;
+        }
+        self.disconnect_now(cx);
+    }
+
+    /// Actually sends the disconnect command (no confirmation).
+    fn disconnect_now(&mut self, cx: &mut Context<Self>) {
+        self.active.disconnect_confirm = None;
+        self.active.disconnect_focus_pending = false;
+        if matches!(self.active.ui.screen, Screen::Remote(_))
+            || self.active.ui.pending.is_some()
+            || self.active.ui.reconnect.is_some()
+        {
             self.active.ssh.disconnect();
         }
+        cx.notify();
+    }
+
+    /// Confirms the disconnect confirmation dialog.
+    pub(crate) fn confirm_disconnect(&mut self, cx: &mut Context<Self>) {
+        self.disconnect_now(cx);
+    }
+
+    /// Dismisses the disconnect confirmation dialog without disconnecting.
+    pub(crate) fn cancel_disconnect(&mut self, cx: &mut Context<Self>) {
+        self.active.disconnect_confirm = None;
+        self.active.disconnect_focus_pending = false;
+        self.active.remote_ui.focus_root_pending = true;
         cx.notify();
     }
 
@@ -913,6 +1182,10 @@ impl AppShell {
         }
         if self.active.ui.host_key.is_some() {
             self.cancel_host_key(cx);
+            return;
+        }
+        if self.active.disconnect_confirm.is_some() {
+            self.cancel_disconnect(cx);
             return;
         }
         if self.active.delete_confirm.is_some() {
@@ -1176,6 +1449,44 @@ impl AppShell {
                 self.log_console.open = true;
                 self.log_console.page = crate::config::DrawerPage::Transfer;
             }
+            AutomationScenario::Reconnecting => {
+                self.apply_connected_scenario(window, cx);
+                let snapshot = ReconnectSnapshot {
+                    profile_id: ProfileId::from("automation-connected"),
+                    host: "192.0.2.10".to_string(),
+                    port: 22,
+                    attempt: 1,
+                    failures: 0,
+                    phase: ReconnectPhase::Attempting,
+                    last_error: None,
+                    last_disconnect: Some(DisconnectReason::KeepaliveTimeout),
+                };
+                self.handle_ssh_event(Event::Reconnect(snapshot), window, cx);
+            }
+            AutomationScenario::ReconnectFailed => {
+                self.apply_connected_scenario(window, cx);
+                let snapshot = ReconnectSnapshot {
+                    profile_id: ProfileId::from("automation-connected"),
+                    host: "192.0.2.10".to_string(),
+                    port: 22,
+                    attempt: 3,
+                    failures: 2,
+                    phase: ReconnectPhase::Waiting {
+                        next_retry_at: Instant::now() + Duration::from_secs(10),
+                    },
+                    last_error: Some(ConnectError::ConnectionTimedOut),
+                    last_disconnect: Some(DisconnectReason::KeepaliveTimeout),
+                };
+                self.handle_ssh_event(Event::Reconnect(snapshot), window, cx);
+            }
+            AutomationScenario::StartupRecovery => {
+                // Handled by the standalone recovery window in `main`.
+            }
+            AutomationScenario::CrashError => {
+                let report = crate::crash_guard::demo_crash_report(self.log.path());
+                let view = cx.new(|cx| CrashView::new(window, cx, report));
+                self.crash_view = Some(view);
+            }
             AutomationScenario::RemoteRename => {
                 self.apply_connected_scenario(window, cx);
                 if let Some(entry) = self
@@ -1248,6 +1559,9 @@ fn set_input(
 
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(crash) = &self.crash_view {
+            return v_flex().size_full().child(crash.clone()).into_any_element();
+        }
         // A home attempt failed for a missing/unusable secret: open the
         // prefilled connection dialog (while still on the home view) with the
         // failure message in its banner and focus on the secret field.
@@ -1314,6 +1628,9 @@ impl Render for AppShell {
         if let Some(layer) = self.render_remote_delete_confirm(window, cx) {
             overlays.push(layer);
         }
+        if let Some(layer) = self.render_disconnect_confirm(window, cx) {
+            overlays.push(layer);
+        }
         if let Some(layer) = self.render_conflict_dialog(window, cx) {
             overlays.push(layer);
         }
@@ -1335,7 +1652,12 @@ impl Render for AppShell {
             })
             .on_drag_move::<ExternalPaths>(cx.listener(
                 |this, event: &DragMoveEvent<ExternalPaths>, _window, cx| {
-                    if !event.drag(cx).paths().is_empty() && !this.active.transfer_ui.drop_hover {
+                    let can_drop = matches!(this.active.ui.screen, Screen::Remote(_))
+                        && this.active.ui.reconnect.is_none();
+                    if can_drop
+                        && !event.drag(cx).paths().is_empty()
+                        && !this.active.transfer_ui.drop_hover
+                    {
                         this.active.transfer_ui.drop_hover = true;
                         cx.notify();
                     }
@@ -1349,11 +1671,14 @@ impl Render for AppShell {
             }))
             .children(content)
             .children(overlays)
+            .into_any_element()
     }
 }
 
 impl Drop for AppShell {
     fn drop(&mut self) {
+        // Persist a pending geometry change before the view goes away.
+        self.flush_window_geometry();
         // Dropping the services closes their workers; send a clean disconnect
         // first so every tab's session is torn down (window close, quit).
         self.active.ssh.disconnect();

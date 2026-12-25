@@ -32,7 +32,7 @@ use crate::ui::files::{
 };
 use crate::ui::home::click_position;
 use crate::ui::palette::*;
-use crate::ui::state::{RemoteSession, Screen, ToastKind};
+use crate::ui::state::{RemoteSession, Screen, ToastKind, reconnect_banner_message};
 use crate::ui::widgets::*;
 
 /// Row height of the file list (design 02 / §3: 28 px).
@@ -249,6 +249,82 @@ impl AppShell {
         cx.notify();
     }
 
+    /// Keeps the remote snapshot visible but detaches all live SFTP work
+    /// while automatic reconnect is in progress. Filter text, sorting,
+    /// selection, entries and scroll position are preserved.
+    pub(crate) fn suspend_remote_session_for_reconnect(&mut self, cx: &mut Context<Self>) {
+        self.active.fs.detach();
+        self.active.reconnect_target = None;
+        self.active.menu = None;
+        self.active.delete_confirm = None;
+        self.active.delete_focus_pending = false;
+        self.active.remote_delete = None;
+        self.active.remote_ui.close_inline_input();
+        self.active.remote.inline_edit = None;
+        self.active.remote.pending_new_folder = None;
+        self.active.remote.pending_delete = None;
+        self.active.remote.deleting.clear();
+        self.active.remote.delete_paths.clear();
+        self.active.remote.delete_failures.clear();
+        self.active.remote.deleted_count = 0;
+        self.active.remote.pending_list = None;
+        self.active.remote.loading = false;
+        self.active.remote_ui.path_editing = false;
+        self.active.remote_ui.path_error = None;
+        self.active.remote_ui.column_resize = None;
+        self.active.remote_ui.scrollbar_drag = None;
+        self.active.remote_ui.file_dialog_pending = false;
+        self.active.remote_ui.mark_loading_finished();
+        self.log_console.filter_menu_open = false;
+        cx.notify();
+    }
+
+    /// Rebinds a reconnected session to the existing remote snapshot and
+    /// re-lists the current directory (sorting/filter/selection preserved).
+    pub(crate) fn restore_remote_session_after_reconnect(
+        &mut self,
+        session: &crate::ui::state::RemoteSession,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self.active.reconnect_target.take();
+        self.active.remote_ui.close_inline_input();
+        self.active.remote.inline_edit = None;
+        self.active.remote.pending_new_folder = None;
+        self.active.remote.pending_delete = None;
+        self.active.remote.deleting.clear();
+        self.active.remote.delete_paths.clear();
+        self.active.remote.delete_failures.clear();
+        self.active.remote.deleted_count = 0;
+        self.active.remote.pending_list = None;
+        self.active.remote.home_dir = session.home_dir.clone();
+        if let Some(active) = self.active.ssh.active_sftp() {
+            self.active.fs.attach(active);
+            if let Some(target) = target {
+                let target = crate::sftp::normalize_remote(&target);
+                if target != self.active.remote.path {
+                    self.remote_navigate_to(&target, window, cx);
+                } else {
+                    let (id, path) = self.active.remote.refresh_request();
+                    self.active.remote_ui.mark_loading_started();
+                    self.send_list_dir(id, path, cx);
+                }
+            } else {
+                let (id, path) = self.active.remote.refresh_request();
+                self.active.remote_ui.mark_loading_started();
+                self.send_list_dir(id, path, cx);
+            }
+        } else {
+            self.active.remote.loading = false;
+            self.active.remote.loaded_once = true;
+            self.active.remote.load_error = Some(crate::sftp::FsError::new(
+                crate::sftp::FsErrorKind::NotConnected,
+            ));
+            self.active.remote_ui.mark_loading_finished();
+        }
+        cx.notify();
+    }
+
     /// Seeds the remote view with deterministic RFC 5737 demo data for the
     /// `--automation-scenario connected` screenshot path (no server needed).
     pub(crate) fn seed_demo_remote(&mut self, cx: &mut Context<Self>) {
@@ -409,6 +485,9 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         use crate::sftp::FsEvent;
+        if self.active.ui.reconnect.is_some() {
+            return;
+        }
         match event {
             FsEvent::Listed {
                 request_id,
@@ -643,6 +722,11 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.active.ui.reconnect.is_some() {
+            self.active.reconnect_target = Some(crate::sftp::normalize_remote(target));
+            cx.notify();
+            return;
+        }
         self.active.remote_ui.close_inline_input();
         self.active.remote.inline_edit = None;
         self.active.remote_ui.path_editing = false;
@@ -659,6 +743,9 @@ impl AppShell {
     }
 
     pub(crate) fn remote_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active.ui.reconnect.is_some() {
+            return;
+        }
         if let Some((id, path)) = self.active.remote.back_request() {
             self.active.remote_ui.close_inline_input();
             self.active.remote.inline_edit = None;
@@ -671,6 +758,9 @@ impl AppShell {
     }
 
     pub(crate) fn remote_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active.ui.reconnect.is_some() {
+            return;
+        }
         if let Some((id, path)) = self.active.remote.forward_request() {
             self.active.remote_ui.close_inline_input();
             self.active.remote.inline_edit = None;
@@ -683,6 +773,9 @@ impl AppShell {
     }
 
     pub(crate) fn remote_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active.ui.reconnect.is_some() {
+            return;
+        }
         if let Some((id, path)) = self.active.remote.up_request() {
             self.active.remote_ui.close_inline_input();
             self.active.remote.inline_edit = None;
@@ -695,6 +788,9 @@ impl AppShell {
     }
 
     pub(crate) fn remote_refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active.ui.reconnect.is_some() {
+            return;
+        }
         self.active.remote_ui.close_inline_input();
         self.active.remote.inline_edit = None;
         self.focus_root(window, cx);
@@ -729,6 +825,9 @@ impl AppShell {
     // -- path input ---------------------------------------------------------
 
     pub(crate) fn begin_path_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active.ui.reconnect.is_some() {
+            return;
+        }
         if self.active.remote_ui.path_editing {
             return;
         }
@@ -974,6 +1073,9 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.active.ui.reconnect.is_some() {
+            return;
+        }
         if let Some(edit) = self.active.remote.inline_edit.as_ref() {
             if edit.pending {
                 return;
@@ -1005,6 +1107,9 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.active.ui.reconnect.is_some() {
+            return;
+        }
         if let Some(edit) = self.active.remote.inline_edit.as_ref() {
             if edit.pending {
                 return;
@@ -1031,6 +1136,9 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.active.ui.reconnect.is_some() {
+            return;
+        }
         let Some(path) = self
             .active
             .remote
@@ -1056,6 +1164,9 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.active.ui.reconnect.is_some() {
+            return;
+        }
         self.focus_root(window, cx);
         self.log_console.filter_menu_open = false;
         self.active.menu = Some(OpenMenu {
@@ -1081,6 +1192,9 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.active.ui.reconnect.is_some() {
+            return;
+        }
         if let Some(edit) = self.active.remote.inline_edit.as_ref() {
             // While a rename request is in flight, ignore other toolbar
             // actions. Clicking elsewhere on the toolbar ends an idle inline
@@ -1448,6 +1562,15 @@ impl AppShell {
         let ctrl = m.control && !m.alt && !m.shift && !m.platform;
         let alt = m.alt && !m.control && !m.shift && !m.platform;
         let ctrl_shift = m.control && m.shift && !m.alt && !m.platform;
+
+        if self.active.ui.reconnect.is_some() {
+            if ctrl && key == "j" {
+                self.toggle_drawer_page(DrawerPage::Transfer, window, cx);
+                return true;
+            }
+            // Block file/navigation shortcuts while the snapshot is disabled.
+            return true;
+        }
 
         if (ctrl && key == "l") || (alt && key == "d") {
             self.begin_path_edit(window, cx);
@@ -1980,6 +2103,7 @@ impl AppShell {
             .border_color(rgb(BORDER));
 
         if let Screen::Remote(session) = &self.active.ui.screen {
+            let reconnecting = self.active.ui.reconnect.is_some();
             let view = cx.entity();
             let nav = h_flex()
                 .items_center()
@@ -1988,28 +2112,28 @@ impl AppShell {
                     view.clone(),
                     "remote-nav-back",
                     IconName::ArrowLeft,
-                    self.active.remote.can_back(),
+                    !reconnecting && self.active.remote.can_back(),
                     NavAction::Back,
                 ))
                 .child(nav_button(
                     view.clone(),
                     "remote-nav-forward",
                     IconName::ArrowRight,
-                    self.active.remote.can_forward(),
+                    !reconnecting && self.active.remote.can_forward(),
                     NavAction::Forward,
                 ))
                 .child(nav_button(
                     view.clone(),
                     "remote-nav-up",
                     IconName::ArrowUp,
-                    self.active.remote.can_up(),
+                    !reconnecting && self.active.remote.can_up(),
                     NavAction::Up,
                 ))
                 .child(nav_button(
                     view.clone(),
                     "remote-nav-refresh",
                     IconName::RefreshCw,
-                    true,
+                    !reconnecting,
                     NavAction::Refresh,
                 ));
 
@@ -2073,9 +2197,19 @@ impl AppShell {
                         .items_center()
                         .rounded(px(3.))
                         .occlude()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(0xF0F0F0)))
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .when(!reconnecting, |el| {
+                            el.cursor_pointer()
+                                .hover(|s| s.bg(rgb(0xF0F0F0)))
+                                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                    window.prevent_default()
+                                })
+                                .on_click(move |_, window, cx| {
+                                    let target = target.clone();
+                                    crumb_view.update(cx, |this, cx| {
+                                        this.remote_navigate_to(&target, window, cx)
+                                    });
+                                })
+                        })
                         .when_some(icon, |el, icon| {
                             el.child(icon.text_color(rgb(if is_last {
                                 TEXT
@@ -2089,13 +2223,7 @@ impl AppShell {
                                 .text_color(rgb(if is_last { TEXT } else { TEXT_SECONDARY }))
                                 .whitespace_nowrap()
                                 .child(crumb.label.clone()),
-                        )
-                        .on_click(move |_, window, cx| {
-                            let target = target.clone();
-                            crumb_view.update(cx, |this, cx| {
-                                this.remote_navigate_to(&target, window, cx)
-                            });
-                        });
+                        );
                     if is_home {
                         let tip = home_path.clone();
                         seg = seg
@@ -2111,8 +2239,10 @@ impl AppShell {
                         .h_full()
                         .min_w(px(16.))
                         .occlude()
-                        .on_click(move |_, window, cx| {
-                            view.update(cx, |this, cx| this.begin_path_edit(window, cx));
+                        .when(!reconnecting, |el| {
+                            el.on_click(move |_, window, cx| {
+                                view.update(cx, |this, cx| this.begin_path_edit(window, cx));
+                            })
                         })
                 };
                 let _ = bar_view;
@@ -2131,8 +2261,12 @@ impl AppShell {
                     .border_1()
                     .border_color(rgb(BORDER))
                     .occlude()
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .when(!reconnecting, |el| {
+                        el.cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default()
+                            })
+                    })
                     .children(children)
                     .child(blank(view.clone()))
                     .into_any_element()
@@ -2172,6 +2306,8 @@ impl AppShell {
             let disconnecting = self.active.ui.state == ConnectionState::Disconnecting;
             let (dot_color, pill_label) = if disconnecting {
                 (TEXT_DISABLED, "正在断开…".to_string())
+            } else if reconnecting {
+                (WARNING, "重连中…".to_string())
             } else {
                 (SUCCESS, format!("已连接 · {}", session.display_name))
             };
@@ -2255,17 +2391,27 @@ impl AppShell {
         let session = session.clone();
         let mono = cx.theme().mono_font_family.clone();
         let view = cx.entity();
+        let reconnecting = self.active.ui.reconnect.is_some();
+        let effective_path = self
+            .active
+            .reconnect_target
+            .clone()
+            .unwrap_or_else(|| self.active.remote.path.clone());
 
         // ---- left navigation (208 px, #F7F7F7) -----------------------------
         let home_target = self.active.remote.home_dir.clone();
-        let home_selected = self.active.remote.is_home()
-            || (self.active.remote.home_dir != "/"
-                && self
-                    .active
-                    .remote
-                    .path
-                    .starts_with(&format!("{}/", self.active.remote.home_dir)));
-        let root_selected = self.active.remote.is_root();
+        let home_selected = if reconnecting {
+            effective_path == self.active.remote.home_dir
+                || (self.active.remote.home_dir != "/"
+                    && effective_path.starts_with(&format!("{}/", self.active.remote.home_dir)))
+        } else {
+            self.active.remote.is_home()
+        };
+        let root_selected = if reconnecting {
+            effective_path == "/"
+        } else {
+            self.active.remote.is_root()
+        };
         let sidebar = v_flex()
             .w(px(NAV_WIDTH))
             .h_full()
@@ -2290,7 +2436,7 @@ impl AppShell {
                     .pl(px(18.))
                     .pr(px(12.))
                     .gap(px(8.))
-                    .child(dot(7., SUCCESS))
+                    .child(dot(7., if reconnecting { WARNING } else { SUCCESS }))
                     .child(
                         div()
                             .flex_1()
@@ -2301,7 +2447,16 @@ impl AppShell {
                             .whitespace_nowrap()
                             .truncate()
                             .child(session.display_name.clone()),
-                    ),
+                    )
+                    .when(reconnecting, |el| {
+                        el.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(WARNING))
+                                .whitespace_nowrap()
+                                .child("重连中…"),
+                        )
+                    }),
             )
             .child(
                 v_flex()
@@ -2330,8 +2485,11 @@ impl AppShell {
             .min_w_0()
             .min_h_0()
             .h_full()
-            .bg(rgb(WHITE))
-            .child(self.render_remote_toolbar(cx));
+            .bg(rgb(WHITE));
+        if let Some(banner) = self.render_reconnect_banner(cx) {
+            main = main.child(banner);
+        }
+        main = main.child(self.render_remote_toolbar(cx));
         if let Some(edit) = self.active.remote.inline_edit.as_ref()
             && let Some(error) = edit.error.as_ref()
         {
@@ -2379,8 +2537,28 @@ impl AppShell {
                     .child(error),
             );
         }
-        main = main.child(self.render_file_header(cx));
-        main = main.child(self.render_list_area(&mono, window, cx));
+        let mut content = v_flex()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(self.render_file_header(cx))
+            .child(self.render_list_area(&mono, window, cx));
+        if reconnecting {
+            content = content.child(
+                div()
+                    .id("remote-reconnect-mask")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .occlude()
+                    .bg(rgba(0xFFFFFFB3))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_mouse_down(MouseButton::Right, |_, window, _| window.prevent_default()),
+            );
+        }
+        main = main.child(content);
 
         let middle = h_flex()
             .flex_1()
@@ -2393,10 +2571,115 @@ impl AppShell {
         v_flex().flex_1().min_w_0().min_h_0().w_full().child(middle)
     }
 
+    /// Amber banner shown above the remote toolbar during automatic
+    /// reconnect. `立即重试` skips the backoff wait; `断开` confirms when
+    /// unfinished transfers exist.
+    fn render_reconnect_banner(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let snapshot = self.active.ui.reconnect.as_ref()?;
+        let message = reconnect_banner_message(snapshot, Instant::now());
+        let attempting = matches!(snapshot.phase, crate::ssh::ReconnectPhase::Attempting);
+        let view = cx.entity();
+        let retry_view = view.clone();
+        let disconnect_view = view.clone();
+
+        let retry_color = if attempting { TEXT_DISABLED } else { TEXT };
+        let retry = h_flex()
+            .id("reconnect-retry")
+            .h(px(28.))
+            .px(px(12.))
+            .items_center()
+            .rounded(px(4.))
+            .border_1()
+            .border_color(rgb(INPUT_BORDER))
+            .bg(rgb(WHITE))
+            .when(!attempting, |el| {
+                el.occlude()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(0xF7F7F7)))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(move |_, _, cx| {
+                        retry_view.update(cx, |this, cx| {
+                            if this.active.ui.reconnect.as_ref().is_some_and(|s| {
+                                matches!(s.phase, crate::ssh::ReconnectPhase::Waiting { .. })
+                            }) {
+                                let _ = this.active.ssh.retry_now();
+                            }
+                            cx.notify();
+                        });
+                    })
+            })
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(retry_color))
+                    .whitespace_nowrap()
+                    .child("立即重试"),
+            );
+
+        let disconnect = h_flex()
+            .id("reconnect-disconnect")
+            .h(px(28.))
+            .px(px(12.))
+            .items_center()
+            .rounded(px(4.))
+            .border_1()
+            .border_color(rgb(INPUT_BORDER))
+            .bg(rgb(WHITE))
+            .occlude()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(0xF7F7F7)))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(move |_, _, cx| {
+                disconnect_view.update(cx, |this, cx| this.disconnect(cx));
+            })
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(TEXT))
+                    .whitespace_nowrap()
+                    .child("断开"),
+            );
+
+        Some(
+            h_flex()
+                .id("reconnect-banner")
+                .w_full()
+                .h(px(40.))
+                .flex_shrink_0()
+                .px(px(16.))
+                .gap(px(8.))
+                .items_center()
+                .bg(rgb(WARNING_BG))
+                .border_b_1()
+                .border_color(rgb(0xF1D08A))
+                .child(
+                    Icon::new(IconName::RefreshCw)
+                        .size(px(16.))
+                        .flex_shrink_0()
+                        .text_color(rgb(WARNING)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(13.))
+                        .text_color(rgb(WARNING))
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(message),
+                )
+                .child(retry)
+                .child(disconnect),
+        )
+    }
+
     fn render_remote_toolbar(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let view = cx.entity();
         let selected = self.active.remote.selected_count();
         let uploading = self.active.remote_ui.file_dialog_pending;
+        let reconnecting = self.active.ui.reconnect.is_some();
         h_flex()
             .id("remote-toolbar")
             .h(px(REMOTE_TOOLBAR_HEIGHT))
@@ -2411,7 +2694,7 @@ impl AppShell {
                 Icon::new(ExtraIcon::Upload),
                 "上传文件…",
                 RemoteToolbarAction::UploadFile,
-                !uploading,
+                !uploading && !reconnecting,
                 false,
             ))
             .child(toolbar_button(
@@ -2420,7 +2703,7 @@ impl AppShell {
                 Icon::new(ExtraIcon::FolderUp),
                 "上传文件夹…",
                 RemoteToolbarAction::UploadFolder,
-                !uploading,
+                !uploading && !reconnecting,
                 false,
             ))
             .child(toolbar_button(
@@ -2429,7 +2712,7 @@ impl AppShell {
                 Icon::new(ExtraIcon::Download),
                 "下载到…",
                 RemoteToolbarAction::Download,
-                selected >= 1,
+                selected >= 1 && !reconnecting,
                 false,
             ))
             .child(toolbar_button(
@@ -2438,7 +2721,7 @@ impl AppShell {
                 Icon::new(ExtraIcon::FolderPlus),
                 "新建文件夹",
                 RemoteToolbarAction::NewFolder,
-                self.active.remote.pending_new_folder.is_none(),
+                self.active.remote.pending_new_folder.is_none() && !reconnecting,
                 false,
             ))
             .child(toolbar_button(
@@ -2447,7 +2730,7 @@ impl AppShell {
                 Icon::new(ExtraIcon::Pencil),
                 "重命名",
                 RemoteToolbarAction::Rename,
-                selected == 1,
+                selected == 1 && !reconnecting,
                 false,
             ))
             .child(toolbar_button(
@@ -2456,7 +2739,7 @@ impl AppShell {
                 Icon::new(ExtraIcon::Trash),
                 "删除",
                 RemoteToolbarAction::Delete,
-                selected >= 1,
+                selected >= 1 && !reconnecting,
                 true,
             ))
             .child(

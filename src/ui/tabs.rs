@@ -92,11 +92,13 @@ pub(crate) enum TabIndicator {
 pub(crate) fn tab_indicator(ui: &ConnectionUi) -> TabIndicator {
     let busy = ui.pending.is_some()
         || ui.host_key.is_some()
+        || ui.reconnect.is_some()
         || matches!(
             ui.state,
             ConnectionState::Connecting
                 | ConnectionState::WaitingHostKey
                 | ConnectionState::Authenticating
+                | ConnectionState::Reconnecting
                 | ConnectionState::Disconnecting
         );
     if busy {
@@ -129,6 +131,8 @@ pub(crate) fn tab_tooltip_lines(ui: &ConnectionUi, remote: &RemoteBrowser) -> Ve
             let mut lines = vec![format!("{}:{}", session.host, session.port)];
             if ui.host_key.is_some() {
                 lines.push("等待确认主机指纹…".to_string());
+            } else if let Some(snapshot) = ui.reconnect.as_ref() {
+                lines.push(format!("正在重连（第 {} 次）…", snapshot.attempt));
             } else if ui.state == ConnectionState::Disconnecting {
                 lines.push("正在断开…".to_string());
             } else {
@@ -231,6 +235,12 @@ pub(crate) struct TabSlot {
     pub(crate) transfer: TransferService,
     pub(crate) transfer_snapshot: TransferSnapshot,
     pub(crate) transfer_ui: TransferUi,
+    /// Navigation target picked through the sidebar while automatic reconnect
+    /// is in progress; applied once the connection is back.
+    pub(crate) reconnect_target: Option<String>,
+    /// Confirmation shown before disconnecting a tab with active transfers.
+    pub(crate) disconnect_confirm: Option<crate::app::DisconnectConfirm>,
+    pub(crate) disconnect_focus_pending: bool,
 }
 
 impl TabSlot {
@@ -292,6 +302,9 @@ impl TabSlot {
             transfer,
             transfer_snapshot: TransferSnapshot::default(),
             transfer_ui: TransferUi::new(),
+            reconnect_target: None,
+            disconnect_confirm: None,
+            disconnect_focus_pending: false,
         }
     }
 }
@@ -403,6 +416,8 @@ impl AppShell {
         self.active.delete_confirm = None;
         self.active.remote_delete = None;
         self.active.delete_focus_pending = false;
+        self.active.disconnect_confirm = None;
+        self.active.disconnect_focus_pending = false;
         if self.active.dialog.take().is_some() {
             self.active.dialog_subscriptions.clear();
             self.active.dialog_focus_pending = false;
@@ -462,6 +477,7 @@ impl AppShell {
             return;
         };
         if self.tabs.len() == 1 {
+            self.remember_window_geometry_now(window);
             self.disconnect_all();
             window.remove_window();
             return;
