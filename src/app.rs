@@ -45,6 +45,7 @@ use crate::ssh::{
     HostKeyDecision, HostKeyPrompt, HostKeyPromptKind, SshService, SshServiceConfig,
 };
 use crate::theme::APP_NAME;
+use crate::transfer::{TransferEvent, TransferService};
 use crate::ui::connect_dialog::DialogMode;
 use crate::ui::log_console::LogConsoleState;
 use crate::ui::palette::{TEXT, WHITE, WINDOW_HEIGHT, WINDOW_WIDTH};
@@ -222,6 +223,9 @@ pub struct AppShell {
     /// `true` while background tabs' engine events are drained through the
     /// temporarily swapped-in `active` slot; suppresses focus changes.
     pub(crate) background_poll: bool,
+    /// Automation only: keep the injected demo transfer snapshot from being
+    /// overwritten by the idle worker's initial `Snapshot` event.
+    pub(crate) demo_transfer_locked: bool,
     /// Root focus target: focused whenever no text input owns focus (e.g. a
     /// context menu is open) so the root Esc handler still receives keys.
     pub(crate) root_focus: FocusHandle,
@@ -281,12 +285,15 @@ impl AppShell {
         });
 
         let tab_id = TabId::new(1);
-        let active = TabSlot::new(tab_id, window, cx, &settings, ssh, fs);
+        let transfer = TransferService::new(Some(log.clone()))
+            .unwrap_or_else(|message| panic!("transfer service unavailable: {message}"));
+        let active = TabSlot::new(tab_id, window, cx, &settings, ssh, fs, transfer);
+        let log_console = LogConsoleState::new(&settings);
         let mut this = Self {
             store,
             settings,
             log,
-            log_console: LogConsoleState::new(),
+            log_console,
             toasts: ToastQueue::new(),
             tabs: vec![TabEntry {
                 id: tab_id,
@@ -297,6 +304,7 @@ impl AppShell {
             next_tab_id: 2,
             ssh_config,
             background_poll: false,
+            demo_transfer_locked: false,
             root_focus,
             _poll_task: Some(poll_task),
             _exit_task: exit_task,
@@ -406,6 +414,23 @@ impl AppShell {
             changed = true;
             self.handle_fs_event(event, window, cx);
         }
+        while let Some(event) = self.active.transfer.try_recv_event() {
+            changed = true;
+            match event {
+                TransferEvent::Snapshot(snapshot) => {
+                    if !self.demo_transfer_locked {
+                        self.active.transfer_snapshot = snapshot;
+                    }
+                }
+                TransferEvent::UploadCompleted { remote_dir } => {
+                    if matches!(self.active.ui.screen, Screen::Remote(_))
+                        && self.active.remote.path == remote_dir
+                    {
+                        self.request_refresh(cx);
+                    }
+                }
+            }
+        }
         if self
             .active
             .remote_ui
@@ -425,6 +450,9 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         let is_prompt = matches!(event, Event::HostKeyPrompt(_));
+        if matches!(event, Event::Disconnected(_)) {
+            self.active.transfer.session_lost();
+        }
         let signals = self.active.ui.on_event(&event);
         if is_prompt && self.active.ui.host_key.is_some() {
             self.active.hostkey_focus_pending = true;
@@ -433,6 +461,13 @@ impl AppShell {
             match signal {
                 UiSignal::Connected(session) => {
                     self.active.follow_connecting = false;
+                    if let Some(receiver) =
+                        self.active.ssh.open_transfer_sftp(Duration::from_secs(10))
+                    {
+                        self.active
+                            .transfer
+                            .open_channel(session.profile_id.clone(), receiver);
+                    }
                     // US-101: remember when the profile was last connected.
                     if self.store.get(&session.profile_id).is_some()
                         && let Err(error) = self.store.record_last_used(&session.profile_id)
@@ -661,6 +696,7 @@ impl AppShell {
         // A context menu has no text input; give Esc a focus owner so the
         // root key handler receives the keystroke.
         window.focus(&self.root_focus, cx);
+        self.log_console.filter_menu_open = false;
         self.active.menu = Some(OpenMenu {
             kind: MenuKind::Profile(profile_id),
             x,
@@ -677,6 +713,7 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.root_focus, cx);
+        self.log_console.filter_menu_open = false;
         self.active.menu = Some(OpenMenu {
             kind: MenuKind::Pill,
             x,
@@ -862,6 +899,14 @@ impl AppShell {
     }
 
     fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cancel_active_conflict(cx) {
+            return;
+        }
+        if self.log_console.filter_menu_open {
+            self.log_console.filter_menu_open = false;
+            cx.notify();
+            return;
+        }
         if self.active.menu.take().is_some() {
             cx.notify();
             return;
@@ -1114,7 +1159,22 @@ impl AppShell {
                     ),
                 );
                 self.poll_logs(cx);
-                self.toggle_log_console(window, cx);
+                self.toggle_drawer_page(crate::config::DrawerPage::Log, window, cx);
+            }
+            AutomationScenario::TransferPanel => {
+                self.apply_connected_scenario(window, cx);
+                self.demo_transfer_locked = true;
+                self.active.transfer_snapshot = crate::ui::transfer::demo_transfer_snapshot();
+                self.active.transfer_ui.expanded.insert(1);
+                self.log_console.open = true;
+                self.log_console.page = crate::config::DrawerPage::Transfer;
+            }
+            AutomationScenario::TransferConflict => {
+                self.apply_connected_scenario(window, cx);
+                self.demo_transfer_locked = true;
+                self.active.transfer_snapshot = crate::ui::transfer::demo_conflict_snapshot();
+                self.log_console.open = true;
+                self.log_console.page = crate::config::DrawerPage::Transfer;
             }
             AutomationScenario::RemoteRename => {
                 self.apply_connected_scenario(window, cx);
@@ -1223,15 +1283,23 @@ impl Render for AppShell {
         // Persistent bottom status bar (all screens) and the upward log
         // console drawer anchored above it.
         content.push(self.render_global_status_bar(cx).into_any_element());
-        if let Some(drawer) = self.render_log_console(cx) {
+        if let Some(drawer) =
+            self.render_bottom_drawer(f32::from(window.viewport_size().height), cx)
+        {
             content.push(drawer);
         }
 
-        // Overlays, bottom to top: toasts, context menu, connection dialog,
-        // host-key modal, delete confirmation.
+        // Overlays, bottom to top: file-drop highlight, toasts, context menu,
+        // connection dialog, host-key modal, delete confirmation, conflict.
         let mut overlays: Vec<AnyElement> = Vec::new();
+        if let Some(layer) = self.render_drop_overlay(cx) {
+            overlays.push(layer);
+        }
         overlays.push(self.render_toast_layer(cx));
         if let Some(layer) = self.render_menu_layer(window, cx) {
+            overlays.push(layer);
+        }
+        if let Some(layer) = self.render_log_filter_layer(window, cx) {
             overlays.push(layer);
         }
         if let Some(layer) = self.render_connect_dialog(window, cx) {
@@ -1246,7 +1314,11 @@ impl Render for AppShell {
         if let Some(layer) = self.render_remote_delete_confirm(window, cx) {
             overlays.push(layer);
         }
+        if let Some(layer) = self.render_conflict_dialog(window, cx) {
+            overlays.push(layer);
+        }
 
+        let drop_view = cx.entity();
         v_flex()
             .id("rfm-root")
             .relative()
@@ -1256,6 +1328,24 @@ impl Render for AppShell {
             .text_color(rgb(TEXT))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.on_root_key_down(event, window, cx);
+            }))
+            .on_drop::<ExternalPaths>(move |paths, window, cx| {
+                let paths = paths.paths().to_vec();
+                drop_view.update(cx, |this, cx| this.handle_external_drop(&paths, window, cx));
+            })
+            .on_drag_move::<ExternalPaths>(cx.listener(
+                |this, event: &DragMoveEvent<ExternalPaths>, _window, cx| {
+                    if !event.drag(cx).paths().is_empty() && !this.active.transfer_ui.drop_hover {
+                        this.active.transfer_ui.drop_hover = true;
+                        cx.notify();
+                    }
+                },
+            ))
+            .on_file_drop_exit(cx.listener(|this, _event, _window, cx| {
+                if this.active.transfer_ui.drop_hover {
+                    this.active.transfer_ui.drop_hover = false;
+                    cx.notify();
+                }
             }))
             .children(content)
             .children(overlays)

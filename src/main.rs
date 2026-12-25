@@ -27,6 +27,8 @@ mod sftp;
 #[allow(dead_code)]
 mod ssh;
 mod theme;
+#[allow(dead_code)]
+mod transfer;
 mod ui;
 
 use std::path::PathBuf;
@@ -54,7 +56,8 @@ Options:
                               built-in demo state without a server (one of:
                               dialog-password, dialog-privatekey, dialog-errors,
                               hostkey-unknown, hostkey-changed, connected,
-                              toasts)
+                              toasts, remote-*, log-console, tabs,
+                              transfer-panel, transfer-conflict)
   -V, --version               Print the version and exit
   -h, --help                  Print this help and exit";
 

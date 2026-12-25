@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::config::Clock;
 use crate::config::paths as path_util;
@@ -26,6 +26,65 @@ pub const SETTINGS_FORMAT_VERSION: u32 = 1;
 pub const MIN_COLUMN_WIDTH: f32 = 48.0;
 /// Largest allowed column width (px).
 pub const MAX_COLUMN_WIDTH: f32 = 1200.0;
+
+/// Default height of the shared bottom drawer content (excluding the status bar).
+pub const DEFAULT_DRAWER_HEIGHT: f32 = 280.0;
+/// Smallest persisted/Live height of the shared bottom drawer.
+pub const MIN_DRAWER_HEIGHT: f32 = 140.0;
+/// Largest persisted height of the shared bottom drawer (clamped again to the
+/// live viewport before use).
+pub const MAX_DRAWER_HEIGHT: f32 = 1200.0;
+
+/// Active page of the shared bottom drawer (transfer panel / log console).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DrawerPage {
+    /// Transfer panel page.
+    #[default]
+    Transfer,
+    /// Log console page.
+    Log,
+}
+
+impl DrawerPage {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Transfer => "transfer",
+            Self::Log => "log",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Transfer => "传输",
+            Self::Log => "日志",
+        }
+    }
+
+    /// Parses a persisted page key, falling back to `transfer` for unknown values.
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "log" => Self::Log,
+            _ => Self::Transfer,
+        }
+    }
+}
+
+fn deserialize_drawer_page<'de, D>(deserializer: D) -> Result<DrawerPage, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<String>::deserialize(deserializer)?;
+    Ok(value.as_deref().map(DrawerPage::parse).unwrap_or_default())
+}
+
+pub(crate) fn sanitize_drawer_height(height: f32) -> f32 {
+    if !height.is_finite() || height <= 0.0 {
+        DEFAULT_DRAWER_HEIGHT
+    } else {
+        height.clamp(MIN_DRAWER_HEIGHT, MAX_DRAWER_HEIGHT)
+    }
+}
 
 /// Column used to sort the remote file list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +206,14 @@ pub struct Settings {
     pub column_widths: ColumnWidths,
     /// Directory last picked in the download dialog.
     pub last_download_dir: Option<String>,
+    /// Whether the shared bottom drawer is open.
+    pub bottom_drawer_open: bool,
+    /// Shared bottom drawer content height (including its tab bar, excluding
+    /// the status bar), in px.
+    pub bottom_drawer_height: f32,
+    /// Active page of the shared bottom drawer (`transfer` / `log`).
+    #[serde(default, deserialize_with = "deserialize_drawer_page")]
+    pub bottom_drawer_page: DrawerPage,
 }
 
 impl Default for Settings {
@@ -157,6 +224,9 @@ impl Default for Settings {
             sort: SortPreference::default(),
             column_widths: ColumnWidths::default(),
             last_download_dir: None,
+            bottom_drawer_open: false,
+            bottom_drawer_height: DEFAULT_DRAWER_HEIGHT,
+            bottom_drawer_page: DrawerPage::Transfer,
         }
     }
 }
@@ -242,6 +312,8 @@ impl SettingsStore {
                     .last_download_dir
                     .take()
                     .filter(|dir| !dir.trim().is_empty());
+                settings.bottom_drawer_height =
+                    sanitize_drawer_height(settings.bottom_drawer_height);
                 let store = Self {
                     path,
                     settings,
@@ -292,6 +364,7 @@ impl SettingsStore {
             .last_download_dir
             .take()
             .filter(|dir| !dir.trim().is_empty());
+        next.bottom_drawer_height = sanitize_drawer_height(next.bottom_drawer_height);
         let bytes = serde_json::to_vec_pretty(&next)
             .map_err(|error| SettingsError::Serialize(error.to_string()))?;
         write_atomic(&self.path, &bytes).map_err(|source| SettingsError::Io {
@@ -555,5 +628,43 @@ mod tests {
         assert_eq!(SortColumn::Size.label(), "大小");
         assert_eq!(SortColumn::Modified.key(), "modified");
         assert_eq!(SortColumn::Permission.label(), "权限");
+    }
+
+    #[test]
+    fn drawer_settings_default_clamp_and_fallback_page() {
+        let dir = TempDir::new("drawer");
+        fs::write(
+            dir.path(),
+            br#"{"version":1,"show_hidden":true,"bottom_drawer_open":true,"bottom_drawer_height":5.0,"bottom_drawer_page":"bogus"}"#,
+        )
+        .unwrap();
+        let (mut store, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        assert!(store.settings().bottom_drawer_open);
+        assert_eq!(store.settings().bottom_drawer_height, MIN_DRAWER_HEIGHT);
+        assert_eq!(store.settings().bottom_drawer_page, DrawerPage::Transfer);
+        store
+            .update(|settings| {
+                settings.bottom_drawer_open = false;
+                settings.bottom_drawer_height = 5000.0;
+                settings.bottom_drawer_page = DrawerPage::Log;
+            })
+            .unwrap();
+        let (reopened, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        assert!(!reopened.settings().bottom_drawer_open);
+        assert_eq!(reopened.settings().bottom_drawer_height, MAX_DRAWER_HEIGHT);
+        assert_eq!(reopened.settings().bottom_drawer_page, DrawerPage::Log);
+    }
+
+    #[test]
+    fn old_settings_without_drawer_fields_use_defaults() {
+        let dir = TempDir::new("drawer-old");
+        fs::write(dir.path(), br#"{"version":1,"show_hidden":false}"#).unwrap();
+        let (store, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        assert!(!store.settings().bottom_drawer_open);
+        assert_eq!(store.settings().bottom_drawer_height, DEFAULT_DRAWER_HEIGHT);
+        assert_eq!(store.settings().bottom_drawer_page, DrawerPage::Transfer);
     }
 }

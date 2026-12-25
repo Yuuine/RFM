@@ -34,8 +34,8 @@ pub use profile::{
 };
 #[allow(unused_imports)] // re-exported for the UI layer (M2); unused until then
 pub use settings::{
-    ColumnWidths, SETTINGS_FORMAT_VERSION, Settings, SettingsError, SettingsStore, SortColumn,
-    SortPreference,
+    ColumnWidths, DEFAULT_DRAWER_HEIGHT, DrawerPage, MAX_DRAWER_HEIGHT, MIN_DRAWER_HEIGHT,
+    SETTINGS_FORMAT_VERSION, Settings, SettingsError, SettingsStore, SortColumn, SortPreference,
 };
 #[allow(unused_imports)] // re-exported for the UI layer (M1b); unused until then
 pub use store::{DeleteOutcome, ProfileStore, SecretInput, StoreError, StoreNotice, write_atomic};

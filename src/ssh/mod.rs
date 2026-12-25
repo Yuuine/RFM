@@ -29,5 +29,5 @@ pub use service::{
     ActiveSftp, Command, ConnectAuth, ConnectCredential, ConnectError, ConnectFailure,
     ConnectRequest, ConnectStage, ConnectedInfo, ConnectionState, DisconnectReason,
     DisconnectedInfo, Event, HostKeyDecision, HostKeyPrompt, HostKeyPromptKind, SshService,
-    SshServiceConfig, SshServiceError,
+    SshServiceConfig, SshServiceError, TransferChannelError,
 };

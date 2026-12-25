@@ -25,4 +25,5 @@ pub mod palette;
 pub mod remote;
 pub mod state;
 pub mod tabs;
+pub mod transfer;
 pub mod widgets;

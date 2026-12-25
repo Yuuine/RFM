@@ -21,11 +21,13 @@ use crate::assets::ExtraIcon;
 use crate::config::{ProfileId, SettingsStore};
 use crate::sftp::FsService;
 use crate::ssh::{ConnectionState, SshService};
+use crate::transfer::{TransferService, TransferSnapshot};
 use crate::ui::connect_dialog::ConnectDialog;
 use crate::ui::files::RemoteBrowser;
 use crate::ui::palette::*;
 use crate::ui::remote::{RemoteDeleteConfirm, RemoteUi};
 use crate::ui::state::{ConnectionUi, Screen, ToastKind};
+use crate::ui::transfer::TransferUi;
 use crate::ui::widgets::dot;
 
 /// Height of the title/tab bar row (row 1 of the window).
@@ -225,6 +227,10 @@ pub(crate) struct TabSlot {
     /// the new tab does not flash the connection list before entering the
     /// remote home directory.
     pub(crate) follow_connecting: bool,
+    /// Per-tab transfer queue/worker and latest snapshot for the drawer.
+    pub(crate) transfer: TransferService,
+    pub(crate) transfer_snapshot: TransferSnapshot,
+    pub(crate) transfer_ui: TransferUi,
 }
 
 impl TabSlot {
@@ -235,6 +241,7 @@ impl TabSlot {
         settings: &SettingsStore,
         ssh: SshService,
         fs: FsService,
+        transfer: TransferService,
     ) -> Self {
         let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("过滤当前目录"));
         let path_input =
@@ -282,6 +289,9 @@ impl TabSlot {
             delete_cancel_focus: cx.focus_handle(),
             delete_focus_pending: false,
             follow_connecting: false,
+            transfer,
+            transfer_snapshot: TransferSnapshot::default(),
+            transfer_ui: TransferUi::new(),
         }
     }
 }
@@ -342,8 +352,20 @@ impl AppShell {
                 return None;
             }
         };
+        let transfer = match TransferService::new(Some(self.log.clone())) {
+            Ok(transfer) => transfer,
+            Err(message) => {
+                self.toasts.push(
+                    ToastKind::Error,
+                    format!("无法新建标签页：{message}"),
+                    Instant::now(),
+                );
+                cx.notify();
+                return None;
+            }
+        };
         let id = self.next_tab_id();
-        let slot = TabSlot::new(id, window, cx, &self.settings, ssh, fs);
+        let slot = TabSlot::new(id, window, cx, &self.settings, ssh, fs, transfer);
         self.tabs.push(TabEntry {
             id,
             slot: Some(slot),
@@ -377,6 +399,7 @@ impl AppShell {
     /// preserved (closing the dialog here does not cancel the attempt).
     fn dismiss_active_transients(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.active.menu = None;
+        self.log_console.filter_menu_open = false;
         self.active.delete_confirm = None;
         self.active.remote_delete = None;
         self.active.delete_focus_pending = false;

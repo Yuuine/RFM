@@ -1,6 +1,6 @@
 //! Embedded assets: the default GPUI Kit component icons plus the extra
-//! Lucide icons the M1b screens use (lock, server, house, pencil, trash,
-//! log-out, plug, x). Only these extra SVGs are embedded — not the full ~1800
+//! Lucide icons the screens use (lock, server, house, pencil, trash,
+//! log-out, plug, x, funnel). Only these extra SVGs are embedded — not the full ~1800
 //! icon catalog — to keep the single exe light.
 
 use std::borrow::Cow;
@@ -12,7 +12,7 @@ icon_assets!(
     ExtraIcons,
     [
         Lock, Server, House, Pencil, Trash, LogOut, Plug, X, Upload, Download, FolderPlus,
-        FolderUp, Link
+        FolderUp, Link, Funnel
     ]
 );
 

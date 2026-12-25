@@ -51,9 +51,9 @@ use russh::Disconnect;
 use russh::client::{self, DisconnectReason as RusshDisconnectReason, Handle};
 use russh::keys::ssh_key::{Algorithm, HashAlg, PublicKey};
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
-use russh_sftp::client::SftpSession;
+use russh_sftp::client::{RawSftpSession, SftpSession};
 use tokio::net::{TcpStream, lookup_host};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::config::{
@@ -613,8 +613,41 @@ impl fmt::Debug for ConnectRequest {
     }
 }
 
+/// Failure while opening an extra SFTP channel for transfers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransferChannelError {
+    /// No authenticated session is active.
+    NotConnected,
+    /// Opening the channel or initializing SFTP timed out.
+    Timeout,
+    /// The SSH server rejected or failed the channel/subsystem request.
+    Transport(String),
+}
+
+impl TransferChannelError {
+    /// Stable snake_case name for logs.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::NotConnected => "not_connected",
+            Self::Timeout => "timeout",
+            Self::Transport(_) => "transport",
+        }
+    }
+}
+
+impl fmt::Display for TransferChannelError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotConnected => f.write_str("会话未连接"),
+            Self::Timeout => f.write_str("打开传输通道超时"),
+            Self::Transport(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for TransferChannelError {}
+
 /// Commands accepted by [`SshService`].
-#[derive(Debug, Clone)]
 pub enum Command {
     /// Start a connection attempt. Any active session is disconnected first
     /// (single-session).
@@ -623,6 +656,12 @@ pub enum Command {
     RespondHostKey(HostKeyDecision),
     /// Disconnect the active session, or cancel an attempt in progress.
     Disconnect,
+    /// Open an extra SFTP channel on the active authenticated connection for
+    /// file transfers (does not reconnect or affect the browsing session).
+    OpenTransferSftp {
+        timeout: Duration,
+        reply: oneshot::Sender<Result<Arc<RawSftpSession>, TransferChannelError>>,
+    },
 }
 
 /// The live SFTP session of the connected profile.
@@ -874,6 +913,20 @@ impl SshService {
         self.send(Command::Disconnect)
     }
 
+    /// Requests an extra SFTP channel on the active connection. The reply
+    /// resolves to a `RawSftpSession` owned by the transfer service.
+    pub fn open_transfer_sftp(
+        &self,
+        timeout: Duration,
+    ) -> Option<oneshot::Receiver<Result<Arc<RawSftpSession>, TransferChannelError>>> {
+        let (reply, receiver) = oneshot::channel();
+        if self.send(Command::OpenTransferSftp { timeout, reply }) {
+            Some(receiver)
+        } else {
+            None
+        }
+    }
+
     /// Pops the next event without blocking (UI timer polling). Returns `None`
     /// when no event is queued.
     pub fn try_recv_event(&mut self) -> Option<Event> {
@@ -1053,6 +1106,28 @@ async fn run_worker(
                 if let Some(attempt) = connecting.as_ref() {
                     // Ignored when no prompt is open (e.g. a stale dialog).
                     let _ = attempt.gate.respond(decision);
+                }
+            }
+            Wake::Command(Some(Command::OpenTransferSftp { timeout, reply })) => {
+                if let Some(session) = active.as_ref() {
+                    let result = open_raw_sftp(&session.handle, timeout).await;
+                    match &result {
+                        Ok(_) => record_line(
+                            &config.log,
+                            LogLevel::Info,
+                            "transfer",
+                            &raw_event("transfer_channel_opened", &[]),
+                        ),
+                        Err(error) => record_line(
+                            &config.log,
+                            LogLevel::Warn,
+                            "transfer",
+                            &raw_event("transfer_channel_failed", &[("kind", error.kind())]),
+                        ),
+                    }
+                    let _ = reply.send(result);
+                } else {
+                    let _ = reply.send(Err(TransferChannelError::NotConnected));
                 }
             }
             Wake::Command(Some(Command::Disconnect)) => {
@@ -1525,6 +1600,31 @@ async fn open_sftp(
     tokio::time::timeout(timeout, open)
         .await
         .map_err(|_| "打开 SFTP 子系统超时".to_string())?
+}
+
+async fn open_raw_sftp(
+    handle: &Handle<HostKeyHandler>,
+    timeout: Duration,
+) -> Result<Arc<RawSftpSession>, TransferChannelError> {
+    let open = async {
+        let channel = handle.channel_open_session().await.map_err(|error| {
+            TransferChannelError::Transport(format!("打开 SSH 会话通道失败：{error}"))
+        })?;
+        channel
+            .request_subsystem(true, "sftp")
+            .await
+            .map_err(|error| {
+                TransferChannelError::Transport(format!("请求 SFTP 子系统失败：{error}"))
+            })?;
+        let session = RawSftpSession::new(channel.into_stream());
+        session.init().await.map_err(|error| {
+            TransferChannelError::Transport(format!("SFTP 协议初始化失败：{error}"))
+        })?;
+        Ok(Arc::new(session))
+    };
+    tokio::time::timeout(timeout, open)
+        .await
+        .map_err(|_| TransferChannelError::Timeout)?
 }
 
 fn map_key_error(error: KeyError) -> ConnectError {

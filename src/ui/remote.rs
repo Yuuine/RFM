@@ -19,7 +19,7 @@ use gpui_kit::*;
 
 use crate::app::{AppShell, MenuKind, OpenMenu};
 use crate::assets::ExtraIcon;
-use crate::config::{ColumnWidths, SettingsStore, SortColumn};
+use crate::config::{ColumnWidths, DrawerPage, SettingsStore, SortColumn};
 use crate::sftp::{
     EntryKind, FsCommand, FsEntry, FsError, FsErrorKind, expand_path_input, file_name_remote,
     join_remote, validate_entry_name,
@@ -540,6 +540,7 @@ impl AppShell {
                         edit.pending = false;
                         edit.error = Some(error.user_message());
                     }
+                    self.active.remote_ui.inline_focus_pending = true;
                 } else {
                     self.toasts.push(
                         ToastKind::Error,
@@ -629,7 +630,7 @@ impl AppShell {
         cx.notify();
     }
 
-    fn request_refresh(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn request_refresh(&mut self, cx: &mut Context<Self>) {
         let (id, path) = self.active.remote.refresh_request();
         self.active.remote_ui.mark_loading_started();
         self.send_list_dir(id, path, cx);
@@ -831,7 +832,10 @@ impl AppShell {
         }
     }
 
-    pub(crate) fn toggle_show_hidden(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_show_hidden(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active.remote.inline_edit.is_some() {
+            self.cancel_inline_edit(window, cx);
+        }
         let show = !self.active.remote.show_hidden;
         self.active.remote.set_show_hidden(show);
         if let Err(error) = self.settings.update(|settings| settings.show_hidden = show) {
@@ -844,7 +848,15 @@ impl AppShell {
         cx.notify();
     }
 
-    pub(crate) fn toggle_sort(&mut self, column: SortColumn, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_sort(
+        &mut self,
+        column: SortColumn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active.remote.inline_edit.is_some() {
+            self.cancel_inline_edit(window, cx);
+        }
         let sort = self.active.remote.toggle_sort(column);
         if let Err(error) = self.settings.update(|settings| settings.sort = sort) {
             self.toasts.push(
@@ -962,8 +974,13 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.active.remote.inline_edit.is_some() {
-            return;
+        if let Some(edit) = self.active.remote.inline_edit.as_ref() {
+            if edit.pending {
+                return;
+            }
+            // Clicking another row while inline-editing ends the editor and
+            // lets the click select/open the row as usual.
+            self.cancel_inline_edit(window, cx);
         }
         self.focus_root(window, cx);
         if double_click
@@ -988,8 +1005,11 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.active.remote.inline_edit.is_some() {
-            return;
+        if let Some(edit) = self.active.remote.inline_edit.as_ref() {
+            if edit.pending {
+                return;
+            }
+            self.cancel_inline_edit(window, cx);
         }
         let is_selected = self
             .active
@@ -1020,6 +1040,7 @@ impl AppShell {
             return;
         };
         self.focus_root(window, cx);
+        self.log_console.filter_menu_open = false;
         self.active.menu = Some(OpenMenu {
             kind: MenuKind::FileRow { path },
             x,
@@ -1036,6 +1057,7 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         self.focus_root(window, cx);
+        self.log_console.filter_menu_open = false;
         self.active.menu = Some(OpenMenu {
             kind: MenuKind::Blank,
             x,
@@ -1059,6 +1081,15 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(edit) = self.active.remote.inline_edit.as_ref() {
+            // While a rename request is in flight, ignore other toolbar
+            // actions. Clicking elsewhere on the toolbar ends an idle inline
+            // editor (except Rename itself, which keeps the current edit).
+            if edit.pending || matches!(action, RemoteToolbarAction::Rename) {
+                return;
+            }
+            self.cancel_inline_edit(window, cx);
+        }
         match action {
             RemoteToolbarAction::UploadFile => self.pick_upload_files(window, cx),
             RemoteToolbarAction::UploadFolder => self.pick_upload_folder(window, cx),
@@ -1088,6 +1119,7 @@ impl AppShell {
         if self.active.remote_ui.file_dialog_pending {
             return;
         }
+        let origin = self.active_tab;
         let (tx, rx) = mpsc::channel::<T>();
         let spawned = std::thread::Builder::new()
             .name("rfm-rfd".into())
@@ -1114,9 +1146,19 @@ impl AppShell {
                     Ok(value) => {
                         let _ = cx.update(|window, cx| {
                             view.update(cx, |this, cx| {
-                                this.active.remote_ui.file_dialog_pending = false;
-                                if let Some(done) = done.take() {
-                                    done(this, value, window, cx);
+                                if this.active_tab == origin {
+                                    this.active.remote_ui.file_dialog_pending = false;
+                                    if let Some(done) = done.take() {
+                                        done(this, value, window, cx);
+                                    }
+                                } else {
+                                    for entry in &mut this.tabs {
+                                        if entry.id == origin
+                                            && let Some(slot) = entry.slot.as_mut()
+                                        {
+                                            slot.remote_ui.file_dialog_pending = false;
+                                        }
+                                    }
                                 }
                                 cx.notify();
                             });
@@ -1131,7 +1173,17 @@ impl AppShell {
                     Err(mpsc::TryRecvError::Disconnected) => {
                         let _ = cx.update(|_window, cx| {
                             view.update(cx, |this, cx| {
-                                this.active.remote_ui.file_dialog_pending = false;
+                                if this.active_tab == origin {
+                                    this.active.remote_ui.file_dialog_pending = false;
+                                } else {
+                                    for entry in &mut this.tabs {
+                                        if entry.id == origin
+                                            && let Some(slot) = entry.slot.as_mut()
+                                        {
+                                            slot.remote_ui.file_dialog_pending = false;
+                                        }
+                                    }
+                                }
                                 cx.notify();
                             });
                         });
@@ -1147,6 +1199,10 @@ impl AppShell {
         if self.active.remote_ui.file_dialog_pending {
             return;
         }
+        let remote_dir = match &self.active.ui.screen {
+            Screen::Remote(_) => self.active.remote.path.clone(),
+            Screen::Home => return,
+        };
         let dialog = rfd::FileDialog::new()
             .set_title("选择要上传的文件")
             .set_parent(&*window);
@@ -1154,16 +1210,15 @@ impl AppShell {
             window,
             cx,
             move || dialog.pick_files(),
-            |this, picked, _window, cx| {
+            move |this, picked, window, cx| {
                 if let Some(paths) = picked
                     && !paths.is_empty()
+                    && matches!(this.active.ui.screen, Screen::Remote(_))
                 {
-                    this.toasts.push(
-                        ToastKind::Info,
-                        format!("已选择 {} 个文件（上传将在传输功能中提供）", paths.len()),
-                        Instant::now(),
-                    );
-                    cx.notify();
+                    this.active
+                        .transfer
+                        .enqueue_uploads(paths, remote_dir.clone());
+                    this.open_drawer(DrawerPage::Transfer, window, cx);
                 }
             },
         );
@@ -1173,6 +1228,10 @@ impl AppShell {
         if self.active.remote_ui.file_dialog_pending {
             return;
         }
+        let remote_dir = match &self.active.ui.screen {
+            Screen::Remote(_) => self.active.remote.path.clone(),
+            Screen::Home => return,
+        };
         let dialog = rfd::FileDialog::new()
             .set_title("选择要上传的文件夹")
             .set_parent(&*window);
@@ -1180,18 +1239,14 @@ impl AppShell {
             window,
             cx,
             move || dialog.pick_folder(),
-            |this, picked, _window, cx| {
-                if let Some(path) = picked {
-                    let name = path
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| path.display().to_string());
-                    this.toasts.push(
-                        ToastKind::Info,
-                        format!("已选择文件夹：{name}（上传将在传输功能中提供）"),
-                        Instant::now(),
-                    );
-                    cx.notify();
+            move |this, picked, window, cx| {
+                if let Some(path) = picked
+                    && matches!(this.active.ui.screen, Screen::Remote(_))
+                {
+                    this.active
+                        .transfer
+                        .enqueue_uploads(vec![path], remote_dir.clone());
+                    this.open_drawer(DrawerPage::Transfer, window, cx);
                 }
             },
         );
@@ -1199,6 +1254,16 @@ impl AppShell {
 
     pub(crate) fn pick_download_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.active.remote_ui.file_dialog_pending || self.active.remote.selected_count() == 0 {
+            return;
+        }
+        let paths: Vec<String> = self
+            .active
+            .remote
+            .selected_entries()
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect();
+        if paths.is_empty() {
             return;
         }
         let mut dialog = rfd::FileDialog::new()
@@ -1210,12 +1275,11 @@ impl AppShell {
                 dialog = dialog.set_directory(path);
             }
         }
-        let count = self.active.remote.selected_count();
         self.run_native_dialog(
             window,
             cx,
             move || dialog.pick_folder(),
-            move |this, picked, _window, cx| {
+            move |this, picked, window, cx| {
                 if let Some(dir) = picked {
                     let dir_text = dir.display().to_string();
                     if let Err(error) = this
@@ -1228,22 +1292,24 @@ impl AppShell {
                             Instant::now(),
                         );
                     }
-                    this.toasts.push(
-                        ToastKind::Info,
-                        format!(
-                            "已选择 {count} 个项目，下载目录：{dir_text}（下载将在传输功能中提供）"
-                        ),
-                        Instant::now(),
-                    );
-                    cx.notify();
+                    if matches!(this.active.ui.screen, Screen::Remote(_)) {
+                        this.active.transfer.enqueue_downloads(paths.clone(), dir);
+                        this.open_drawer(DrawerPage::Transfer, window, cx);
+                    }
                 }
             },
         );
     }
 
     pub(crate) fn download_to_downloads_folder(&mut self, cx: &mut Context<Self>) {
-        let count = self.active.remote.selected_count();
-        if count == 0 {
+        let paths: Vec<String> = self
+            .active
+            .remote
+            .selected_entries()
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect();
+        if paths.is_empty() {
             return;
         }
         let downloads = std::env::var_os("USERPROFILE")
@@ -1255,17 +1321,15 @@ impl AppShell {
                 let dir_text = dir.display().to_string();
                 let _ = self
                     .settings
-                    .update(|settings| settings.last_download_dir = Some(dir_text.clone()));
-                self.toasts.push(
-                    ToastKind::Info,
-                    format!("已选择 {count} 个项目，下载到：{dir_text}（下载将在传输功能中提供）"),
-                    Instant::now(),
-                );
+                    .update(|settings| settings.last_download_dir = Some(dir_text));
+                if matches!(self.active.ui.screen, Screen::Remote(_)) {
+                    self.active.transfer.enqueue_downloads(paths, dir);
+                }
             }
             None => {
                 self.toasts.push(
-                    ToastKind::Info,
-                    format!("已选择 {count} 个项目（下载将在传输功能中提供）"),
+                    ToastKind::Warning,
+                    "无法找到「下载」文件夹，请使用「下载到…」".to_string(),
                     Instant::now(),
                 );
             }
@@ -1391,6 +1455,10 @@ impl AppShell {
         }
         if ctrl && key == "f" {
             self.focus_filter(window, cx);
+            return true;
+        }
+        if ctrl && key == "j" {
+            self.toggle_drawer_page(DrawerPage::Transfer, window, cx);
             return true;
         }
         if self.active.remote_ui.path_editing || self.active.remote.inline_edit.is_some() {
@@ -1552,7 +1620,11 @@ impl AppShell {
                 }
             }
             InputEvent::PressEnter { .. } => self.confirm_inline_edit(window, cx),
-            InputEvent::Focus | InputEvent::Blur => {}
+            InputEvent::Focus => {}
+            // Losing focus (clicking a row, another input, the toolbar, …)
+            // cancels the inline edit instead of leaving it stuck on screen.
+            // A pending rename is allowed to finish first.
+            InputEvent::Blur => self.dismiss_inline_edit(cx),
         }
     }
 
@@ -1605,6 +1677,23 @@ impl AppShell {
         self.active.remote_ui.close_inline_input();
         if self.active.remote.inline_edit.take().is_some() {
             self.focus_root(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Closes an idle inline editor without moving focus (the focus already
+    /// moved elsewhere, e.g. to a clicked input or the root). Pending rename
+    /// requests keep the editor until the server answers.
+    pub(crate) fn dismiss_inline_edit(&mut self, cx: &mut Context<Self>) {
+        if self
+            .active
+            .remote
+            .inline_edit
+            .as_ref()
+            .is_some_and(|edit| !edit.pending)
+        {
+            self.active.remote_ui.close_inline_input();
+            self.active.remote.inline_edit = None;
             cx.notify();
         }
     }
@@ -2379,8 +2468,8 @@ impl AppShell {
                     )
                     .on_click({
                         let view = view.clone();
-                        move |_, _window, cx| {
-                            view.update(cx, |this, cx| this.toggle_show_hidden(cx));
+                        move |_, window, cx| {
+                            view.update(cx, |this, cx| this.toggle_show_hidden(window, cx));
                         }
                     }),
                 ),
@@ -2452,8 +2541,8 @@ impl AppShell {
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(0xF0F0F0)))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(move |_, _window, cx| {
-                        view_sort.update(cx, |this, cx| this.toggle_sort(sort_col, cx));
+                    .on_click(move |_, window, cx| {
+                        view_sort.update(cx, |this, cx| this.toggle_sort(sort_col, window, cx));
                     });
             }
             let color = if active { TEXT } else { TEXT_SECONDARY };
@@ -2555,6 +2644,8 @@ impl AppShell {
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     window.focus(&this.root_focus, cx);
+                    this.active.remote_ui.close_inline_input();
+                    this.active.remote.inline_edit = None;
                     this.open_blank_menu(event.position.x, event.position.y, window, cx);
                 }),
             )
@@ -3125,6 +3216,10 @@ fn build_file_row(
         let input = Styled::h(input, px(24.));
         name_cell = name_cell.child(
             div()
+                // Keep clicks inside the editor from reaching the row's
+                // focus-root handler (which would blur and cancel it).
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .on_key_down(move |event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
                         view_esc.update(cx, |this, cx| this.cancel_inline_edit(window, cx));

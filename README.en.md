@@ -16,7 +16,7 @@
 |---|---|
 | ![Home](docs/design/01-home.png) | ![Remote view](docs/design/02-remote-view.png) |
 
-See [`docs/design/`](docs/design/) for all 17 design boards (connection dialog, host key prompts, conflict, delete confirmation, reconnecting, transfer panel, toasts, context menus, crash fallback page, etc.).
+See [`docs/design/`](docs/design/) for all 19 design boards (shared bottom drawer, connection dialog, host key prompts, conflict, delete confirmation, reconnecting, toasts, context menus, crash fallback page, etc.).
 
 ## Status
 
@@ -30,15 +30,14 @@ See [`docs/design/`](docs/design/) for all 17 design boards (connection dialog, 
 - Host key first-use confirmation (TOFU, no credentials sent before confirmation) and change warning (disconnect by default; updating requires a second confirmation)
 - Home "Connect" rule: passphrase-less keys connect directly; passphrase required/wrong falls back to a prefilled dialog
 - Remote browsing: directory list (name / size / modified / permissions / type, folders first, symlink targets), virtual scrolling, draggable remembered column widths; back/forward/up/refresh, breadcrumbs, Ctrl+L / Alt+D path jump (validated before switching)
-- Global bottom status bar (reflecting the active tab; gray dot + "未连接" while disconnected) and an upward log console showing this session's raw event lines (`event=... key=value` for connection, host-key and file-operation events) with levels (ERROR/WARN/INFO/DEBUG); raw library logs go to `app.log` only, and `RFM_LOG=debug` enables debug detail; opens from the bottom and pushes the status bar up to merge it into the console header (clear and log toggle in one row); supports open/close, drag-to-resize height, clear and scrolling, and clearing never touches `app.log`
+- Global bottom status bar (single 28 px row: active tab connection/path/selection; collapsed, its right side shows the read-only transfer speed value with no text label, the aggregate summary and a fixed Log ∧ toggle; open, it merges into the drawer header with fixed-width slots for the current page action (Clear all or Filter log ▾), Errors/warnings only, the Transfer / Log sliding switch with a light-shadow thumb, copy-visible-logs, Log ∨, speed value and summary so controls never shift when pages or labels change) and a shared bottom drawer: the drawer content sits directly below the status bar with no separate tab strip, and both pages share one height and top-edge resize handle (default 280 px, range 140 px to window height − 236 px); open state, height and active page persist in `settings.json` across restarts; the Log page shows this session's raw event lines (connection, host-key, file operations, transfers: `event=... key=value`) with levels (ERROR/WARN/INFO/DEBUG), supports module filtering (All / Connection / Files / Transfer / App) combined with Errors/warnings only, and copies visible log lines; there is no search box or clear button, and filtering/copying never modifies the log buffer or `app.log`; raw library logs go to `app.log` only and `RFM_LOG=debug` enables debug detail
 - Filter as you type, column-header sorting, hidden-files toggle, multi-select (click / Ctrl / Shift / Ctrl+A), selection count and size in the status bar; preferences stored in `settings.json`
 - Context menus and keyboard shortcuts; new folder (auto-numbered when the default name is taken, then inline naming), inline rename, delete confirmation with per-item feedback
-- Native dialog entry points: upload files / upload folder / choose download directory (last download folder remembered; the transfer engine lands in a later milestone)
+- Transfers: per-tab queues with serial file transfers within a tab (tabs run in parallel) over a dedicated SFTP channel on the same SSH connection so browsing is never blocked; upload files/folders (recursive, symlinks skipped), download to a folder or the system Downloads folder, drag-and-drop from Explorer anywhere in the window, live aggregate speed and ETA in the status bar; same-name conflict strategies (overwrite / skip / rename / cancel + apply to all), cancel within 500 ms, automatic retry twice for transient errors (1 s / 3 s), `.rfmpart` resume with source-change restart, waiting-for-reconnect state that resumes from the saved offset after reconnecting to the same profile; native dialog results bind to the originating tab and the download folder persists in `settings.json`
 
 **Planned**
 
-- M3 Transfers: upload/download (recursive folders), drag-and-drop from Explorer, bottom transfer panel, live aggregate transfer speed in the status bar, conflict policy, cancel, retry, resume, reconnect recovery
-- M4 Stability and UX: reconnect banner and recovery, connection status indicator, crash fallback page, startup recovery, preferences persistence, keyboard shortcuts
+- M4 Stability and UX: reconnect banner and recovery, connection status indicator, crash fallback page, startup recovery, preferences persistence, log rotation and crash guard
 - M5 Acceptance and release
 
 Full scope and acceptance criteria: [`docs/product.md`](docs/product.md) (Simplified Chinese).
@@ -75,7 +74,7 @@ The detailed documentation is written in Simplified Chinese.
 |---|---|
 | [docs/product.md](docs/product.md) | Positioning, goals and metrics, P0/P1 scope, user stories and acceptance criteria, design defaults |
 | [docs/ui-spec.md](docs/ui-spec.md) | Information architecture, layouts and states, interaction specs, shortcuts, storage layout, visual spec, design board index |
-| [docs/design/](docs/design/) | Penpot high-fidelity design exports (16 PNGs, P0 UI baseline) |
+| [docs/design/](docs/design/) | Penpot high-fidelity design exports (19 PNGs, P0 UI baseline) |
 | [docs/architecture.md](docs/architecture.md) | Stack and modules, dependencies and licenses, verified baselines, version locking, development and release conventions |
 | [docs/design-notes.md](docs/design-notes.md) | Design notes: rationale for non-obvious decisions and rejected alternatives (Simplified Chinese) |
 

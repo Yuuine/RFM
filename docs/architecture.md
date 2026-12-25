@@ -39,7 +39,7 @@ flowchart TB
     subgraph CORE["应用与后台服务"]
         CONN["ssh/ 连接管理器<br/>每标签一个 SshService 实例<br/>认证 / known_hosts / KeepAlive / 重连"]
         FS["sftp/ 目录与文件操作<br/>命令 + request_id 事件"]
-        XFER["transfer/ 传输引擎<br/>队列 / 并发 2 / 续传 / 速度聚合"]
+        XFER["transfer/ 传输引擎<br/>每标签串行队列 / 续传 / 冲突 / 速度聚合"]
         CFG["config/ + credentials<br/>profiles.json / settings.json / 凭据管理器"]
         LOG["logging/ + 崩溃兜底<br/>app.log / panic hook"]
     end
@@ -54,7 +54,7 @@ flowchart TB
     FS -->|"Event"| UI
     XFER -->|"Event"| UI
     FS -->|"控制连接上的 SFTP 通道"| CONN
-    XFER -->|"传输通道（以后可换独立物理连接）"| CONN
+    XFER -->|"同连接额外 SFTP 通道（RawSftpSession）"| CONN
     CONN -.->|"日志"| LOG
     FS -.-> LOG
     XFER -.-> LOG
@@ -67,8 +67,8 @@ flowchart TB
 | `app.rs` | 已有 | 组装 `AppServices`、多标签外壳与每标签 slot、事件分发与折叠、根渲染；保持"薄" |
 | `ssh/` | 已有，M2 起扩展为连接管理器 | 物理连接生命周期、认证、known_hosts、KeepAlive、重连（M4）；只管连接 |
 | `sftp/` | 已有 | 基于控制连接的目录列举、元数据、新建/重命名/删除；命令 + 事件 |
-| `transfer/` | M3 新增 | 传输通道、任务队列、并发 2、续传、冲突、进度与速度聚合 |
-| `config/` | 已有 profiles / settings | `profiles.json`、`settings.json` 原子读写与损坏检测；窗口与传输面板偏好随 M3/M4 接入 |
+| `transfer/` | 已有 | 每标签独立 `TransferService`（每标签串行文件任务、独立 SFTP 通道 `RawSftpSession`、`.rfmpart` 续传、冲突确认、重试、等待重连、速度/进度聚合）；`pipeline.rs` 上传下载、`service.rs` 队列与事件、`error.rs`/`model.rs`/`speed.rs` 纯逻辑 |
+| `config/` | 已有 profiles / settings | `profiles.json`、`settings.json` 原子读写与损坏检测；列宽/排序/隐藏文件/上次下载目录/共享底部抽屉开合、高度、当前页签已持久化；窗口位置与上次连接随 M4 接入 |
 | `credentials.rs` | 已有 | Windows 凭据管理器 + 内存实现 |
 | `logging.rs` | 已有基础版 | 分级日志、内存环形缓冲、轮转/panic 记录（见 §6） |
 | `platform/`（或 `ui/` 内薄封装） | 新增 | rfd 对话框、拖入路径、剪贴板、资源管理器打开日志/定位文件 |
@@ -93,7 +93,7 @@ flowchart TB
 | `src/config/` | `paths.rs`、`profile.rs`、`store.rs`、`settings.rs`：`profiles.json` 与 `settings.json` 读写 |
 | `src/credentials.rs` | keyring 凭据存储 + 内存测试实现 |
 | `src/ssh/` | `service.rs`（连接引擎/运行时/通道）、`known_hosts.rs`、`auth.rs`、`test_server.rs`、`engine_tests.rs` |
-| `src/ui/` | `state.rs`、`palette.rs`、`widgets.rs`、`tabs.rs`（标签状态槽、标签顺序逻辑、40 px 标题/标签栏与快捷键）、`home.rs`、`connect_dialog.rs`、`hostkey.rs`、`remote.rs`（远程视图与交互）、`files.rs`（远程浏览纯状态与格式化）、`log_console.rs`（全局状态栏与日志台）、`overlays.rs`（右键菜单、删除确认） |
+| `src/ui/` | `state.rs`、`palette.rs`、`widgets.rs`、`tabs.rs`（标签状态槽、标签顺序逻辑、40 px 标题/标签栏与快捷键）、`home.rs`、`connect_dialog.rs`、`hostkey.rs`、`remote.rs`（远程视图与交互）、`files.rs`（远程浏览纯状态与格式化）、`log_console.rs`（单行全局状态栏、共享底部抽屉两页与日志筛选/复制）、`overlays.rs`（右键菜单、删除确认） |
 | `scripts/check-exe.ps1` | Release 独立 exe 门禁（非系统导入 = 0、同目录 DLL = 0） |
 | `scripts/e2e-m1b.ps1` | 连接闭环端到端自动化脚本（截图输出到 `docs/screenshots/`，已被忽略） |
 | `.github/workflows/ci.yml` | CI：fmt / clippy / test / release / 独立 exe 门禁 / `cargo audit` |
@@ -105,8 +105,7 @@ flowchart TB
 | 线程 / 进程 | 职责 | 约束 |
 |---|---|---|
 | **UI 线程**（GPUI 主线程） | 渲染、输入、把事件折叠进各标签 UI 状态；小文件配置读写（毫秒级原子写） | 不做网络/长阻塞 I/O；不直接调用 russh/tokio API |
-| **`rfm-ssh` 运行时**（单后台线程 tokio，进程内共享，已有） | 各标签的物理 SSH 连接（每标签一个 `SshService` worker，各自的 `active_sftp` 与会话）、认证、known_hosts、KeepAlive；`sftp/` 每标签一个 `FsService` worker 的目录与文件操作任务 | 通过各自命令/事件通道与 UI 通信 |
-| **`rfm-transfer` 运行时**（单后台线程，M3） | 传输调度、`RawSftpSession` pipeline、进度/速度聚合 | 网络收发通过连接管理器提供的 SFTP 通道/连接句柄 |
+| **`rfm-ssh` 运行时**（单后台线程 tokio，进程内共享，已有） | 各标签的物理 SSH 连接（每标签一个 `SshService` worker，各自的 `active_sftp` 与会话）、认证、known_hosts、KeepAlive；`sftp/` 每标签一个 `FsService` worker 的目录与文件操作任务；`transfer/` 每标签一个 `TransferService` worker 的传输调度、`RawSftpSession` pipeline、进度/速度聚合（不新建线程或运行时） | 通过各自命令/事件通道与 UI 通信 |
 | **短阻塞任务** | 私钥解密（`spawn_blocking`）、rfd 原生对话框（独立后台线程 + channel） | 绝不在 UI 线程或异步 worker 上执行 |
 | **看守进程**（M4） | `RFM.exe --crash-guard <pid>`，普通运行时只等待主进程，不加载界面 | 正常退出时随主进程结束，不留孤儿 |
 
@@ -116,15 +115,15 @@ flowchart TB
 - **连接归属**：每个标签最多同时保持一个活动会话（一条物理连接 `Control`）；不同标签的连接彼此独立，可同时在线并连接相同或不同的主机。标签内的新连接会替换该标签旧会话，但远程标签胶囊菜单「新建连接…」始终在新标签中打开，不替换当前会话。
 - **工作单元**：`AppShell` 持有 `tabs: Vec<TabEntry>` 与 `active_tab: TabId`；激活标签的完整状态槽内联在 `AppShell::active`（`TabSlot`），非激活标签的槽存放在各自 `TabEntry.slot`。切换标签时交换两个槽（`std::mem::swap`），现有 `self.active.*` 处理逻辑无需按标签重写；关闭标签断开并丢弃该槽的 SSH/SFTP 服务与输入实体。
 - **共享资源**：各标签共享进程内 `rfm-ssh` 运行时、`AppLog`/日志桥、配置存储、`known_hosts` 文件（写入由进程级互斥串行化）与 `settings.json`；排序、隐藏文件开关、列宽按全局设置持久化。
-- **以后传输**：传输模块向所属标签会话申请独立 SFTP 通道/会话（满足 US-604 的"独立通道"口径），不依赖"全局唯一活动连接"；如需隔离带宽可再申请 `Purpose::Transfer` 的物理连接（复用认证与 known_hosts）。
+- **传输**：每个标签的 `TransferService` 在 `Event::Connected` 后通过本标签 `SshService::open_transfer_sftp` 在同一已认证 SSH 连接上额外打开一条 SFTP 通道（`channel_open_session` + `request_subsystem("sftp")`，不重新认证/不新建 TCP），包装为 `RawSftpSession`，与控制浏览的 `SftpSession` 隔离；不依赖"全局唯一活动连接"。连接断开时通道随连接关闭，传输错误归类 `ConnectionLost` 并进入等待重连；同配置重连后再申请通道并按 `.rfmpart` 偏移续传，不同配置替换则旧任务失败。
 - **约束**：`sftp/`、`transfer/` 不得依赖"全局唯一活动连接"，只持有连接/通道句柄；连接关闭后，其上未完成的请求统一以"连接已断开"失败。
 
 ### 3.3 通信约定
 
 - **方向**：命令入（UI → 后台，非阻塞 `send`），事件出（后台 → UI，`try_recv_event`）；UI 的 25 ms 定时器遍历**所有标签** drain 各自的 `ssh` / `sftp` 事件并折叠进对应槽。后台标签处理事件时禁止抢占焦点（`AppShell::background_poll` 抑制 `focus_root`），其待处理焦点标志与主机指纹提示保留到该标签被激活时再消费。按子系统划分 `Command`/`Event`（`ssh`、`sftp`、`transfer`），不引入全局事件总线。
 - **请求-响应**：请求带 `request_id: u64`（`FsCommand::{Attach, Detach, ListDir, CreateFolder, Rename, Delete}` ↔ `FsEvent::{Listed, ListFailed, FolderCreated, FolderCreateFailed, Renamed, RenameFailed, DeleteItem, DeleteFinished}`）；UI 按 `request_id` 丢弃过期结果，解决快速连续导航的竞态。
-- **用户决策流程**：后台发带 `id` 的 `Prompt` 事件，UI 发带同一 `id` 的回复命令（主机指纹；将来的同名冲突对话框）；取消/超时语义随事件定义。
-- **进度**：每任务 ≤10 次/秒，同 id 只保留最新值；传输速度约 0.5 s 采样后在 UI 侧聚合。
+- **用户决策流程**：后台发带 `id` 的 `Prompt` 事件，UI 发带同一 `id` 的回复命令（主机指纹；传输同名冲突由 `TransferService` 在快照中暴露 `pending_conflict`，UI 发 `ResolveConflict { root_id, item_id, choice, apply_to_all }`）；取消/超时语义随事件定义。
+- **进度**：传输进度变化在 worker 内合并，快照节流至约 10 次/秒（100 ms）；速度约 0.5 s 采样（~1 s 滑窗），状态栏总速度由快照中 Running 根任务速度求和。
 - **错误模型**：统一为"稳定分类 `kind()` + 阶段 `stage()` + 中文 `user_message()`"（现有 `ConnectError` 模式推广到 Fs/Transfer 错误）；日志记录分类与安全上下文，不记录凭据。
 - **取消**：按 request/task id 发送取消命令（取消令牌）；传输取消靠 1 MiB 在途上限保证 ≤500 ms 生效。
 
@@ -141,17 +140,25 @@ flowchart TB
 - 主机密钥：使用 `russh::keys::known_hosts::{check_known_hosts_path, learn_known_hosts_path}` + `SHA256:` 指纹；应用自管 known_hosts，未知时仅"信任并保存"继续（TOFU）、指纹变化必拒且不覆盖原记录、仅"更新指纹并继续"二次确认后继续；不读写用户 `~/.ssh/known_hosts`。
 - 公钥认证：RSA 哈希用 `best_supported_rsa_hash()` 依服务端 `server-sig-algs` 选择；私钥用 `load_secret_key`，区分 `passphrase_required` / `wrong_passphrase`；带口令私钥解密放阻塞线程（`spawn_blocking`），绝不在 UI 或异步 worker 线程执行。
 - SFTP 会话：`channel.request_subsystem(true, "sftp")` + `into_stream()` 建 `russh-sftp` `SftpSession`；连接后用 `canonicalize(".")`（SFTP `realpath(".")`）得到主目录。
+- 传输通道：`SshService::open_transfer_sftp(timeout)` 向 worker 发送一次性请求，worker 在活动会话上 `channel_open_session` + `request_subsystem(true, "sftp")`（默认 10 s 超时）并返回 `Arc<RawSftpSession>`（`init().await`，请求超时 10 s）；打开/失败分别记录 `transfer_channel_opened` / `transfer_channel_failed kind=<not_connected|timeout|transport>`。
 - 连接参数默认：`client::Config` 中 `keepalive_interval = 10 s`、`keepalive_max = 2`（禁用为 0）、`inactivity_timeout = None`、`nodelay = true`；静默黑洞发现 ≈ `(max + 1) × interval` ≈ 30 s；`russh-sftp` 单请求 10 s 超时视为连接异常信号。
 - 重连状态机：退避 `[0.5, 1, 2, 5, 10]` 秒封顶 10 s；状态 `Disconnected / Connecting / Reconnecting{Waiting, Attempting} / Connected`；快照含 `failures`、`next_retry_at`、`last_disconnect_kind`（`Remote{reason,message}` / `KeepaliveTimeout` / `Error`）；命令 `connect / retry_now / disconnect / set_current_dir`；不并发、不重叠重连。
 - 连接引擎：进程级共享 tokio 运行时（`rfm-ssh`）+ 每标签独立的 `SshService` 命令/事件通道；事件 `StateChanged / HostKeyPrompt / Connected / ConnectFailed / Disconnected` 顺序有保证；等待指纹决策期间暂停连接超时；任何决定前不发送认证凭据；`ConnectError` 稳定分类并给出中文提示；每个标签同一时间最多一个活动会话，同标签内发起新连接先断开旧会话；自动重连/退避在 M4 接入。
 
-### 4.3 传输引擎（M3 实现依据）
-- `RawSftpSession` pipeline：上行有序 `write_nowait` 窗口；下行 N worker + 原子偏移 + 主任务连续前缀重排。分块 128 KiB（或 256 KiB，OpenSSH 夹紧 261120 B）、并发 8、在途字节上限 1 MiB、`request_timeout` 10 s、`drain_grace_ms` 250；取消 close 预算 200/250 ms，正常完成 close 等待 = `request_timeout`。`SftpSession::File` 会丢失 `StatusCode`，不用于传输。
-- 续传与错误分类：`.rfmpart` 偏移 = 临时文件当前大小；下载写本地 `<name>.rfmpart`、上传写远端 `<name>.rfmpart`，完成后 rename（冲突拒绝或 `posix-rename` 原子覆盖）；错误分 Permanent（直接失败）/ Transient（自动重试 2 次，间隔 1 s、3 s，并续传）/ ConnectionLost（等待重连）；`SpeedRegistry` 根/子任务聚合、约 0.5 s 采样（文件夹组不重复计子项）。
+### 4.3 传输引擎
 
+- **归属与并发**：每标签独立 `TransferService`（worker task，复用 `rfm-ssh` 运行时）；**每标签串行**：同一标签同一时间最多 1 个文件任务处于传输/冲突确认中，根任务按入队 FIFO 顺序逐个处理；跨标签互不限制。标签关闭/窗口关闭向服务发送关闭语义（`Drop` 发送 Shutdown），取消进行中 pipeline 并退出 worker。
+- **通道**：使用 `SshService::open_transfer_sftp` 申请的独立 `RawSftpSession`（见 §4.2）；不经过 `FsService` 队列，传输不阻塞目录浏览；连接断开/不同配置重连时等待中任务失败或保留。
+- **pipeline**（`transfer/pipeline.rs`）：上行有序 `write_nowait` 窗口；下行并发读请求 + 按连续前缀重排写入本地临时文件。分块 128 KiB、并发 8、在途字节上限 1 MiB、请求超时 10 s、取消 close 预算 250 ms；下载先 `seek(offset)` 再按偏移写，上传按显式偏移写。`SftpSession::File` 会丢失 `StatusCode`，不用于传输。
+- **临时文件与续传**：目标同目录 `<名称>.rfmpart`；续传偏移 = 临时文件大小；开始/续传前校验源 `size`/`mtime`：变化或临时文件大于源 → 丢弃临时文件整文件重传并提示「源文件已变化，已重新传输」；完成后关闭句柄 → 上传优先 `posix_rename` 原子覆盖（服务端不支持则删除目标后 `rename`，目标为目录则递归删除），下载关闭本地文件后必要时删除目标再 `rename`；重命名成功才视为 Done。
+- **冲突（US-408）**：文件项写入前检查目标是否存在 → 返回 `Conflict` 并阻塞本标签下一项，快照暴露 `ConflictPrompt`；`Overwrite`/`Rename` 重新执行该项，`Skip` 清理临时文件并计入跳过，`Cancel` 取消当前项及同批次未开始项；「全部应用」策略记录在本标签同一批入队（`batch_id`）的根任务上，后续同批次冲突自动应用，批次结束清除；自动重命名 `名称 (1).扩展名`（无扩展名 `名称 (1)`）递增检查不冲突。
+- **错误与重试**：`TransferError { kind, stage, detail }` 分类 `Permanent`（直接失败）/ `Transient`（自动重试 2 次，间隔 1 s、3 s，从当前偏移续传；仍失败转 Failed）/ `ConnectionLost`（立即转 WaitingReconnect，并标记同标签其余未完成任务等待重连）；手动重试保持 `.rfmpart` 偏移与已选策略。
+- **速度与快照**：`SpeedMeter` ~0.5 s 采样、~1 s 滑窗；文件夹根速度 = 当前运行子项速度（每标签串行故为单子项）；总速度 = 所有 Running 根速度之和；ETA = 剩余字节 / 速度（向上取整，>99 小时显示上限）；worker 以 100 ms 节流发送 `TransferSnapshot { tasks, pending_conflict, channel_ready }`；完成上传后发 `UploadCompleted { remote_dir }`，`poll_engine` 在当前目录匹配时刷新远程列表。
+- **日志原始事件**：`transfer_queued / started / child_started(DEBUG) / finished / failed / retry / resumed / source_changed / conflict / cancelled / waiting_reconnect / removed / channel_opened / channel_failed / drop`，字段见 `docs/ui-spec.md` §2.12 与 `logging` 约定；不记录每块进度、文件内容或凭据。
+- **递归**：文件夹枚举（`scan_upload` / `scan_download`）按名称排序；不跟随符号链接/目录联接（遇到跳过并计入 `skipped`）；显式选择的单个根符号链接按目标处理；空目录也会创建。下载扫描（`scan_download_with_progress`）以最多 8 个并发目录列举（`JoinSet`，同一额外 SFTP 通道）避免高延迟链路逐目录串行等待，并节流上报 `ScanProgress { root_id, items, bytes }` 到 worker，更新准备中任务的总字节与已发现项数（`TransferTask::scan_items`），界面副行实时显示「已发现 N 项 · 大小」；`readdir` 遇到 `SSH_FX_EOF` 或空 `Name` 包即结束目录，避免异常服务器导致死循环；最终文件列表按相对路径排序。
 ### 4.4 配置与凭据存储
 - `%APPDATA%\RemoteFileManager\profiles.json`：`{"version":1,"profiles":[...]}`；version 不匹配视为不可用；不含密码/口令/私钥内容；写入为同目录 `.tmp` + rename 原子替换；复制配置不复制已保存凭据；删除配置同步删除凭据。
-- `settings.json`：`{"version":1,"show_hidden":true,"sort":{"column":"name|size|modified|permission","ascending":true},"column_widths":{"name":400,"size":92,"modified":136,"permission":108,"kind":88},"last_download_dir":null}`；与 profiles 相同的原子写入、版本校验与损坏备份（`.bak`，已存在则追加时间戳）逻辑。列宽读取时钳制在 48–1200 px；排序、隐藏文件、列宽在交互后立即写入。窗口位置、传输面板高度与开合、上次连接等其余偏好随 M3/M4 接入。
+- `settings.json`：`{"version":1,"show_hidden":true,"sort":{"column":"name|size|modified|permission","ascending":true},"column_widths":{"name":400,"size":92,"modified":136,"permission":108,"kind":88},"last_download_dir":null,"bottom_drawer_open":false,"bottom_drawer_height":280.0,"bottom_drawer_page":"transfer"}`；与 profiles 相同的原子写入、版本校验与损坏备份（`.bak`，已存在则追加时间戳）逻辑。列宽读取时钳制在 48–1200 px；抽屉高度默认 280、读取/写入钳制 140–1200、实际使用再按窗口高度动态限制，非法页签回退 `transfer`，旧文件缺省字段使用默认值。排序、隐藏文件、列宽、上次下载目录、抽屉开合/页签/拖拽释放高度在交互后立即写入（拖拽中只改内存）。窗口位置与上次连接等其余偏好随 M4 接入。
 - 配置损坏/不可读时不覆盖原文件：M1~M3 启动时自动改名为 `.bak` 并提示；M4 起改为先弹出启动恢复对话框，用户选择"备份并重建"才改名（见 §5）。
 - Windows 凭据管理器服务名 `RemoteFileManager`，账号 `<profile-id>:password` / `<profile-id>:passphrase`；选择"记住"且留空表示保持已保存，不勾选"记住"则删除已保存凭据；Windows 上 `keyring` 仅编译 `keyring-core` + `windows-native-keyring-store`。
 
@@ -169,17 +176,17 @@ flowchart TB
 - **新建文件夹**：`CreateFolder` 在服务端从 `新建文件夹` 起尝试，若已存在则依次尝试 `新建文件夹 (2)`、`(3)`…（OpenSSH 对已存在目录返回通用 `FAILURE`，服务端重新 `stat` 确认冲突后换名）；成功后 UI 插入占位行（大小/时间/权限未知，待刷新补齐）并立即进入行内命名；Esc 仅退出命名并保留已创建的文件夹，改名确认走 `Rename`。
 - **重命名**：行内编辑；校验名称（非空、不含 `/`、不为 `.`/`..`）；服务端在 `rename` 前检查目标是否存在并返回 `AlreadyExists`；成功后原地更新行、选区与锚点；失败原因显示在行内输入框下方，Esc 取消恢复原名。
 - **删除**：确认框列出条目；确认后为每一项发独立 `Delete` 请求并以 `DeleteItem` 逐项回报：成功立即从列表与选区移除并计数，失败项保留在列表中并记录原因，`DeleteFinished` 汇总后以一条错误 Toast 列出失败项与原因（部分失败不阻塞成功项）。删除期间对应行显示进行态。
-- **原生对话框**：上传文件/文件夹、下载目录选择均通过后台线程 `rfd`（主线程 `set_parent`）完成，结果经 channel 回 UI；期间工具栏操作禁用。下载目录写入 `last_download_dir`；传输引擎在 M3 接入，当前仅记忆目录并提示传输将在后续版本提供。
+- **原生对话框**：上传文件/文件夹、下载目录选择均通过后台线程 `rfd`（主线程 `set_parent`）完成，结果经 channel 回 UI；期间工具栏操作禁用，结果绑定发起标签（切换标签后旧结果被忽略并清理其 pending 标志）；上传以当前远程目录为目标入队并展开共享抽屉的传输页；下载目录写入 `last_download_dir`，对选中项逐个入队；「下载到「下载」文件夹」直接使用 `USERPROFILE\Downloads`。
 
 ### 4.7 多标签与界面状态隔离
 
-- **每标签状态**：`TabSlot` 持有 `SshService`、`FsService`、`ConnectionUi`、`RemoteBrowser`、`RemoteUi`（过滤/路径/行内输入及订阅、滚动位置、加载指示）以及该标签的右键菜单、连接删除确认、远程删除确认、连接对话框与其订阅、主机指纹焦点、待打开的预填连接对话框。
-- **全局状态**：`ProfileStore`、`SettingsStore`、`AppLog`、`LogConsoleState`、`ToastQueue`、根焦点、活动标签列表与 `SshServiceConfig` 模板。
+- **每标签状态**：`TabSlot` 持有 `SshService`、`FsService`、`TransferService`、`ConnectionUi`、`RemoteBrowser`、`RemoteUi`（过滤/路径/行内输入及订阅、滚动位置、加载指示）、传输快照与 `TransferUi`（展开的根任务、冲突「全部应用」勾选、拖放高亮）以及该标签的右键菜单、连接删除确认、远程删除确认、连接对话框与其订阅、主机指纹焦点、待打开的预填连接对话框。切换标签不丢失各标签的传输任务与冲突对话框（冲突状态在 worker 快照中保留，后台任务继续运行）。
+- **全局状态**：`ProfileStore`、`SettingsStore`、`AppLog`、共享底部抽屉 `LogConsoleState`（开合、高度、当前页签 传输/日志、日志列表、滚动与拖拽状态、滑动开关动画起点，持久化开合/高度/页签到 settings；模块筛选、仅错误/警告与筛选菜单开合为会话内 UI 状态）、`ToastQueue`、根焦点、活动标签列表与 `SshServiceConfig` 模板。状态栏/抽屉的日志与传输按钮通过纯函数 `visible_log_indices()` 过滤日志可见索引；`筛选日志` 下拉菜单位于根 overlay 层，Esc/点击外部/切页/收起/切标签/打开其他菜单时关闭；滑动开关用 GPUI `with_animation`（180 ms ease-out）在页面切换时平移白色滑块，从收起展开时静态定位。
 - **输入订阅路由**：过滤/路径/行内输入订阅在创建时绑定所属 `TabId`，回调仅在 `AppShell::active.id == tab_id` 时执行，避免后台标签的编程式 `set_value` 或残留事件落到当前标签；对话框与原生私钥选择器结果同样绑定发起标签，切换后忽略旧结果。
 - **切换清理**：切换前关闭当前标签的菜单、删除确认、连接对话框（不取消其在途连接）并取消行内/路径编辑，随后交换槽并把焦点交还根节点；目标标签的待聚焦标志（如主机指纹模态框）在其渲染时消费。
 - **新建标签**：`+` / `Ctrl+T` 由 `new_tab_following_active` 处理：先记录激活标签的已连接会话所属 `profile_id`，创建并激活新标签后按首页「连接」同一流程重新连接（有已保存凭据直连；缺少已保存密码时打开预填连接对话框）；连接成功后 `begin_remote_session` 以 `session.home_dir` 打开该服务的用户主目录。激活标签为首页或连接中时，`followed_profile` 返回 `None`，新标签为普通首页标签；胶囊「新建连接…」与自动化场景仍调用 `new_tab` 创建空白首页标签。
 - **关闭/退出**：关闭标签先发送断开并丢弃服务（worker 随通道关闭退出）；关闭最后一个标签关闭窗口；`AppShell::drop` 与退出计时器对全部标签发送尽力断开。
-- **自动化**：`--automation-scenario tabs` 生成「首页 + linux-lab 已连接（激活）+ prod-web 连接中」三个标签用于截图核对。
+- **自动化**：`--automation-scenario tabs` 生成「首页 + linux-lab 已连接（激活）+ prod-web 连接中」三个标签；`transfer-panel` 在已连接远程视图上展开共享抽屉的传输页并注入确定性 demo 任务；`transfer-conflict` 注入同名冲突对话框；`log-console` 回归共享抽屉日志页（含筛选/仅错误/复制/「日志 ∨」收起入口）。
 
 ## 5. 崩溃恢复与启动恢复
 
@@ -202,15 +209,15 @@ flowchart TB
 - **格式**：`<RFC3339 UTC> [级别] [模块] 消息`，级别 `ERROR / WARN / INFO / DEBUG`；应用事件消息统一为原始结构化行 `event=<名称> key=value ...`（由 `raw_event()` 生成；值含空白、`=`、引号或反斜杠时用双引号包裹并转义），便于 grep 且无需为每条事件编写中文文案（如 `[ERROR] [connect] event=failed host=192.0.2.10:22 stage=connecting kind=connection_refused`）。错误事件只记录 `kind` / `stage` 等稳定字段；中文 `user_message()` 仅用于 Toast / 对话框，不写入日志。
 - **级别**：`LogLevel` 顺序 `Error < Warn < Info < Debug`，文件与日志台均使用英文标记（`ERROR/WARN/INFO/DEBUG`），日志台按等级着色。
 - **级别与开关**：默认记录 `INFO` 及以上应用事件与 `WARN`/`ERROR` 第三方库日志；设置 `RFM_LOG=debug` 后，`AppLog` 额外接收 `DEBUG` 应用事件，`log` 桥接器把 `russh` / `russh-sftp` 的级别上限提高到 `DEBUG`（含 `INFO`，不含 `TRACE`）。错误始终记录；`DEBUG` 过滤在 `AppLog::log` / `record` 内统一执行。
-- **记录范围**：启动（版本）；连接生命周期（`connecting` / `connected` / `failed` / `disconnected`）；主机指纹事件（`matched` / `unknown_prompt` / `trusted_saved` / `unknown_cancelled` / `changed_prompt` / `changed_accepted` / `changed_rejected` / `store_error` / `lookup_error`）；目录读取与文件操作（`op_failed`、`folder_created`、`renamed`、`delete_finished`）的成功与失败；配置损坏备份（`config_recovered`）；后续传输任务失败/重试/取消/续传；与 M4 panic / 看守进程配合。
+- **记录范围**：启动（版本）；连接生命周期（`connecting` / `connected` / `failed` / `disconnected`）；主机指纹事件（`matched` / `unknown_prompt` / `trusted_saved` / `unknown_cancelled` / `changed_prompt` / `changed_accepted` / `changed_rejected` / `store_error` / `lookup_error`）；目录读取与文件操作（`op_failed`、`folder_created`、`renamed`、`delete_finished`）的成功与失败；配置损坏备份（`config_recovered`）；传输任务生命周期（`transfer_queued` / `transfer_started` / `transfer_finished` / `transfer_failed` / `transfer_retry` / `transfer_resumed` / `transfer_source_changed` / `transfer_conflict` / `transfer_cancelled` / `transfer_waiting_reconnect` / `transfer_removed` / `transfer_channel_opened` / `transfer_channel_failed` / `transfer_drop`，`transfer_child_started` 为 DEBUG）；与 M4 panic / 看守进程配合。
 - **写入路径与来源边界**：
   - `AppLog::record(level, module, message)`：写文件并追加到日志台内存缓冲。用于应用层原始事件，由 SSH 引擎、SFTP 服务和 `AppShell` 在事件源头直接记录（UI 层不再拼中文日志）。
   - `AppLog::log(level, module, message)`：只写文件，不进入日志台。用于第三方库原始日志的 `log` crate 桥接器：仅接收 target 为 `russh` / `russh::*` / `russh_sftp` / `russh_sftp::*` 的记录，模块名使用 target，默认上限 `Warn`，`RFM_LOG=debug` 时上限 `Debug`；即使开启 debug 也不会挤占日志台的 500 条缓冲。
-- **内存缓冲（日志台）**：`AppLog` 持有共享的 `LogBuffer`（`Arc<Mutex<VecDeque<LogEntry>>>`，容量 500，超出丢最旧；`seq` 单调递增）；`LogEntry { seq, time_secs, level, module, message }`。UI 每 25 ms 轮询按 `last_seen_seq` 增量取新条目到日志台状态；清空只清 UI 列表并推进游标，不修改 `app.log`。日志台为易失性会话视图，不读取历史文件、不持久化。`AppLog` 由 `AppServices` 创建后共享给所有标签的 SSH、SFTP 服务与 `AppShell`（日志台全局显示全部标签事件）；`AppServices::open` 安装一次性的 `log` 全局桥接器（不新增依赖包，`log = "=0.4.35"` 已在依赖树中）。
+- **内存缓冲（日志台）**：`AppLog` 持有共享的 `LogBuffer`（`Arc<Mutex<VecDeque<LogEntry>>>`，容量 500，超出丢最旧；`seq` 单调递增）；`LogEntry { seq, time_secs, level, module, message }`。UI 每 25 ms 轮询按 `last_seen_seq` 增量取新条目到日志台状态；模块筛选（`connect`/`ssh`/`hostkey` 归「连接」、`fs` 归「文件」、`transfer` 归「传输」、其余归「应用」）与「仅错误/警告」只决定可见索引，复制把可见行按 `HH:MM:SS LEVEL message` 写入剪贴板并 Toast 计数；界面不提供清空按钮，筛选/复制不修改缓冲与 `app.log`。日志台为易失性会话视图，不读取历史文件、不持久化。`AppLog` 由 `AppServices` 创建后共享给所有标签的 SSH、SFTP 服务与 `AppShell`（日志台全局显示全部标签事件）；`AppServices::open` 安装一次性的 `log` 全局桥接器（不新增依赖包，`log = "=0.4.35"` 已在依赖树中）。
 - **不记录**：密码、口令、令牌、私钥内容、文件内容；默认不记每次进度或每次点击，避免日志膨胀。
 - **轮转**：写入前检查文件大小（如 1~2 MiB），超过则 `app.log → app.log.1`、依次保留 3 份；单文件追加由进程内互斥锁串行化。
 - **降级**：写日志失败（磁盘满、无权限等）不得影响主流程，也不得导致 panic；行内换行符替换为空格，保证一条事件一行。
-- M4 与画板 14 的「打开日志文件夹」「复制错误信息」配合；当前已接入原始连接生命周期、主机指纹、SFTP 目录/文件操作与第三方库桥接日志，轮转、panic 与看守进程随 M4 补齐。
+- M4 与画板 14 的「打开日志文件夹」「复制错误信息」配合；当前已接入原始连接生命周期、主机指纹、SFTP 目录/文件操作、传输生命周期与第三方库桥接日志；轮转、panic 与看守进程随 M4 补齐。
 
 ## 7. 依赖与许可
 
@@ -318,5 +325,5 @@ cargo audit --no-fetch
 
 ### 界面与范围变更流程
 
-- `docs/design/` 的 17 张导出图与 `docs/ui-spec.md` 为 P0 界面基线：界面调整须先修改 Penpot 设计稿并重新导出对应 PNG，再同步更新 `docs/ui-spec.md`；已定稿画板不得被随意改动，变更需在文档中说明原因。
+- `docs/design/` 的 19 张导出图与 `docs/ui-spec.md` 为 P0 界面基线：界面调整须先修改 Penpot 设计稿并重新导出对应 PNG，再同步更新 `docs/ui-spec.md`；已定稿画板不得被随意改动，变更需在文档中说明原因。
 - 产品范围或验收标准变更须同步修订 `docs/product.md`（及 `docs/ui-spec.md`、`docs/architecture.md` 如涉及），并在本地 `CLAUDE.md` 记录缘由。

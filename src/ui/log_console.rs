@@ -1,27 +1,40 @@
-//! Global bottom status bar and the upward log console drawer.
+//! Global bottom status bar and the shared bottom drawer (transfer / log).
 //!
-//! The status bar is rendered on every screen (home / disconnected shows
-//! "未连接"); its rightmost "日志" button toggles a full-width console below
-//! the bar (opening the console pushes the status bar up to its top edge).
+//! The status bar is a single 28 px row on every screen (home / disconnected
+//! shows "未连接"). Collapsed, its right side shows the active transfer speed
+//! (value only), the read-only summary and a fixed `日志 ∧` toggle. Open, the
+//! bar is pushed up and doubles as the drawer header: the right cluster keeps
+//! fixed slot widths (`筛选日志` / `全部清除`, `仅错误/警告`, the sliding
+//! 传输/日志 switch, copy, speed, summary and `日志 ∨`) so controls never shift
+//! when pages switch or labels change; the drawer body starts directly below.
 //! Entries come from the shared in-memory [`crate::logging::LogBuffer`].
+
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::AppShell;
+use crate::assets::ExtraIcon;
+use crate::config::{
+    DEFAULT_DRAWER_HEIGHT, DrawerPage, MAX_DRAWER_HEIGHT, MIN_DRAWER_HEIGHT, SettingsStore,
+};
 use crate::logging::{LOG_BUFFER_CAPACITY, LogEntry, LogLevel};
 use crate::ssh::ConnectionState;
 use crate::ui::files::selection_summary;
 use crate::ui::palette::*;
 use crate::ui::remote::match_count;
-use crate::ui::state::{RemoteSession, Screen, format_local_clock, local_offset_secs};
+use crate::ui::state::{RemoteSession, Screen, ToastKind, format_local_clock, local_offset_secs};
+use crate::ui::transfer::{has_active_transfer, total_transfer_speed, transfer_summary};
 use crate::ui::widgets::dot;
 
-/// Default height of the log console drawer below the status bar.
-const LOG_CONSOLE_HEIGHT: f32 = 240.0;
+/// Default height of the shared bottom drawer content (excluding status bar).
+const LOG_CONSOLE_HEIGHT: f32 = DEFAULT_DRAWER_HEIGHT;
 /// Smallest height the drawer can be dragged to.
-const LOG_CONSOLE_MIN_HEIGHT: f32 = 120.0;
+const LOG_CONSOLE_MIN_HEIGHT: f32 = MIN_DRAWER_HEIGHT;
+/// Main content kept visible below the top bars when dragging.
+const DRAWER_BOTTOM_RESERVE: f32 = 120.0;
 /// Space kept visible at the top of the window when dragging: the 40 px tab
 /// bar plus the 48 px remote view top bar, alongside the 28 px status bar
 /// sitting directly above the drawer.
@@ -35,6 +48,107 @@ const LOG_SCROLLBAR_WIDTH: f32 = 12.0;
 const LOG_SCROLLBAR_THUMB_WIDTH: f32 = 6.0;
 const LOG_SCROLLBAR_THUMB_ACTIVE: f32 = 8.0;
 const LOG_SCROLLBAR_MIN_THUMB: f32 = 28.0;
+
+/// Fixed status-bar slot widths (design 04/04b/04c, 1120 px baseline). Slots
+/// stay reserved on both drawer pages so the sliding switch never moves when
+/// pages switch, labels change, or transfer info appears.
+const STATUS_PRIMARY_SLOT_W: f32 = 96.0;
+const STATUS_SECONDARY_SLOT_W: f32 = 94.0;
+const STATUS_COPY_SLOT_W: f32 = 24.0;
+const STATUS_SPEED_SLOT_W: f32 = 68.0;
+const STATUS_SUMMARY_SLOT_W: f32 = 116.0;
+const STATUS_LOG_BUTTON_W: f32 = 64.0;
+/// Width of the right cluster while the drawer is open:
+/// primary + secondary + switch + copy + transfer info + log toggle plus five
+/// 8 px gaps (96 + 94 + 96 + 24 + 219 + 64 + 40 = 633).
+const STATUS_RIGHT_CLUSTER_OPEN_W: f32 = 633.0;
+/// Sliding 传输/日志 switch and thumb metrics.
+const DRAWER_SWITCH_W: f32 = 96.0;
+const DRAWER_SWITCH_H: f32 = 24.0;
+const DRAWER_THUMB_W: f32 = 46.0;
+const DRAWER_THUMB_H: f32 = 20.0;
+/// Log filter dropdown menu size (header 22 + five 30 px options + padding).
+const LOG_FILTER_MENU_W: f32 = 152.0;
+const LOG_FILTER_MENU_H: f32 = 184.0;
+
+/// Module grouping offered by the `筛选日志` dropdown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LogModuleFilter {
+    #[default]
+    All,
+    Connection,
+    Files,
+    Transfer,
+    App,
+}
+
+impl LogModuleFilter {
+    /// Options shown in the dropdown, in display order.
+    pub(crate) const ALL: [Self; 5] = [
+        Self::All,
+        Self::Connection,
+        Self::Files,
+        Self::Transfer,
+        Self::App,
+    ];
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Connection => "connection",
+            Self::Files => "files",
+            Self::Transfer => "transfer",
+            Self::App => "app",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Connection => "连接",
+            Self::Files => "文件",
+            Self::Transfer => "传输",
+            Self::App => "应用",
+        }
+    }
+
+    /// Whether an entry from `module` belongs to this group.
+    pub(crate) fn matches(self, module: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Connection => matches!(module, "connect" | "ssh" | "hostkey"),
+            Self::Files => module == "fs",
+            Self::Transfer => module == "transfer",
+            Self::App => !matches!(module, "connect" | "ssh" | "hostkey" | "fs" | "transfer"),
+        }
+    }
+}
+
+/// True when `entry` passes the module and severity filters.
+pub(crate) fn log_entry_visible(
+    entry: &LogEntry,
+    module_filter: LogModuleFilter,
+    only_errors_warnings: bool,
+) -> bool {
+    if only_errors_warnings && entry.level > LogLevel::Warn {
+        return false;
+    }
+    module_filter.matches(&entry.module)
+}
+
+/// Indices of the entries currently visible in the log page, oldest first.
+pub(crate) fn visible_log_indices(
+    entries: &[LogEntry],
+    module_filter: LogModuleFilter,
+    only_errors_warnings: bool,
+) -> Vec<usize> {
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| log_entry_visible(entry, module_filter, only_errors_warnings))
+        .map(|(index, _)| index)
+        .collect()
+}
 
 /// Origin of a log console scrollbar thumb drag.
 #[derive(Clone, Copy, Debug)]
@@ -70,22 +184,53 @@ pub(crate) struct LogConsoleState {
     last_seen_seq: u64,
     pub(crate) scroll: UniformListScrollHandle,
     pub(crate) scrollbar_drag: Option<LogScrollbarDragOrigin>,
-    /// Current drawer height in px (default 240, draggable between min and max).
+    /// Current drawer height in px (content only, excluding the status bar),
+    /// persisted on drag release.
     pub(crate) height: f32,
     pub(crate) resize_origin: Option<LogResizeOrigin>,
+    /// Active shared drawer page (transfer / log).
+    pub(crate) page: DrawerPage,
+    /// Module filter chosen in the `筛选日志` dropdown.
+    pub(crate) module_filter: LogModuleFilter,
+    /// Whether the `仅错误/警告` toggle is active.
+    pub(crate) only_errors_warnings: bool,
+    /// Whether the `筛选日志` dropdown is open.
+    pub(crate) filter_menu_open: bool,
+    /// Page the sliding switch thumb slides from (None = no motion; e.g. first
+    /// mount after opening the drawer).
+    switch_from: Option<DrawerPage>,
 }
 
 impl LogConsoleState {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(settings: &SettingsStore) -> Self {
+        let stored = settings.settings();
+        let height = if stored.bottom_drawer_height.is_finite() && stored.bottom_drawer_height > 0.0
+        {
+            stored
+                .bottom_drawer_height
+                .clamp(MIN_DRAWER_HEIGHT, MAX_DRAWER_HEIGHT)
+        } else {
+            LOG_CONSOLE_HEIGHT
+        };
         Self {
             entries: Vec::new(),
-            open: false,
+            open: stored.bottom_drawer_open,
             last_seen_seq: 0,
             scroll: UniformListScrollHandle::new(),
             scrollbar_drag: None,
-            height: LOG_CONSOLE_HEIGHT,
+            height,
             resize_origin: None,
+            page: stored.bottom_drawer_page,
+            module_filter: LogModuleFilter::All,
+            only_errors_warnings: false,
+            filter_menu_open: false,
+            switch_from: None,
         }
+    }
+
+    /// Indices of the log entries passing the current module/severity filters.
+    pub(crate) fn visible_log_indices(&self) -> Vec<usize> {
+        visible_log_indices(&self.entries, self.module_filter, self.only_errors_warnings)
     }
 }
 
@@ -158,48 +303,114 @@ impl AppShell {
         if new_entries.is_empty() {
             return false;
         }
+        let has_visible_new = new_entries.iter().any(|entry| {
+            log_entry_visible(
+                entry,
+                self.log_console.module_filter,
+                self.log_console.only_errors_warnings,
+            )
+        });
         self.log_console.entries.extend(new_entries);
         if self.log_console.entries.len() > LOG_BUFFER_CAPACITY {
             let overflow = self.log_console.entries.len() - LOG_BUFFER_CAPACITY;
             self.log_console.entries.drain(0..overflow);
         }
-        if self.log_console.open && !self.log_console.entries.is_empty() {
-            let last = self.log_console.entries.len() - 1;
-            self.log_console
-                .scroll
-                .scroll_to_item(last, ScrollStrategy::Bottom);
+        if has_visible_new && self.log_console.open && self.log_console.page == DrawerPage::Log {
+            self.scroll_log_to_bottom();
         }
         // Keep `cx` used for symmetry with other poll helpers.
         let _ = cx;
         true
     }
 
-    pub(crate) fn toggle_log_console(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.log_console.open {
-            self.log_console.open = false;
-            self.log_console.scrollbar_drag = None;
-            self.log_console.resize_origin = None;
-        } else {
-            self.log_console.open = true;
-            self.poll_logs(cx);
-            self.log_console.scroll = UniformListScrollHandle::new();
-            if !self.log_console.entries.is_empty() {
-                let last = self.log_console.entries.len() - 1;
-                self.log_console
-                    .scroll
-                    .scroll_to_item(last, ScrollStrategy::Bottom);
-            }
-            window.focus(&self.root_focus, cx);
+    fn persist_drawer(&mut self) {
+        let open = self.log_console.open;
+        let height = self.log_console.height;
+        let page = self.log_console.page;
+        if let Err(error) = self.settings.update(|settings| {
+            settings.bottom_drawer_open = open;
+            settings.bottom_drawer_height = height;
+            settings.bottom_drawer_page = page;
+        }) {
+            // Persisting preferences must never block the UI; surface once as
+            // a non-fatal toast.
+            self.toasts.push(
+                crate::ui::state::ToastKind::Warning,
+                format!("无法保存设置：{}", error.user_message()),
+                std::time::Instant::now(),
+            );
         }
-        cx.notify();
     }
 
-    /// Esc closes the log console when no higher modal/menu is open.
+    fn scroll_log_to_bottom(&mut self) {
+        if let Some(last) = self.log_console.visible_log_indices().last().copied() {
+            self.log_console
+                .scroll
+                .scroll_to_item(last, ScrollStrategy::Bottom);
+        }
+    }
+
+    /// Rebuilds the log scroll handle after filter changes and jumps to the
+    /// newest visible entry.
+    fn reset_log_scroll_to_bottom(&mut self) {
+        self.log_console.scroll = UniformListScrollHandle::new();
+        self.log_console.scrollbar_drag = None;
+        self.scroll_log_to_bottom();
+    }
+
+    /// Opens the shared drawer on `page`, or switches to it when already
+    /// open. Already showing `page` keeps it open unchanged. Switching while
+    /// open records the previous page so the sliding switch animates; opening
+    /// from collapsed mounts the thumb statically at its target slot.
+    pub(crate) fn open_drawer(
+        &mut self,
+        page: DrawerPage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.log_console.open || self.log_console.page != page {
+            let was_open = self.log_console.open;
+            let old_page = self.log_console.page;
+            self.log_console.open = true;
+            self.log_console.page = page;
+            self.log_console.filter_menu_open = false;
+            self.log_console.switch_from = (was_open && old_page != page).then_some(old_page);
+            if page == DrawerPage::Log {
+                self.poll_logs(cx);
+                self.log_console.scroll = UniformListScrollHandle::new();
+                self.log_console.scrollbar_drag = None;
+                self.scroll_log_to_bottom();
+            }
+            self.persist_drawer();
+            window.focus(&self.root_focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// Status bar click: open/switch to `page`, or collapse when already
+    /// showing that page.
+    pub(crate) fn toggle_drawer_page(
+        &mut self,
+        page: DrawerPage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.log_console.open && self.log_console.page == page {
+            self.close_bottom_drawer(cx);
+        } else {
+            self.open_drawer(page, window, cx);
+        }
+    }
+
+    /// Esc closes the shared bottom drawer when no higher modal/menu is open.
     pub(crate) fn close_log_console(&mut self, cx: &mut Context<Self>) -> bool {
         if self.log_console.open {
             self.log_console.open = false;
+            self.log_console.filter_menu_open = false;
+            self.log_console.switch_from = None;
             self.log_console.scrollbar_drag = None;
             self.log_console.resize_origin = None;
+            self.persist_drawer();
             cx.notify();
             true
         } else {
@@ -207,12 +418,88 @@ impl AppShell {
         }
     }
 
-    /// Clears only the console view; the log file is left untouched.
-    pub(crate) fn clear_log_console(&mut self, cx: &mut Context<Self>) {
-        self.log_console.entries.clear();
-        self.log_console.last_seen_seq = self.log.buffer().latest_seq();
-        self.log_console.scroll = UniformListScrollHandle::new();
-        self.log_console.scrollbar_drag = None;
+    pub(crate) fn close_bottom_drawer(&mut self, cx: &mut Context<Self>) {
+        if self.log_console.open {
+            self.log_console.open = false;
+            self.log_console.filter_menu_open = false;
+            self.log_console.switch_from = None;
+            self.log_console.scrollbar_drag = None;
+            self.log_console.resize_origin = None;
+            self.persist_drawer();
+            cx.notify();
+        }
+    }
+
+    /// Opens or closes the `筛选日志` dropdown (closes any context menu).
+    pub(crate) fn toggle_log_filter_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.log_console.open || self.log_console.page != DrawerPage::Log {
+            return;
+        }
+        let open = !self.log_console.filter_menu_open;
+        self.log_console.filter_menu_open = open;
+        if open {
+            self.active.menu = None;
+        }
+        window.focus(&self.root_focus, cx);
+        cx.notify();
+    }
+
+    /// Closes the `筛选日志` dropdown; returns whether it was open.
+    pub(crate) fn close_log_filter_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.log_console.filter_menu_open {
+            self.log_console.filter_menu_open = false;
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Applies a module filter and closes the dropdown.
+    pub(crate) fn set_log_module_filter(
+        &mut self,
+        filter: LogModuleFilter,
+        cx: &mut Context<Self>,
+    ) {
+        self.log_console.module_filter = filter;
+        self.log_console.filter_menu_open = false;
+        self.reset_log_scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Toggles the `仅错误/警告` severity filter.
+    pub(crate) fn toggle_log_only_errors(&mut self, cx: &mut Context<Self>) {
+        self.log_console.only_errors_warnings = !self.log_console.only_errors_warnings;
+        self.reset_log_scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Copies the currently visible log rows as `HH:MM:SS LEVEL message` lines.
+    pub(crate) fn copy_visible_logs(&mut self, cx: &mut Context<Self>) {
+        let indices = self.log_console.visible_log_indices();
+        if indices.is_empty() {
+            return;
+        }
+        let offset = local_offset_secs();
+        let lines: Vec<String> = indices
+            .iter()
+            .filter_map(|&index| self.log_console.entries.get(index))
+            .map(|entry| {
+                format!(
+                    "{} {} {}",
+                    format_local_clock(entry.time_secs, offset),
+                    entry.level.label(),
+                    entry.message
+                )
+            })
+            .collect();
+        let count = lines.len();
+        cx.write_to_clipboard(ClipboardItem::new_string(lines.join("\n")));
+        self.toasts.push(
+            ToastKind::Success,
+            format!("已复制 {count} 条日志"),
+            Instant::now(),
+        );
         cx.notify();
     }
 
@@ -294,8 +581,9 @@ impl AppShell {
         let Some(origin) = self.log_console.resize_origin else {
             return;
         };
-        let max_height = (viewport_height - STATUS_BAR_HEIGHT - LOG_CONSOLE_TOP_INSET)
-            .max(LOG_CONSOLE_MIN_HEIGHT);
+        let max_height =
+            (viewport_height - STATUS_BAR_HEIGHT - LOG_CONSOLE_TOP_INSET - DRAWER_BOTTOM_RESERVE)
+                .max(LOG_CONSOLE_MIN_HEIGHT);
         let target = (origin.start_height + origin.start_y - pointer_y)
             .clamp(LOG_CONSOLE_MIN_HEIGHT, max_height);
         if (target - self.log_console.height).abs() > 0.5 {
@@ -306,23 +594,25 @@ impl AppShell {
 
     fn finish_log_resize(&mut self, cx: &mut Context<Self>) {
         if self.log_console.resize_origin.take().is_some() {
+            self.persist_drawer();
             cx.notify();
         }
     }
 
-    /// Global bottom status bar shown on every screen (28 px). While the log
-    /// console is open it is pushed up above the console and doubles as its
-    /// header (`清空` / `日志` toggle in this single row); its top edge carries
-    /// the resize strip for the whole lower drawer.
+    /// Global bottom status bar shown on every screen (28 px). Collapsed it
+    /// shows transfer speed (value only), the summary and `日志 ∧`; while the
+    /// shared drawer is open it is pushed above the drawer and doubles as its
+    /// single-row header with fixed-width action/switch/copy slots, speed,
+    /// summary and `日志 ∨`. Its top edge carries the resize strip.
     pub(crate) fn render_global_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
         let mono = cx.theme().mono_font_family.clone();
         let open = self.log_console.open;
+        let page = self.log_console.page;
         let resizing = self.log_console.resize_origin.is_some();
         let resize_view = view.clone();
         let resize_view_up = view.clone();
         let resize_view_up_out = view.clone();
-        let view_toggle = view.clone();
 
         let mut bar = h_flex()
             .id("global-status-bar")
@@ -370,76 +660,104 @@ impl AppShell {
             }
         }
 
-        let chevron = if open {
-            IconName::ChevronDown
+        let tasks = self.active.transfer_snapshot.tasks.clone();
+        let has_active = !tasks.is_empty() && has_active_transfer(&tasks);
+        let speed = if has_active {
+            total_transfer_speed(&tasks)
         } else {
-            IconName::ChevronUp
+            0.0
         };
-        let mut right = h_flex().items_center().gap(px(8.));
+        let speed_positive = speed > 0.0;
+        let speed_text = if speed_positive {
+            crate::transfer::format_speed(speed)
+        } else {
+            "—".to_string()
+        };
+        let summary = transfer_summary(&tasks);
+        let has_transfer_info = has_active || summary.is_some();
+
+        let mut right = h_flex().items_center().gap(px(8.)).flex_shrink_0();
         if open {
-            // The pushed-up status bar doubles as the log console header:
-            // 清空 lives here instead of in a second stacked bar.
-            let count = self.log_console.entries.len();
-            let mut clear = div()
-                .id("log-console-clear")
-                .h(px(24.))
-                .px(px(8.))
-                .flex()
-                .items_center()
-                .rounded(px(4.))
-                .text_size(px(12.))
-                .child("清空");
-            if count > 0 {
-                let view_clear = view.clone();
-                clear = clear
-                    .occlude()
-                    .cursor_pointer()
-                    .text_color(rgb(TEXT_SECONDARY))
-                    .hover(|s| s.bg(rgb(0xE8E8E8)))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(move |_, _window, cx| {
-                        view_clear.update(cx, |this, cx| this.clear_log_console(cx));
-                    });
-            } else {
-                clear = clear.text_color(rgb(TEXT_DISABLED));
+            match page {
+                DrawerPage::Transfer => {
+                    let has_finished = tasks.iter().any(|t| t.status.is_finished());
+                    let clear_view = view.clone();
+                    right = right.child(drawer_slot_button(
+                        "drawer-transfer-clear",
+                        "全部清除",
+                        has_finished,
+                        move |_, _, cx| {
+                            clear_view.update(cx, |this, cx| {
+                                this.active.transfer.clear_finished();
+                                cx.notify();
+                            });
+                        },
+                    ));
+                }
+                DrawerPage::Log => {
+                    let filter_view = view.clone();
+                    right = right.child(log_filter_button(
+                        self.log_console.module_filter != LogModuleFilter::All,
+                        self.log_console.filter_menu_open,
+                        move |_, window, cx| {
+                            filter_view
+                                .update(cx, |this, cx| this.toggle_log_filter_menu(window, cx));
+                        },
+                    ));
+                }
             }
-            right = right.child(clear);
-        }
-        right = right.child(
-            h_flex()
-                .id("status-log-toggle")
-                .h(px(24.))
-                .px(px(8.))
-                .gap(px(4.))
-                .items_center()
-                .rounded(px(4.))
-                .occlude()
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(0xE8E8E8)))
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(move |_, window, cx| {
-                    view_toggle.update(cx, |this, cx| this.toggle_log_console(window, cx));
-                })
-                .child(
+            if page == DrawerPage::Log {
+                let only_view = view.clone();
+                right = right.child(log_only_errors_button(
+                    self.log_console.only_errors_warnings,
+                    move |_, _, cx| {
+                        only_view.update(cx, |this, cx| this.toggle_log_only_errors(cx));
+                    },
+                ));
+            } else {
+                // Fixed spacer keeps the sliding switch at the same x on both
+                // drawer pages.
+                right = right.child(
                     div()
-                        .text_size(px(12.))
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .whitespace_nowrap()
-                        .child("日志"),
-                )
-                .child(
-                    Icon::new(chevron)
-                        .size(px(12.))
-                        .text_color(rgb(TEXT_SECONDARY)),
-                ),
-        );
-        let bar = bar
-            .child(div().flex_1())
-            // Future transfer speed/summary cluster goes here (M3).
-            .child(right);
+                        .w(px(STATUS_SECONDARY_SLOT_W))
+                        .h(px(24.))
+                        .flex_shrink_0(),
+                );
+            }
+            right = right.child(drawer_page_switch(
+                page,
+                self.log_console.switch_from,
+                view.clone(),
+            ));
+            if page == DrawerPage::Log {
+                let visible_count = self.log_console.visible_log_indices().len();
+                let copy_view = view.clone();
+                right = right.child(log_copy_button(visible_count > 0, move |_, _, cx| {
+                    copy_view.update(cx, |this, cx| this.copy_visible_logs(cx));
+                }));
+            } else {
+                right = right.child(div().w(px(STATUS_COPY_SLOT_W)).h(px(24.)).flex_shrink_0());
+            }
+            right = right.child(transfer_info_group_open(
+                has_active,
+                speed_positive,
+                speed_text,
+                summary,
+            ));
+        } else if has_transfer_info {
+            right = right.child(transfer_info_group_collapsed(
+                has_active,
+                speed_positive,
+                speed_text,
+                summary,
+            ));
+        }
+        right = right.child(log_toggle_button(open, view));
+
+        let bar = bar.child(div().flex_1()).child(right);
         // While open, the drag strip sits on the top edge of the pushed-up
-        // status bar (not inside the log body), so dragging moves the status
-        // bar and resizes the log area beneath it.
+        // status bar (not inside the drawer body), so dragging moves the
+        // status bar and resizes the drawer area beneath it.
         let resize_handle = open.then(|| {
             div()
                 .id("log-console-resize-handle")
@@ -553,79 +871,248 @@ impl AppShell {
         items
     }
 
-    /// Bottom log console body. Rendered only when open, directly below the
-    /// pushed-up status bar (which serves as its header).
-    pub(crate) fn render_log_console(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Shared bottom drawer body (transfer / log pages). Rendered only when
+    /// open, directly below the pushed-up status bar.
+    pub(crate) fn render_bottom_drawer(
+        &mut self,
+        viewport_height: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.log_console.open {
             return None;
         }
         let view = cx.entity();
         let offset = local_offset_secs();
         let mono = cx.theme().mono_font_family.clone();
-        let count = self.log_console.entries.len();
+        let page = self.log_console.page;
+        let max_height =
+            (viewport_height - STATUS_BAR_HEIGHT - LOG_CONSOLE_TOP_INSET - DRAWER_BOTTOM_RESERVE)
+                .max(LOG_CONSOLE_MIN_HEIGHT);
+        let height = self
+            .log_console
+            .height
+            .clamp(LOG_CONSOLE_MIN_HEIGHT, max_height);
 
-        let body = if count == 0 {
-            v_flex()
-                .id("log-console-empty")
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(TEXT_MUTED))
-                        .child("暂无日志"),
-                )
+        let content: AnyElement = if page == DrawerPage::Transfer {
+            self.render_transfer_page(cx)
         } else {
-            let scroll = self.log_console.scroll.clone();
-            let row_view = view.clone();
-            let row_mono = mono.clone();
-            let list = uniform_list("log-console-list", count, move |range, _window, cx| {
-                let this = row_view.read(cx);
-                range
-                    .filter_map(|index| this.log_console.entries.get(index).cloned())
-                    .map(|entry| build_log_row(&entry, offset, row_mono.clone()))
-                    .collect::<Vec<AnyElement>>()
-            })
-            .track_scroll(&scroll)
-            .size_full();
-            let mut body = v_flex()
-                .id("log-console-body")
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .on_drag_move(cx.listener(
-                    |this, event: &DragMoveEvent<LogScrollbarDrag>, _window, cx| {
-                        if this.log_console.scrollbar_drag.is_some() {
-                            this.drag_log_scrollbar_to(f32::from(event.event.position.y), cx);
-                        }
-                    },
-                ))
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| this.finish_log_scrollbar_drag(cx)),
-                )
-                .child(list);
-            if let Some(bar) = self.render_log_scrollbar(cx) {
-                body = body.child(bar);
-            }
-            body
+            let visible = self.log_console.visible_log_indices();
+            let count = visible.len();
+            let body = if count == 0 {
+                let empty_text = if self.log_console.entries.is_empty() {
+                    "暂无日志"
+                } else {
+                    "没有匹配的日志"
+                };
+                v_flex()
+                    .id("log-console-empty")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(empty_text),
+                    )
+            } else {
+                let scroll = self.log_console.scroll.clone();
+                let row_view = view.clone();
+                let row_mono = mono.clone();
+                let list = uniform_list("log-console-list", count, move |range, _window, cx| {
+                    let this = row_view.read(cx);
+                    range
+                        .filter_map(|index| {
+                            visible
+                                .get(index)
+                                .and_then(|&entry_index| this.log_console.entries.get(entry_index))
+                                .cloned()
+                        })
+                        .map(|entry| build_log_row(&entry, offset, row_mono.clone()))
+                        .collect::<Vec<AnyElement>>()
+                })
+                .track_scroll(&scroll)
+                .size_full();
+                let mut body = v_flex()
+                    .id("log-console-body")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .on_drag_move(cx.listener(
+                        |this, event: &DragMoveEvent<LogScrollbarDrag>, _window, cx| {
+                            if this.log_console.scrollbar_drag.is_some() {
+                                this.drag_log_scrollbar_to(f32::from(event.event.position.y), cx);
+                            }
+                        },
+                    ))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.finish_log_scrollbar_drag(cx)),
+                    )
+                    .child(list);
+                if let Some(bar) = self.render_log_scrollbar(cx) {
+                    body = body.child(bar);
+                }
+                body
+            };
+            body.into_any_element()
         };
 
         Some(
             v_flex()
-                .id("log-console")
+                .id("bottom-drawer")
                 .flex_shrink_0()
                 .w_full()
-                .h(px(self.log_console.height))
+                .h(px(height))
                 .bg(rgb(WHITE))
                 .border_t_1()
                 .border_color(rgb(BORDER))
                 .block_mouse_except_scroll()
-                .child(body)
+                .child(
+                    div()
+                        .id("drawer-content")
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .child(content),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// `筛选日志` dropdown layer: a transparent full-window backdrop that
+    /// closes the menu on an outside click plus the menu card anchored below
+    /// the filter button inside the drawer header.
+    pub(crate) fn render_log_filter_layer(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.log_console.open
+            || self.log_console.page != DrawerPage::Log
+            || !self.log_console.filter_menu_open
+        {
+            return None;
+        }
+        let viewport = window.viewport_size();
+        let vw = f32::from(viewport.width);
+        let vh = f32::from(viewport.height);
+        let max_height = (vh - STATUS_BAR_HEIGHT - LOG_CONSOLE_TOP_INSET - DRAWER_BOTTOM_RESERVE)
+            .max(LOG_CONSOLE_MIN_HEIGHT);
+        let drawer_height = self
+            .log_console
+            .height
+            .clamp(LOG_CONSOLE_MIN_HEIGHT, max_height);
+        let x = (vw - 16.0 - STATUS_RIGHT_CLUSTER_OPEN_W)
+            .clamp(8.0, (vw - LOG_FILTER_MENU_W - 8.0).max(8.0));
+        let top = vh - drawer_height + 4.0;
+        let y = top.clamp(8.0, (vh - LOG_FILTER_MENU_H - 8.0).max(8.0));
+
+        let view = cx.entity();
+        let view_left = view.clone();
+        let view_right = view.clone();
+        let backdrop = div()
+            .id("log-filter-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
+                view_left.update(cx, |this, cx| {
+                    this.close_log_filter_menu(cx);
+                });
+            })
+            .on_mouse_down(MouseButton::Right, move |_, _window, cx| {
+                view_right.update(cx, |this, cx| {
+                    this.close_log_filter_menu(cx);
+                });
+            });
+
+        let mut children: Vec<AnyElement> = Vec::new();
+        children.push(
+            h_flex()
+                .h(px(22.))
+                .px(px(14.))
+                .items_center()
+                .text_size(px(11.))
+                .text_color(rgb(TEXT_MUTED))
+                .child("按模块筛选")
+                .into_any_element(),
+        );
+        let current = self.log_console.module_filter;
+        for option in LogModuleFilter::ALL {
+            let selected = current == option;
+            let option_view = view.clone();
+            let mut row = h_flex()
+                .id(format!("log-filter-{}", option.key()))
+                .h(px(30.))
+                .mx(px(6.))
+                .px(px(8.))
+                .gap(px(8.))
+                .items_center()
+                .rounded(px(4.))
+                .occlude()
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(PRIMARY_SOFT)))
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_click(move |_, _window, cx| {
+                    option_view.update(cx, |this, cx| {
+                        this.set_log_module_filter(option, cx);
+                    });
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(13.))
+                        .text_color(rgb(TEXT))
+                        .whitespace_nowrap()
+                        .child(option.label()),
+                );
+            if selected {
+                row = row.child(
+                    Icon::new(IconName::Check)
+                        .size(px(14.))
+                        .flex_shrink_0()
+                        .text_color(rgb(PRIMARY)),
+                );
+            }
+            children.push(row.into_any_element());
+        }
+
+        let menu_box = v_flex()
+            .id("log-filter-menu")
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(LOG_FILTER_MENU_W))
+            .py(px(6.))
+            .bg(rgb(WHITE))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .rounded(px(8.))
+            .shadow_md()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .children(children);
+
+        Some(
+            div()
+                .id("log-filter-layer")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .child(backdrop)
+                .child(menu_box)
                 .into_any_element(),
         )
     }
@@ -724,6 +1211,407 @@ impl AppShell {
     }
 }
 
+fn status_bar_divider() -> AnyElement {
+    div()
+        .w(px(1.))
+        .h(px(14.))
+        .flex_shrink_0()
+        .bg(rgb(0xD4D4D4))
+        .into_any_element()
+}
+
+/// 1 px slot divider that keeps its layout width when hidden, so fixed-width
+/// status-bar slots never shift.
+fn status_bar_divider_when(visible: bool) -> AnyElement {
+    div()
+        .w(px(1.))
+        .h(px(14.))
+        .flex_shrink_0()
+        .when(visible, |el| el.bg(rgb(0xD4D4D4)))
+        .into_any_element()
+}
+
+fn speed_slot(show: bool, positive: bool, text: String) -> AnyElement {
+    div()
+        .w(px(STATUS_SPEED_SLOT_W))
+        .h(px(20.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_end()
+        .when(show, |el| {
+            el.child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(if positive { PRIMARY } else { TEXT_MUTED }))
+                    .whitespace_nowrap()
+                    .child(text),
+            )
+        })
+        .into_any_element()
+}
+
+fn summary_slot(summary: Option<(String, bool)>) -> AnyElement {
+    div()
+        .id("status-transfer-summary")
+        .w(px(STATUS_SUMMARY_SLOT_W))
+        .h(px(20.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .when_some(summary, |el, (text, danger)| {
+            el.child(
+                div()
+                    .w_full()
+                    .text_size(px(12.))
+                    .text_color(rgb(if danger { DANGER } else { TEXT_SECONDARY }))
+                    .whitespace_nowrap()
+                    .truncate()
+                    .child(text),
+            )
+        })
+        .into_any_element()
+}
+
+/// Transfer status cluster while the drawer is open. Occupies a fixed 219 px
+/// (leading divider + speed + middle divider + summary + trailing divider and
+/// four 8 px gaps); empty slots stay reserved so the switch and buttons never
+/// move when transfers start, finish, or change text.
+fn transfer_info_group_open(
+    has_active: bool,
+    speed_positive: bool,
+    speed_text: String,
+    summary: Option<(String, bool)>,
+) -> AnyElement {
+    let has_summary = summary.is_some();
+    let has_info = has_active || has_summary;
+    h_flex()
+        .items_center()
+        .gap(px(8.))
+        .flex_shrink_0()
+        .child(status_bar_divider_when(has_info))
+        .child(speed_slot(has_active, speed_positive, speed_text))
+        .child(status_bar_divider_when(has_active && has_summary))
+        .child(summary_slot(summary))
+        .child(status_bar_divider_when(has_info))
+        .into_any_element()
+}
+
+/// Collapsed transfer info: speed (when unfinished tasks exist), the read-only
+/// summary, and dividers between present items.
+fn transfer_info_group_collapsed(
+    has_active: bool,
+    speed_positive: bool,
+    speed_text: String,
+    summary: Option<(String, bool)>,
+) -> AnyElement {
+    let has_summary = summary.is_some();
+    let mut group = h_flex().items_center().gap(px(8.)).flex_shrink_0();
+    if has_active {
+        group = group.child(speed_slot(true, speed_positive, speed_text));
+    }
+    if has_summary {
+        if has_active {
+            group = group.child(status_bar_divider());
+        }
+        group = group.child(summary_slot(summary));
+        group = group.child(status_bar_divider());
+    } else if has_active {
+        group = group.child(status_bar_divider());
+    }
+    group.into_any_element()
+}
+
+/// Fixed-width outlined status-bar action (`全部清除`).
+fn drawer_slot_button(
+    id: &'static str,
+    label: &'static str,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let mut el = div()
+        .id(id)
+        .w(px(STATUS_PRIMARY_SLOT_W))
+        .h(px(24.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .border_1()
+        .text_size(px(12.))
+        .child(label);
+    if enabled {
+        el = el
+            .occlude()
+            .cursor_pointer()
+            .border_color(rgb(0xD9D9D9))
+            .bg(rgb(WHITE))
+            .text_color(rgb(TEXT_SECONDARY))
+            .hover(|s| s.bg(rgb(0xF5F5F5)))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(on_click);
+    } else {
+        el = el
+            .border_color(rgb(0xE6E6E6))
+            .bg(rgb(0xFAFAFA))
+            .text_color(rgb(TEXT_DISABLED));
+    }
+    el.into_any_element()
+}
+
+/// `筛选日志 ▾` dropdown trigger (96x24): funnel icon, label and chevron.
+fn log_filter_button(
+    active: bool,
+    menu_open: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let (border, bg, fg) = if active {
+        (PRIMARY, PRIMARY_SOFT, PRIMARY)
+    } else if menu_open {
+        (PRIMARY, WHITE, PRIMARY)
+    } else {
+        (0xD9D9D9, WHITE, TEXT_SECONDARY)
+    };
+    h_flex()
+        .id("log-filter-button")
+        .w(px(STATUS_PRIMARY_SLOT_W))
+        .h(px(24.))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .gap(px(4.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(rgb(border))
+        .bg(rgb(bg))
+        .text_size(px(12.))
+        .text_color(rgb(fg))
+        .occlude()
+        .cursor_pointer()
+        .when(!active, |el| el.hover(|s| s.bg(rgb(0xF5F5F5))))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_click(on_click)
+        .child(
+            Icon::new(ExtraIcon::Funnel)
+                .size(px(14.))
+                .flex_shrink_0()
+                .text_color(rgb(fg)),
+        )
+        .child(div().whitespace_nowrap().child("筛选日志"))
+        .child(
+            Icon::new(IconName::ChevronDown)
+                .size(px(12.))
+                .flex_shrink_0()
+                .text_color(rgb(fg)),
+        )
+        .into_any_element()
+}
+
+/// `仅错误/警告` severity toggle (94x24).
+fn log_only_errors_button(
+    active: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let mut el = div()
+        .id("log-only-errors")
+        .w(px(STATUS_SECONDARY_SLOT_W))
+        .h(px(24.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .border_1()
+        .text_size(px(12.))
+        .occlude()
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_click(on_click)
+        .child("仅错误/警告");
+    if active {
+        el = el
+            .border_color(rgb(PRIMARY))
+            .bg(rgb(PRIMARY_SOFT))
+            .text_color(rgb(PRIMARY));
+    } else {
+        el = el
+            .border_color(rgb(0xD9D9D9))
+            .bg(rgb(WHITE))
+            .text_color(rgb(TEXT_SECONDARY))
+            .hover(|s| s.bg(rgb(0xF5F5F5)));
+    }
+    el.into_any_element()
+}
+
+/// Copy-visible-logs icon button (24x24 slot).
+fn log_copy_button(
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let mut el = div()
+        .id("log-copy-button")
+        .size(px(STATUS_COPY_SLOT_W))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.));
+    if enabled {
+        el = el
+            .occlude()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(0xE8E8E8)))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(on_click)
+            .child(
+                Icon::new(IconName::Copy)
+                    .size(px(16.))
+                    .text_color(rgb(TEXT_SECONDARY)),
+            );
+    } else {
+        el = el.child(
+            Icon::new(IconName::Copy)
+                .size(px(16.))
+                .text_color(rgb(TEXT_DISABLED)),
+        );
+    }
+    el.into_any_element()
+}
+
+/// Fixed `日志 ∧` / `日志 ∨` toggle (64x24) at the far right. Collapsed opens
+/// the log page; open collapses the drawer.
+fn log_toggle_button(open: bool, view: Entity<AppShell>) -> AnyElement {
+    let toggle_view = view;
+    let el = h_flex()
+        .id("log-drawer-toggle")
+        .w(px(STATUS_LOG_BUTTON_W))
+        .h(px(24.))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .gap(px(4.))
+        .rounded(px(4.))
+        .occlude()
+        .cursor_pointer()
+        .text_size(px(12.))
+        .text_color(rgb(TEXT_SECONDARY))
+        .hover(|s| s.bg(rgb(0xE8E8E8)))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_click(move |_, window, cx| {
+            toggle_view.update(cx, |this, cx| {
+                if open {
+                    this.close_bottom_drawer(cx);
+                } else {
+                    this.open_drawer(DrawerPage::Log, window, cx);
+                }
+            });
+        })
+        .child(div().line_height(px(16.)).whitespace_nowrap().child("日志"))
+        .child(
+            Icon::new(if open {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronUp
+            })
+            .size(px(12.))
+            .flex_shrink_0()
+            .text_color(rgb(TEXT_SECONDARY)),
+        );
+    el.into_any_element()
+}
+
+/// Sliding 传输/日志 switch (96x24): light #E6E6E6 track, white 46x20 thumb
+/// with a subtle shadow. Switching pages slides the thumb over 180 ms
+/// ease-out; opening the drawer from collapsed mounts it statically.
+fn drawer_page_switch(
+    page: DrawerPage,
+    from: Option<DrawerPage>,
+    view: Entity<AppShell>,
+) -> AnyElement {
+    let thumb_x = |target: DrawerPage| {
+        if target == DrawerPage::Transfer {
+            2.0
+        } else {
+            DRAWER_SWITCH_W - DRAWER_THUMB_W - 2.0
+        }
+    };
+    let target_x = thumb_x(page);
+    let start_x = thumb_x(from.unwrap_or(page));
+    let animate = from.is_some_and(|previous| previous != page);
+    let thumb = div()
+        .absolute()
+        .top(px((DRAWER_SWITCH_H - DRAWER_THUMB_H) / 2.0))
+        .left(px(target_x))
+        .w(px(DRAWER_THUMB_W))
+        .h(px(DRAWER_THUMB_H))
+        .rounded(px(10.))
+        .bg(rgb(WHITE))
+        .shadow_sm();
+    let thumb_el: AnyElement = if animate {
+        thumb
+            .with_animation(
+                format!("drawer-page-thumb-{}", page.key()),
+                Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                move |el, t| el.left(px(start_x + (target_x - start_x) * t)),
+            )
+            .into_any_element()
+    } else {
+        thumb.into_any_element()
+    };
+
+    let mut segments = h_flex()
+        .absolute()
+        .top_0()
+        .left_0()
+        .w(px(DRAWER_SWITCH_W))
+        .h(px(DRAWER_SWITCH_H));
+    for target in [DrawerPage::Transfer, DrawerPage::Log] {
+        let active = page == target;
+        let target_view = view.clone();
+        let mut segment = div()
+            .id(format!("drawer-page-{}", target.key()))
+            .w(px(DRAWER_SWITCH_W / 2.0))
+            .h(px(DRAWER_SWITCH_H))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .occlude()
+            .cursor_pointer()
+            .text_size(px(12.))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(move |_, window, cx| {
+                target_view.update(cx, |this, cx| this.open_drawer(target, window, cx));
+            })
+            .child(target.label());
+        if active {
+            segment = segment
+                .text_color(rgb(TEXT))
+                .font_weight(FontWeight::SEMIBOLD);
+        } else {
+            segment = segment
+                .text_color(rgb(TEXT_SECONDARY))
+                .font_weight(FontWeight::MEDIUM);
+        }
+        segments = segments.child(segment);
+    }
+
+    div()
+        .id("drawer-page-switch")
+        .relative()
+        .w(px(DRAWER_SWITCH_W))
+        .h(px(DRAWER_SWITCH_H))
+        .flex_shrink_0()
+        .rounded(px(12.))
+        .bg(rgb(0xE6E6E6))
+        .occlude()
+        .child(thumb_el)
+        .child(segments)
+        .into_any_element()
+}
+
 fn level_color(level: LogLevel) -> u32 {
     match level {
         LogLevel::Error => DANGER,
@@ -778,7 +1666,88 @@ fn build_log_row(entry: &LogEntry, offset_secs: i64, mono: SharedString) -> AnyE
 
 #[cfg(test)]
 mod tests {
-    use super::scrollbar_geometry;
+    use super::{LogModuleFilter, log_entry_visible, scrollbar_geometry, visible_log_indices};
+    use crate::logging::{LogEntry, LogLevel};
+
+    fn entry(seq: u64, level: LogLevel, module: &str) -> LogEntry {
+        LogEntry {
+            seq,
+            time_secs: seq,
+            level,
+            module: module.to_string(),
+            message: format!("event=e{seq}"),
+        }
+    }
+
+    #[test]
+    fn module_filter_groups_cover_all_log_modules() {
+        for module in ["connect", "ssh", "hostkey"] {
+            assert!(LogModuleFilter::Connection.matches(module));
+            assert!(!LogModuleFilter::Files.matches(module));
+            assert!(!LogModuleFilter::Transfer.matches(module));
+            assert!(!LogModuleFilter::App.matches(module));
+        }
+        assert!(LogModuleFilter::Files.matches("fs"));
+        assert!(LogModuleFilter::Transfer.matches("transfer"));
+        for module in ["app", "config", "library"] {
+            assert!(LogModuleFilter::App.matches(module));
+            assert!(!LogModuleFilter::Connection.matches(module));
+        }
+        assert!(LogModuleFilter::All.matches("anything"));
+        let keys: Vec<_> = LogModuleFilter::ALL.iter().map(|f| f.key()).collect();
+        let mut dedup = keys.clone();
+        dedup.sort_unstable();
+        dedup.dedup();
+        assert_eq!(keys.len(), dedup.len());
+    }
+
+    #[test]
+    fn visible_log_indices_apply_module_and_severity_filters_in_order() {
+        let entries = vec![
+            entry(1, LogLevel::Info, "connect"),
+            entry(2, LogLevel::Warn, "connect"),
+            entry(3, LogLevel::Error, "fs"),
+            entry(4, LogLevel::Debug, "fs"),
+            entry(5, LogLevel::Info, "transfer"),
+            entry(6, LogLevel::Error, "app"),
+            entry(7, LogLevel::Warn, "hostkey"),
+            entry(8, LogLevel::Info, "ssh"),
+        ];
+        assert_eq!(
+            visible_log_indices(&entries, LogModuleFilter::All, false),
+            vec![0, 1, 2, 3, 4, 5, 6, 7]
+        );
+        assert_eq!(
+            visible_log_indices(&entries, LogModuleFilter::Connection, false),
+            vec![0, 1, 6, 7]
+        );
+        assert_eq!(
+            visible_log_indices(&entries, LogModuleFilter::Files, false),
+            vec![2, 3]
+        );
+        assert_eq!(
+            visible_log_indices(&entries, LogModuleFilter::Transfer, false),
+            vec![4]
+        );
+        assert_eq!(
+            visible_log_indices(&entries, LogModuleFilter::App, false),
+            vec![5]
+        );
+        assert_eq!(
+            visible_log_indices(&entries, LogModuleFilter::All, true),
+            vec![1, 2, 5, 6]
+        );
+        assert_eq!(
+            visible_log_indices(&entries, LogModuleFilter::Connection, true),
+            vec![1, 6]
+        );
+        assert!(
+            visible_log_indices(&entries, LogModuleFilter::Files, true)
+                .iter()
+                .all(|&index| log_entry_visible(&entries[index], LogModuleFilter::Files, true))
+        );
+        assert!(!log_entry_visible(&entries[0], LogModuleFilter::All, true));
+    }
 
     #[test]
     fn scrollbar_geometry_hides_when_content_fits_and_clamps() {
