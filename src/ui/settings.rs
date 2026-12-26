@@ -43,13 +43,17 @@ fn open_folder(dir: &Path) {
     }
 }
 
-fn group_label(label: &'static str) -> Div {
+/// Soft rounded icon tile used by settings rows.
+fn settings_icon_tile(icon: ExtraIcon) -> Div {
     div()
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
-        .line_height(px(18.))
-        .text_color(rgb(TEXT_SECONDARY))
-        .child(label)
+        .size(px(34.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .rounded(px(10.))
+        .bg(rgb(PRIMARY_SOFT))
+        .child(Icon::new(icon).size(px(17.)).text_color(rgb(PRIMARY)))
 }
 
 /// One clickable / focusable switch row: the whole row toggles on click,
@@ -65,7 +69,6 @@ fn toggle_row(
     focus: &FocusHandle,
     icon: ExtraIcon,
     title: &'static str,
-    desc: &'static str,
     checked: bool,
     action: impl Fn(&mut AppShell, &mut Window, &mut Context<AppShell>) + 'static,
 ) -> Stateful<Div> {
@@ -83,42 +86,23 @@ fn toggle_row(
         .cursor_pointer()
         .track_focus(focus)
         .tab_stop(true)
-        .hover(|s| s.bg(rgb(0xF7F7F7)))
-        .focus(|s| s.bg(rgb(0xF7F7F7)))
+        .hover(|s| s.bg(rgb(0xF2F7FC)))
+        .focus(|s| s.bg(rgb(0xF2F7FC)))
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, window, cx| {
             window.focus(&focus_click, cx);
             view_click.update(cx, |this, cx| action(this, window, cx));
         })
+        .child(settings_icon_tile(icon))
         .child(
-            Icon::new(icon)
-                .size(px(16.))
-                .flex_shrink_0()
-                .text_color(rgb(TEXT_SECONDARY)),
-        )
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .ml(px(12.))
-                .mr(px(12.))
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .line_height(px(20.))
-                        .text_color(rgb(TEXT))
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .mt(px(4.))
-                        .text_size(px(13.))
-                        .line_height(px(18.))
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .whitespace_normal()
-                        .child(desc),
-                ),
+            v_flex().flex_1().min_w_0().ml(px(14.)).mr(px(14.)).child(
+                div()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .line_height(px(20.))
+                    .text_color(rgb(TEXT))
+                    .child(title),
+            ),
         )
         .child(switch(switch_id, checked, focused))
 }
@@ -136,24 +120,15 @@ impl AppShell {
         }
     }
 
-    fn settings_header(title: &'static str, subtitle: &'static str) -> impl IntoElement {
-        v_flex()
-            .child(
-                div()
-                    .text_size(px(24.))
-                    .font_weight(FontWeight::BOLD)
-                    .line_height(px(34.))
-                    .text_color(rgb(TEXT))
-                    .child(title),
-            )
-            .child(
-                div()
-                    .mt(px(8.))
-                    .text_size(px(14.))
-                    .line_height(px(20.))
-                    .text_color(rgb(TEXT_SECONDARY))
-                    .child(subtitle),
-            )
+    fn settings_header(title: &'static str) -> impl IntoElement {
+        v_flex().child(
+            div()
+                .text_size(px(28.))
+                .font_weight(FontWeight::BOLD)
+                .line_height(px(38.))
+                .text_color(rgb(TEXT))
+                .child(title),
+        )
     }
 
     fn settings_nav_item(
@@ -168,13 +143,13 @@ impl AppShell {
         let view = view.clone();
         let mut item = h_flex()
             .id(id)
-            .mx(px(8.))
-            .mb(px(2.))
-            .h(px(36.))
+            .mx(px(10.))
+            .mb(px(4.))
+            .h(px(38.))
             .px(px(12.))
-            .gap(px(8.))
+            .gap(px(10.))
             .items_center()
-            .rounded(px(6.))
+            .rounded(px(10.))
             .occlude()
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -183,26 +158,26 @@ impl AppShell {
             })
             .child(
                 Icon::new(icon)
-                    .size(px(16.))
+                    .size(px(17.))
                     .flex_shrink_0()
-                    .text_color(rgb(TEXT_SECONDARY)),
+                    .text_color(rgb(if active { PRIMARY } else { TEXT_SECONDARY })),
             )
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(px(13.5))
                     .font_weight(if active {
                         FontWeight::MEDIUM
                     } else {
                         FontWeight::NORMAL
                     })
-                    .text_color(rgb(TEXT))
+                    .text_color(rgb(if active { PRIMARY } else { TEXT }))
                     .whitespace_nowrap()
                     .child(label),
             );
         if active {
-            item = item.bg(rgb(0xE5E5E5));
+            item = item.bg(rgb(PRIMARY_SOFT));
         } else {
-            item = item.hover(|s| s.bg(rgb(0xEFEFEF)));
+            item = item.hover(|s| s.bg(rgb(0xEAF2FB)));
         }
         item
     }
@@ -218,6 +193,9 @@ impl AppShell {
         let mono = cx.theme().mono_font_family.clone();
         let show_hidden = self.settings.settings().show_hidden;
         let remember = self.settings.settings().remember_window_geometry;
+        let viewport_width = f32::from(window.viewport_size().width);
+        let content_px = if viewport_width < 1200. { 28. } else { 44. };
+        let content_pt = if viewport_width < 1200. { 36. } else { 48. };
         let config_dir = self
             .settings
             .path()
@@ -239,10 +217,12 @@ impl AppShell {
             .w(px(208.))
             .h_full()
             .flex_shrink_0()
+            .rounded(px(14.))
             .bg(rgb(NAV_BG))
-            .border_r_1()
+            .border_1()
             .border_color(rgb(BORDER))
-            .pt(px(8.))
+            .overflow_hidden()
+            .pt(px(12.))
             .child(self.settings_nav_item(
                 &view,
                 "settings-nav-general",
@@ -264,7 +244,7 @@ impl AppShell {
                 ExtraIcon::Folder,
                 "数据与日志",
             ))
-            .child(div().mx(px(16.)).my(px(10.)).h(px(1.)).bg(rgb(BORDER)))
+            .child(div().mx(px(16.)).my(px(12.)).h(px(1.)).bg(rgb(DIVIDER)))
             .child(self.settings_nav_item(
                 &view,
                 "settings-nav-about",
@@ -278,7 +258,7 @@ impl AppShell {
             v_flex()
                 .id(id)
                 .w_full()
-                .rounded(px(8.))
+                .rounded(px(14.))
                 .bg(rgb(WHITE))
                 .border_1()
                 .border_color(rgb(BORDER))
@@ -296,7 +276,6 @@ impl AppShell {
                     &self.settings_show_hidden_focus,
                     ExtraIcon::Eye,
                     "显示隐藏文件",
-                    "在远程文件列表中显示以「.」开头的隐藏文件和文件夹。",
                     show_hidden,
                     |this, window, cx| this.toggle_show_hidden(window, cx),
                 );
@@ -308,20 +287,16 @@ impl AppShell {
                     &self.settings_remember_focus,
                     ExtraIcon::AppWindow,
                     "记住窗口位置与大小",
-                    "启动时恢复上次窗口的位置、大小及最大化状态。",
                     remember,
                     |this, window, cx| this.toggle_remember_window_geometry(window, cx),
                 );
-                v_flex()
-                    .child(Self::settings_header("常规", "管理文件列表显示及窗口行为"))
-                    .child(group_label("文件列表与窗口").mt(px(28.)))
-                    .child(
-                        card("settings-card-general")
-                            .mt(px(10.))
-                            .child(hidden_row)
-                            .child(row_divider)
-                            .child(remember_row),
-                    )
+                v_flex().child(Self::settings_header("常规")).child(
+                    card("settings-card-general")
+                        .mt(px(24.))
+                        .child(hidden_row)
+                        .child(row_divider)
+                        .child(remember_row),
+                )
             }
             SettingsSection::Appearance => {
                 let fixed_theme = h_flex()
@@ -331,7 +306,7 @@ impl AppShell {
                     .flex_shrink_0()
                     .items_center()
                     .justify_between()
-                    .rounded(px(4.))
+                    .rounded(px(8.))
                     .bg(rgb(SECONDARY_BG))
                     .border_1()
                     .border_color(rgb(BORDER))
@@ -346,52 +321,28 @@ impl AppShell {
                             .size(px(12.))
                             .text_color(rgb(TEXT_DISABLED)),
                     );
-                v_flex()
-                    .child(Self::settings_header("外观", "主题与界面语言"))
-                    .child(group_label("主题").mt(px(28.)))
-                    .child(
-                        card("settings-card-appearance")
-                            .mt(px(10.))
+                v_flex().child(Self::settings_header("外观")).child(
+                    card("settings-card-appearance").mt(px(24.)).child(
+                        h_flex()
+                            .w_full()
+                            .min_h(px(72.))
+                            .py(px(14.))
+                            .px(px(20.))
+                            .items_center()
+                            .child(settings_icon_tile(ExtraIcon::Palette))
                             .child(
-                                h_flex()
-                                    .w_full()
-                                    .min_h(px(64.))
-                                    .py(px(12.))
-                                    .px(px(20.))
-                                    .items_center()
-                                    .child(
-                                        Icon::new(ExtraIcon::Palette)
-                                            .size(px(16.))
-                                            .flex_shrink_0()
-                                            .text_color(rgb(TEXT_SECONDARY)),
-                                    )
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .ml(px(12.))
-                                            .mr(px(12.))
-                                            .child(
-                                                div()
-                                                    .text_size(px(14.))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .line_height(px(20.))
-                                                    .text_color(rgb(TEXT))
-                                                    .child("主题"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .mt(px(4.))
-                                                    .text_size(px(13.))
-                                                    .line_height(px(18.))
-                                                    .text_color(rgb(TEXT_SECONDARY))
-                                                    .whitespace_normal()
-                                                    .child("当前仅提供浅色主题；深色主题、跟随系统与英文界面将在后续版本提供。"),
-                                            ),
-                                    )
-                                    .child(fixed_theme),
-                            ),
-                    )
+                                v_flex().flex_1().min_w_0().ml(px(14.)).mr(px(14.)).child(
+                                    div()
+                                        .text_size(px(14.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .line_height(px(20.))
+                                        .text_color(rgb(TEXT))
+                                        .child("主题"),
+                                ),
+                            )
+                            .child(fixed_theme),
+                    ),
+                )
             }
             SettingsSection::DataLogs => {
                 let folder_row = |label: &'static str,
@@ -400,22 +351,17 @@ impl AppShell {
                                   dir: PathBuf| {
                     h_flex()
                         .w_full()
-                        .min_h(px(64.))
-                        .py(px(12.))
+                        .min_h(px(72.))
+                        .py(px(14.))
                         .px(px(20.))
                         .items_center()
-                        .child(
-                            Icon::new(ExtraIcon::Folder)
-                                .size(px(16.))
-                                .flex_shrink_0()
-                                .text_color(rgb(TEXT_SECONDARY)),
-                        )
+                        .child(settings_icon_tile(ExtraIcon::Folder))
                         .child(
                             v_flex()
                                 .flex_1()
                                 .min_w_0()
-                                .ml(px(12.))
-                                .mr(px(12.))
+                                .ml(px(14.))
+                                .mr(px(14.))
                                 .child(
                                     div()
                                         .text_size(px(14.))
@@ -447,71 +393,60 @@ impl AppShell {
                                 }),
                         )
                 };
-                v_flex()
-                    .child(Self::settings_header("数据与日志", "配置、日志与诊断"))
-                    .child(group_label("文件夹").mt(px(28.)))
-                    .child(
-                        card("settings-card-data")
-                            .mt(px(10.))
-                            .child(folder_row(
-                                "配置文件夹",
-                                config_text,
-                                "settings-open-config",
-                                config_dir,
-                            ))
-                            .child(row_divider)
-                            .child(folder_row(
-                                "日志文件夹",
-                                log_text,
-                                "settings-open-logs",
-                                log_dir,
-                            )),
-                    )
+                v_flex().child(Self::settings_header("数据与日志")).child(
+                    card("settings-card-data")
+                        .mt(px(24.))
+                        .child(folder_row(
+                            "配置文件夹",
+                            config_text,
+                            "settings-open-config",
+                            config_dir,
+                        ))
+                        .child(row_divider)
+                        .child(folder_row(
+                            "日志文件夹",
+                            log_text,
+                            "settings-open-logs",
+                            log_dir,
+                        )),
+                )
             }
-            SettingsSection::About => v_flex()
-                .child(Self::settings_header("关于", "版本与许可"))
-                .child(group_label("应用信息").mt(px(28.)))
-                .child(
-                    card("settings-card-about").mt(px(10.)).child(
-                        h_flex()
-                            .w_full()
-                            .min_h(px(64.))
-                            .py(px(12.))
-                            .px(px(20.))
-                            .items_center()
-                            .child(
-                                Icon::new(ExtraIcon::Info)
-                                    .size(px(16.))
-                                    .flex_shrink_0()
-                                    .text_color(rgb(TEXT_SECONDARY)),
-                            )
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .ml(px(12.))
-                                    .child(
-                                        div()
-                                            .text_size(px(14.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .line_height(px(20.))
-                                            .text_color(rgb(TEXT))
-                                            .child("RFM · Remote File Manager"),
-                                    )
-                                    .child(
-                                        div()
-                                            .mt(px(4.))
-                                            .text_size(px(13.))
-                                            .line_height(px(18.))
-                                            .text_color(rgb(TEXT_SECONDARY))
-                                            .child(format!(
-                                                "版本 {} · MIT OR Apache-2.0",
-                                                env!("CARGO_PKG_VERSION")
-                                            )),
-                                    ),
-                            ),
-                    ),
+            SettingsSection::About => v_flex().child(Self::settings_header("关于")).child(
+                card("settings-card-about").mt(px(24.)).child(
+                    h_flex()
+                        .w_full()
+                        .min_h(px(72.))
+                        .py(px(14.))
+                        .px(px(20.))
+                        .items_center()
+                        .child(settings_icon_tile(ExtraIcon::Info))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .ml(px(14.))
+                                .child(
+                                    div()
+                                        .text_size(px(14.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .line_height(px(20.))
+                                        .text_color(rgb(TEXT))
+                                        .child("RFM · Remote File Manager"),
+                                )
+                                .child(
+                                    div()
+                                        .mt(px(4.))
+                                        .text_size(px(13.))
+                                        .line_height(px(18.))
+                                        .text_color(rgb(TEXT_SECONDARY))
+                                        .child(format!(
+                                            "版本 {} · MIT OR Apache-2.0",
+                                            env!("CARGO_PKG_VERSION")
+                                        )),
+                                ),
+                        ),
                 ),
+            ),
         };
 
         let content_area = v_flex()
@@ -520,14 +455,18 @@ impl AppShell {
             .min_w_0()
             .min_h_0()
             .h_full()
+            .rounded(px(14.))
             .bg(rgb(WHITE))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .overflow_hidden()
             .overflow_y_scroll()
             .child(
                 v_flex()
                     .w_full()
-                    .px(px(40.))
-                    .pt(px(56.))
-                    .pb(px(32.))
+                    .px(px(content_px))
+                    .pt(px(content_pt))
+                    .pb(px(36.))
                     .child(content),
             );
 
@@ -536,7 +475,9 @@ impl AppShell {
             .flex_1()
             .min_h_0()
             .w_full()
-            .bg(rgb(WHITE))
+            .p(px(10.))
+            .gap(px(10.))
+            .bg(rgb(BAR_BG))
             .child(sidebar)
             .child(content_area)
     }

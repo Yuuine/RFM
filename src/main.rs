@@ -411,7 +411,7 @@ fn init_gpui(cx: &mut App) {
 }
 
 #[cfg(test)]
-mod tests {
+mod cli_tests {
     use super::{APP_NAME, AutomationScenario, CliOptions, Command, parse_args, version_line};
     use std::path::PathBuf;
 

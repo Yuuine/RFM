@@ -50,7 +50,9 @@ use crate::transfer::{TransferEvent, TransferService};
 use crate::ui::connect_dialog::DialogMode;
 use crate::ui::crash::CrashView;
 use crate::ui::log_console::LogConsoleState;
-use crate::ui::palette::{TEXT, WHITE, WINDOW_HEIGHT, WINDOW_WIDTH};
+use crate::ui::palette::{
+    BAR_BG, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, TEXT, WINDOW_HEIGHT, WINDOW_WIDTH,
+};
 use crate::ui::remote::{RemoteDeleteConfirm, RemoteToolbarAction};
 use crate::ui::state::{
     ConnectSource, HomeConnectAction, Screen, ToastKind, ToastQueue, UiSignal, home_connect_action,
@@ -93,6 +95,7 @@ pub fn window_options_with_geometry(
         title: Some(APP_NAME.into()),
         ..TitleBar::title_bar_options()
     });
+    options.window_min_size = Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
     options
 }
 
@@ -1699,7 +1702,7 @@ impl Render for AppShell {
         } else if settings_screen {
             content.push(self.render_settings_page(window, cx).into_any_element());
         } else if home {
-            content.push(self.render_home(cx).into_any_element());
+            content.push(self.render_home(window, cx).into_any_element());
         } else {
             content.push(self.render_remote_top_bar(cx).into_any_element());
             content.push(self.render_remote_body(window, cx).into_any_element());
@@ -1707,16 +1710,16 @@ impl Render for AppShell {
 
         // Persistent bottom status bar (all screens) and the upward log
         // console drawer anchored above it.
-        content.push(self.render_global_status_bar(cx).into_any_element());
-        if let Some(drawer) =
-            self.render_bottom_drawer(f32::from(window.viewport_size().height), cx)
-        {
-            content.push(drawer);
-        }
+        let drawer_layer = self.render_bottom_drawer(f32::from(window.viewport_size().height), cx);
+        content.push(self.render_global_status_bar(window, cx).into_any_element());
 
-        // Overlays, bottom to top: file-drop highlight, toasts, context menu,
-        // connection dialog, host-key modal, delete confirmation, conflict.
+        // Overlays, bottom to top: floating bottom drawer, file-drop highlight,
+        // toasts, context menu, connection dialog, host-key modal, delete
+        // confirmation, conflict.
         let mut overlays: Vec<AnyElement> = Vec::new();
+        if let Some(layer) = drawer_layer {
+            overlays.push(layer);
+        }
         if let Some(layer) = self.render_drop_overlay(cx) {
             overlays.push(layer);
         }
@@ -1747,12 +1750,17 @@ impl Render for AppShell {
         }
 
         let drop_view = cx.entity();
+        let corner_radii = gpui_kit::component::window_corner_radii(window, cx);
         v_flex()
             .id("rfm-root")
             .relative()
             .track_focus(&self.root_focus)
             .size_full()
-            .bg(rgb(WHITE))
+            .bg(rgb(BAR_BG))
+            .rounded_tl(corner_radii.top_left)
+            .rounded_tr(corner_radii.top_right)
+            .rounded_bl(corner_radii.bottom_left)
+            .rounded_br(corner_radii.bottom_right)
             .text_color(rgb(TEXT))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.on_root_key_down(event, window, cx);

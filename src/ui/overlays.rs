@@ -16,6 +16,7 @@ use gpui_kit::*;
 
 use crate::app::{AppShell, MenuAction, MenuKind};
 use crate::assets::{ExtraIcon, menu_new_file, menu_new_folder};
+use crate::ui::log_console::{DRAWER_BOTTOM_GAP, DRAWER_HEADER_HEIGHT};
 use crate::ui::palette::*;
 use crate::ui::remote::REMOTE_TOOLBAR_HEIGHT;
 use crate::ui::state::ToastKind;
@@ -30,12 +31,11 @@ impl AppShell {
             return div().into_any_element();
         }
         let view = cx.entity();
-        let log_height = if self.log_console.open {
-            self.log_console.height
+        let bottom = if self.log_console.open {
+            STATUS_BAR_HEIGHT + DRAWER_BOTTOM_GAP + DRAWER_HEADER_HEIGHT + self.log_console.height
         } else {
-            0.0
-        };
-        let bottom = STATUS_BAR_HEIGHT + log_height + 12.0;
+            STATUS_BAR_HEIGHT
+        } + 12.0;
         let toasts = self.toasts.items().iter().map(|toast| {
             let (icon, color) = match toast.kind {
                 ToastKind::Success => (IconName::CircleCheck, SUCCESS),
@@ -50,7 +50,7 @@ impl AppShell {
                 .px(px(16.))
                 .gap(px(10.))
                 .items_center()
-                .rounded(px(6.))
+                .rounded(px(12.))
                 .bg(rgb(WHITE))
                 .border_1()
                 .border_color(rgb(DIVIDER))
@@ -414,7 +414,7 @@ impl AppShell {
             .bg(rgb(WHITE))
             .border_1()
             .border_color(rgb(BORDER))
-            .rounded(px(if toolbar_new { 6. } else { 8. }))
+            .rounded(px(if toolbar_new { 10. } else { 14. }))
             .shadow_md()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -509,7 +509,7 @@ impl AppShell {
                     .px(px(12.))
                     .py(px(9.))
                     .gap(px(8.))
-                    .rounded(px(4.))
+                    .rounded(px(8.))
                     .bg(rgb(WARNING_BG))
                     .border_1()
                     .border_color(rgb(0xF1D08A))
@@ -568,8 +568,8 @@ impl AppShell {
             .w(px(560.))
             .bg(rgb(WHITE))
             .border_1()
-            .border_color(rgb(INPUT_BORDER))
-            .rounded(px(8.))
+            .border_color(rgb(BORDER))
+            .rounded(px(18.))
             .shadow_lg()
             .child(header)
             .child(body)
@@ -709,7 +709,7 @@ impl AppShell {
                     .px(px(12.))
                     .py(px(8.))
                     .gap(px(2.))
-                    .rounded(px(4.))
+                    .rounded(px(8.))
                     .bg(rgb(SECONDARY_BG))
                     .border_1()
                     .border_color(rgb(BORDER))
@@ -722,7 +722,7 @@ impl AppShell {
                     .px(px(12.))
                     .py(px(9.))
                     .gap(px(8.))
-                    .rounded(px(4.))
+                    .rounded(px(8.))
                     .bg(rgb(WARNING_BG))
                     .border_1()
                     .border_color(rgb(0xF1D08A))
@@ -779,8 +779,8 @@ impl AppShell {
             .w(px(560.))
             .bg(rgb(WHITE))
             .border_1()
-            .border_color(rgb(INPUT_BORDER))
-            .rounded(px(8.))
+            .border_color(rgb(BORDER))
+            .rounded(px(18.))
             .shadow_lg()
             .child(header)
             .child(body)
@@ -869,7 +869,7 @@ impl AppShell {
                     .px(px(12.))
                     .py(px(9.))
                     .gap(px(8.))
-                    .rounded(px(4.))
+                    .rounded(px(8.))
                     .bg(rgb(WARNING_BG))
                     .border_1()
                     .border_color(rgb(0xF1D08A))
@@ -906,8 +906,8 @@ impl AppShell {
             .w(px(480.))
             .bg(rgb(WHITE))
             .border_1()
-            .border_color(rgb(INPUT_BORDER))
-            .rounded(px(8.))
+            .border_color(rgb(BORDER))
+            .rounded(px(18.))
             .shadow_lg()
             .child(header)
             .child(body)
@@ -943,7 +943,7 @@ fn new_menu_item(
         .px(px(8.))
         .gap(px(8.))
         .items_center()
-        .rounded(px(4.))
+        .rounded(px(8.))
         .child(layered_glyph(&icon, 16.0))
         .child(
             div()
@@ -1022,7 +1022,7 @@ fn menu_item_full(
         .px(px(8.))
         .gap(px(8.))
         .items_center()
-        .rounded(px(4.))
+        .rounded(px(8.))
         .child(icon.size(px(15.)).flex_shrink_0().text_color(rgb(color)))
         .child(
             div()

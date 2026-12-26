@@ -36,15 +36,15 @@ use crate::ui::state::{RemoteSession, Screen, ToastKind, reconnect_banner_messag
 use crate::ui::widgets::*;
 
 /// Row height of the file list (design 02 / §3: 28 px).
-const FILE_ROW_HEIGHT: f32 = 28.0;
+const FILE_ROW_HEIGHT: f32 = 30.0;
 /// Toolbar height below the top bar.
 pub(crate) const REMOTE_TOOLBAR_HEIGHT: f32 = 52.0;
 /// Delay before the loading indicator appears, to avoid flicker.
 const LOADING_INDICATOR_DELAY: Duration = Duration::from_millis(100);
 /// Folder icon tint in the list (matches design 02's warm folder colour).
-const FOLDER_ICON: u32 = 0xE5A11C;
+const FOLDER_ICON: u32 = 0xF0A33A;
 /// File icon tint.
-const FILE_ICON: u32 = 0x7A7A7A;
+const FILE_ICON: u32 = 0x8A97A8;
 /// Scrollbar overlay hit width (fits inside the list's 24 px right padding).
 const SCROLLBAR_WIDTH: f32 = 12.0;
 /// Scrollbar thumb width at rest / on hover / while dragging.
@@ -2135,12 +2135,12 @@ fn nav_button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4.));
+        .rounded(px(9.));
     if enabled {
         base.occlude()
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(0xE8E8E8)))
-            .active(|s| s.bg(rgb(0xDEDEDE)))
+            .hover(|s| s.bg(rgb(0xE8F1FA)))
+            .active(|s| s.bg(rgb(0xDCE9F7)))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, window, cx| {
                 view.update(cx, |this, cx| match action {
@@ -2160,18 +2160,19 @@ fn nav_button(
 /// chevron 12, 32 px high with 8 px side padding.
 fn toolbar_new_button(view: Entity<AppShell>, enabled: bool, open: bool) -> Stateful<Div> {
     let (plus_color, text_color, chevron_color) = if enabled {
-        (0x0067C0, TEXT, 0x616161)
+        (PRIMARY, PRIMARY, PRIMARY)
     } else {
-        (0xA6A6A6, TEXT_DISABLED, 0xC4C4C4)
+        (TEXT_DISABLED, TEXT_DISABLED, TEXT_DISABLED)
     };
     let base = h_flex()
         .id("toolbar-new-menu")
-        .h(px(32.))
+        .h(px(34.))
         .flex_shrink_0()
         .items_center()
-        .rounded(px(4.))
-        .px(px(8.))
-        .when(open, |el| el.bg(rgb(0xE6E6E6)))
+        .rounded(px(10.))
+        .px(px(10.))
+        .when(enabled, |el| el.bg(rgb(PRIMARY_SOFT)))
+        .when(open, |el| el.bg(rgb(0xD4E6FA)))
         .child(plus_circle(plus_color).size(px(18.)).flex_shrink_0())
         .child(
             div()
@@ -2195,8 +2196,8 @@ fn toolbar_new_button(view: Entity<AppShell>, enabled: bool, open: bool) -> Stat
     base.occlude()
         .cursor_pointer()
         .when(!open, |el| {
-            el.hover(|s| s.bg(rgb(0xF0F0F0)))
-                .active(|s| s.bg(rgb(0xE6E6E6)))
+            el.hover(|s| s.bg(rgb(0xD4E6FA)))
+                .active(|s| s.bg(rgb(0xC9DFF8)))
         })
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, window, cx| {
@@ -2223,7 +2224,7 @@ fn toolbar_icon_button(
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .rounded(px(4.));
+        .rounded(px(9.));
     if !enabled {
         return base.child(layered_glyph(&glyph.disabled(), 20.0));
     }
@@ -2259,8 +2260,8 @@ fn toolbar_icon_button(
         )
     } else {
         button
-            .hover(|s| s.bg(rgb(0xF0F0F0)))
-            .active(|s| s.bg(rgb(0xE6E6E6)))
+            .hover(|s| s.bg(rgb(0xE8F1FA)))
+            .active(|s| s.bg(rgb(0xDCE9F7)))
             .child(layered_glyph(&glyph.normal(), 20.0))
     }
 }
@@ -2283,7 +2284,7 @@ fn state_button(
             INPUT_BORDER,
         )
     } else {
-        (WHITE, 0xF7F7F7, 0xF0F0F0, TEXT, true, INPUT_BORDER)
+        (WHITE, 0xF2F7FC, 0xE7F0F9, TEXT, true, INPUT_BORDER)
     };
     h_flex()
         .id(id)
@@ -2292,7 +2293,7 @@ fn state_button(
         .gap(px(6.))
         .items_center()
         .justify_center()
-        .rounded(px(4.))
+        .rounded(px(10.))
         .bg(rgb(bg))
         .when(border, |el| el.border_1().border_color(rgb(border_color)))
         .text_color(rgb(fg))
@@ -2332,10 +2333,10 @@ impl AppShell {
             .w_full()
             .h(px(REMOTE_TOP_BAR_HEIGHT))
             .flex_shrink_0()
-            .pl(px(8.))
+            .pl(px(12.))
             .bg(rgb(BAR_BG))
             .border_b_1()
-            .border_color(rgb(BORDER));
+            .border_color(rgb(BAR_BG));
 
         if let Screen::Remote(session) = &self.active.ui.screen {
             let reconnecting = self.active.ui.reconnect.is_some();
@@ -2377,7 +2378,7 @@ impl AppShell {
                 let input = Input::new(&self.active.remote_ui.path_input)
                     .id("remote-path-input")
                     .w_full()
-                    .rounded(px(4.))
+                    .rounded(px(17.))
                     .bg(rgb(WHITE))
                     .border_color(rgb(if error { DANGER } else { PRIMARY }))
                     .text_color(rgb(TEXT))
@@ -2387,12 +2388,12 @@ impl AppShell {
                             .size(px(16.))
                             .text_color(rgb(TEXT)),
                     );
-                let input = Styled::h(input, px(32.));
+                let input = Styled::h(input, px(34.));
                 div()
                     .id("remote-path-wrap")
                     .flex_1()
                     .min_w_0()
-                    .ml(px(12.))
+                    .ml(px(10.))
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         if event.keystroke.key == "escape" {
                             this.cancel_path_edit(window, cx);
@@ -2426,15 +2427,15 @@ impl AppShell {
                     let is_last = index + 1 == crumbs.len();
                     let mut seg = h_flex()
                         .id(format!("remote-crumb-{index}"))
-                        .h(px(24.))
-                        .px(px(6.))
+                        .h(px(26.))
+                        .px(px(8.))
                         .gap(px(5.))
                         .items_center()
-                        .rounded(px(3.))
+                        .rounded(px(8.))
                         .occlude()
                         .when(!reconnecting, |el| {
                             el.cursor_pointer()
-                                .hover(|s| s.bg(rgb(0xF0F0F0)))
+                                .hover(|s| s.bg(rgb(0xEAF2FB)))
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default()
                                 })
@@ -2485,13 +2486,13 @@ impl AppShell {
                     .id("remote-path-bar")
                     .flex_1()
                     .min_w_0()
-                    .h(px(32.))
-                    .ml(px(12.))
-                    .pl(px(6.))
+                    .h(px(34.))
+                    .ml(px(10.))
+                    .pl(px(4.))
                     .pr(px(4.))
                     .gap(px(2.))
                     .items_center()
-                    .rounded(px(4.))
+                    .rounded(px(17.))
                     .bg(rgb(WHITE))
                     .border_1()
                     .border_color(rgb(BORDER))
@@ -2512,7 +2513,7 @@ impl AppShell {
                 .id("remote-filter-wrap")
                 .flex_shrink_0()
                 .w(px(196.))
-                .ml(px(14.))
+                .ml(px(10.))
                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
                         this.remote_escape(window, cx);
@@ -2523,7 +2524,7 @@ impl AppShell {
                     let input = Input::new(&self.active.remote_ui.filter_input)
                         .id("remote-filter-input")
                         .w_full()
-                        .rounded(px(16.))
+                        .rounded(px(17.))
                         .bg(rgb(WHITE))
                         .border_color(rgb(BORDER))
                         .text_color(rgb(TEXT))
@@ -2534,7 +2535,7 @@ impl AppShell {
                                 .size(px(15.))
                                 .text_color(rgb(TEXT_SECONDARY)),
                         );
-                    Styled::h(input, px(32.))
+                    Styled::h(input, px(34.))
                 });
             let _ = view_filter;
 
@@ -2550,20 +2551,20 @@ impl AppShell {
             let pill = h_flex()
                 .id("remote-connection-pill")
                 .flex_shrink_0()
-                .ml(px(14.))
+                .ml(px(10.))
                 .items_center()
-                .h(px(32.))
+                .h(px(34.))
                 .px(px(12.))
                 .gap(px(7.))
-                .rounded(px(16.))
+                .rounded(px(17.))
                 .bg(rgb(WHITE))
                 .border_1()
                 .border_color(rgb(BORDER))
                 .occlude()
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .hover(|s| s.bg(rgb(0xF7F7F7)))
-                .active(|s| s.bg(rgb(0xF0F0F0)))
+                .hover(|s| s.bg(rgb(0xF2F7FC)))
+                .active(|s| s.bg(rgb(0xE7F0F9)))
                 .child(dot(7., dot_color))
                 .child(
                     div()
@@ -2651,9 +2652,11 @@ impl AppShell {
             .w(px(NAV_WIDTH))
             .h_full()
             .flex_shrink_0()
+            .rounded(px(14.))
             .bg(rgb(NAV_BG))
-            .border_r_1()
+            .border_1()
             .border_color(rgb(BORDER))
+            .overflow_hidden()
             .pt(px(14.))
             .child(
                 div()
@@ -2720,7 +2723,11 @@ impl AppShell {
             .min_w_0()
             .min_h_0()
             .h_full()
-            .bg(rgb(WHITE));
+            .rounded(px(14.))
+            .bg(rgb(WHITE))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .overflow_hidden();
         if let Some(banner) = self.render_reconnect_banner(cx) {
             main = main.child(banner);
         }
@@ -2801,6 +2808,9 @@ impl AppShell {
             .min_w_0()
             .min_h_0()
             .w_full()
+            .p(px(10.))
+            .gap(px(10.))
+            .bg(rgb(BAR_BG))
             .child(sidebar)
             .child(main);
 
@@ -2831,7 +2841,7 @@ impl AppShell {
             .when(!attempting, |el| {
                 el.occlude()
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(0xF7F7F7)))
+                    .hover(|s| s.bg(rgb(0xEDF4FC)))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(move |_, _, cx| {
                         retry_view.update(cx, |this, cx| {
@@ -2864,7 +2874,7 @@ impl AppShell {
             .bg(rgb(WHITE))
             .occlude()
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(0xF7F7F7)))
+            .hover(|s| s.bg(rgb(0xEDF4FC)))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, _, cx| {
                 disconnect_view.update(cx, |this, cx| this.disconnect(cx));
@@ -2930,7 +2940,7 @@ impl AppShell {
             .h(px(REMOTE_TOOLBAR_HEIGHT))
             .flex_shrink_0()
             .w_full()
-            .px(px(16.))
+            .px(px(20.))
             .items_center()
             .child(toolbar_new_button(view.clone(), new_enabled, new_open))
             .child(
@@ -2939,7 +2949,7 @@ impl AppShell {
                     .h(px(20.))
                     .mx(px(10.))
                     .flex_shrink_0()
-                    .bg(rgb(BORDER)),
+                    .bg(rgb(DIVIDER)),
             )
             .child(
                 h_flex()
@@ -3020,7 +3030,7 @@ impl AppShell {
             .px(px(24.))
             .bg(rgb(SECONDARY_BG))
             .border_b_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(DIVIDER))
             .items_center()
             .on_mouse_up_out(
                 MouseButton::Left,
@@ -3061,7 +3071,7 @@ impl AppShell {
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(4.))
-                .rounded(px(3.))
+                .rounded(px(7.))
                 .when(column != Column::Name, |el| el.px(px(8.)));
             if align_right {
                 cell = cell.justify_end();
@@ -3071,7 +3081,7 @@ impl AppShell {
                 cell = cell
                     .occlude()
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(0xF0F0F0)))
+                    .hover(|s| s.bg(rgb(0xEAF2FB)))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(move |_, window, cx| {
                         view_sort.update(cx, |this, cx| this.toggle_sort(sort_col, window, cx));
@@ -3617,28 +3627,19 @@ fn sidebar_row(
     let base = h_flex()
         .id(id)
         .relative()
-        .ml(px(8.))
-        .w(px(192.))
-        .h(px(30.))
-        .pl(px(16.))
-        .gap(px(8.))
+        .mx(px(8.))
+        .h(px(36.))
+        .pl(px(12.))
+        .pr(px(8.))
+        .gap(px(10.))
         .items_center()
-        .rounded(px(4.))
+        .rounded(px(10.))
         .occlude()
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(0xEDEDED)))
+        .hover(|s| s.bg(rgb(0xEAF2FB)))
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
     let base = if selected {
-        base.bg(rgb(PRIMARY_SOFT)).child(
-            div()
-                .absolute()
-                .left_0()
-                .top(px(7.))
-                .w(px(3.))
-                .h(px(16.))
-                .rounded(px(2.))
-                .bg(rgb(PRIMARY)),
-        )
+        base.bg(rgb(PRIMARY_SOFT))
     } else {
         base
     };
@@ -3648,7 +3649,12 @@ fn sidebar_row(
     )
     .child(
         div()
-            .text_size(px(14.))
+            .text_size(px(13.5))
+            .font_weight(if selected {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            })
             .text_color(rgb(if selected { PRIMARY } else { TEXT }))
             .whitespace_nowrap()
             .child(label),
@@ -3689,11 +3695,11 @@ fn build_file_row(
         .id(format!("file-row-inner-{index}"))
         .w_full()
         .h_full()
-        .px(px(16.))
+        .px(px(14.))
         .items_center()
-        .rounded(px(3.))
+        .rounded(px(8.))
         .bg(rgb(if selected { PRIMARY_SOFT } else { WHITE }))
-        .when(!selected, |el| el.hover(|s| s.bg(rgb(0xF7F7F7))))
+        .when(!selected, |el| el.hover(|s| s.bg(rgb(0xEDF4FC))))
         .block_mouse_except_scroll()
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -3740,7 +3746,7 @@ fn build_file_row(
         let input = Input::new(&edit.input)
             .id("remote-inline-input")
             .w(px((name_width - 24.).max(80.)))
-            .rounded(px(3.))
+            .rounded(px(7.))
             .bg(rgb(WHITE))
             .border_color(rgb(if edit.error { DANGER } else { PRIMARY }))
             .text_color(rgb(TEXT))

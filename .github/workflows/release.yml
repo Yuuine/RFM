@@ -12,6 +12,7 @@ jobs:
   release:
     name: Build and publish Windows x64 packages
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -56,12 +57,17 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 
-      - name: Test
-        run: cargo test --locked
+      - name: Unit tests (by module)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-modules.ps1
 
       - name: Package release artifacts
         shell: pwsh
         run: ./scripts/package-release.ps1
+
+      - name: E2E smoke (by module)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e-modules.ps1 -Exe dist\RFM.exe
 
       - name: Standalone exe audit
         shell: powershell

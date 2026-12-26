@@ -35,24 +35,24 @@ pub const SYSTEM_FONT_FAMILY: &str = ".SystemUIFont";
 /// assert that every token here is present in `themes/rfm-light.json`.
 #[cfg(test)]
 pub const DESIGN_TOKENS: [(&str, &str); 18] = [
-    ("主色", "#0067C0"),
-    ("强调悬停", "#005A9E"),
-    ("选中底", "#E5F1FB"),
+    ("主色", "#1676D2"),
+    ("强调悬停", "#1266B8"),
+    ("选中底", "#E3F0FD"),
     ("白卡片", "#FFFFFF"),
-    ("次背景", "#FAFAFA"),
-    ("页面背景", "#F7F7F7"),
-    ("顶栏底", "#F3F3F3"),
-    ("边框", "#E0E0E0"),
-    ("输入描边", "#D2D2D2"),
-    ("分割线", "#ECECEC"),
-    ("主文本", "#1B1B1B"),
-    ("次文本", "#616161"),
-    ("禁用", "#A6A6A6"),
-    ("成功", "#107C10"),
-    ("警告", "#9D5D00"),
-    ("警告底", "#FFF4CE"),
-    ("危险", "#C42B1C"),
-    ("危险底", "#FDE7E9"),
+    ("次背景", "#F7FAFD"),
+    ("页面背景", "#F7FAFD"),
+    ("顶栏底", "#F2F6FB"),
+    ("边框", "#DCE5EF"),
+    ("输入描边", "#D5DFEB"),
+    ("分割线", "#E9EFF5"),
+    ("主文本", "#1C2430"),
+    ("次文本", "#647082"),
+    ("禁用", "#A3AEBB"),
+    ("成功", "#15803D"),
+    ("警告", "#B45309"),
+    ("警告底", "#FFF6E8"),
+    ("危险", "#C0392B"),
+    ("危险底", "#FDECEC"),
 ];
 
 #[derive(Clone, Debug, Default)]
@@ -220,16 +220,16 @@ mod tests {
         assert_eq!(theme["mono_font.family"], "__MONO_FONT__");
 
         // Key palette values and metrics.
-        assert_eq!(colors["primary.background"], "#0067C0");
-        assert_eq!(colors["primary.hover.background"], "#005A9E");
-        assert_eq!(colors["foreground"], "#1B1B1B");
-        assert_eq!(colors["border"], "#E0E0E0");
-        assert_eq!(colors["input.border"], "#D2D2D2");
-        assert_eq!(colors["danger.background"], "#C42B1C");
-        assert_eq!(colors["success.background"], "#107C10");
-        assert_eq!(colors["warning.background"], "#9D5D00");
-        assert_eq!(theme["radius"], 4);
-        assert_eq!(theme["radius.lg"], 8);
+        assert_eq!(colors["primary.background"], "#1676D2");
+        assert_eq!(colors["primary.hover.background"], "#1266B8");
+        assert_eq!(colors["foreground"], "#1C2430");
+        assert_eq!(colors["border"], "#DCE5EF");
+        assert_eq!(colors["input.border"], "#D5DFEB");
+        assert_eq!(colors["danger.background"], "#C0392B");
+        assert_eq!(colors["success.background"], "#15803D");
+        assert_eq!(colors["warning.background"], "#B45309");
+        assert_eq!(theme["radius"], 6);
+        assert_eq!(theme["radius.lg"], 12);
         assert_eq!(theme["font.size"], 14);
         assert_eq!(theme["mono_font.size"], 12);
 

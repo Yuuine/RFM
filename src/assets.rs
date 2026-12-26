@@ -108,7 +108,7 @@ const GLYPH_MENU_NEW_FILE: &str = include_str!("icons/menu-new-file.svg");
 
 /// Toolbar glyph stroke colours (design 17).
 const GLYPH_MAIN: u32 = 0x424242;
-const GLYPH_ACCENT: u32 = 0x0067C0;
+const GLYPH_ACCENT: u32 = 0x1676D2;
 const GLYPH_DISABLED: u32 = 0xA6A6A6;
 const GLYPH_DANGER: u32 = 0xC42B1C;
 const GLYPH_MENU_MAIN: u32 = 0x616161;

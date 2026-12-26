@@ -222,9 +222,10 @@ fn path_group(problem: &ConfigProblem, mono: &SharedString) -> AnyElement {
 }
 
 impl Render for RecoveryView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
         let mono = cx.theme().mono_font_family.clone();
+        let corner_radii = gpui_kit::component::window_corner_radii(window, cx);
 
         let header = h_flex()
             .items_center()
@@ -273,7 +274,7 @@ impl Render for RecoveryView {
             .mt(px(14.))
             .px(px(16.))
             .py(px(12.))
-            .rounded(px(6.))
+            .rounded(px(12.))
             .bg(rgb(SECONDARY_BG))
             .border_1()
             .border_color(rgb(BORDER))
@@ -286,7 +287,7 @@ impl Render for RecoveryView {
             .px(px(12.))
             .py(px(8.))
             .gap(px(8.))
-            .rounded(px(4.))
+            .rounded(px(9.))
             .bg(rgb(WARNING_BG))
             .border_1()
             .border_color(rgb(0xF1D08A))
@@ -341,6 +342,10 @@ impl Render for RecoveryView {
             .id("recovery-root")
             .size_full()
             .bg(rgb(WHITE))
+            .rounded_tl(corner_radii.top_left)
+            .rounded_tr(corner_radii.top_right)
+            .rounded_bl(corner_radii.bottom_left)
+            .rounded_br(corner_radii.bottom_right)
             .text_color(rgb(TEXT))
             .px(px(24.))
             .pt(px(20.))

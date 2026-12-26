@@ -235,7 +235,20 @@ foreach ($item in $Exe) {
     if (-not (Test-Path -LiteralPath $item)) { throw "exe not found: $item" }
     $path = (Resolve-Path -LiteralPath $item).Path
     $fi = Get-Item -LiteralPath $path
-    $sha = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+    # Compute SHA256 via .NET so Windows PowerShell 5.1 does not depend on
+    # the Microsoft.PowerShell.Utility module being importable.
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($path)
+        try {
+            $hashBytes = $sha256.ComputeHash($stream)
+        } finally {
+            $stream.Dispose()
+        }
+    } finally {
+        $sha256.Dispose()
+    }
+    $sha = ([System.BitConverter]::ToString($hashBytes) -replace '-', '').ToLowerInvariant()
     $dir = Split-Path -Parent $path
 
     $siblingDlls = @(Get-ChildItem -LiteralPath $dir -Filter '*.dll' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Name } | Sort-Object)
@@ -294,7 +307,7 @@ foreach ($item in $Exe) {
     } else {
         Write-Output ("  NON-SYSTEM imports (0): (none)")
     }
-    Write-Output ("  subsystem: {0}" -f $(if ($guiSubsystem) { 'GUI (Windows)' } else { "CONSOLE/UNKNOWN ($subsystem) — expected GUI" }))
+    Write-Output ("  subsystem: {0}" -f $(if ($guiSubsystem) { 'GUI (Windows)' } else { "CONSOLE/UNKNOWN ($subsystem) - expected GUI" }))
     Write-Output ("  verdict: {0}" -f $(if ($ok) { 'STANDALONE OK (GUI subsystem, no redistributable DLL, no sibling DLL)' } else { 'NOT STANDALONE' }))
 
     $reports += [pscustomobject]@{
