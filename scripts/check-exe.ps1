@@ -204,6 +204,16 @@ function Get-PeImports {
     return [pscustomobject]@{ Direct = $direct; DelayLoad = $delay }
 }
 
+function Get-PeSubsystem {
+    param([string]$Path)
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    if ($bytes.Length -lt 0x40 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw "not a PE file: $Path" }
+    $peOff = [BitConverter]::ToInt32($bytes, 0x3C)
+    if ($peOff -lt 0 -or $peOff + 24 -gt $bytes.Length -or [BitConverter]::ToUInt32($bytes, $peOff) -ne 0x00004550) { throw "missing PE signature: $Path" }
+    $optOff = $peOff + 24
+    return [BitConverter]::ToUInt16($bytes, $optOff + 68)
+}
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -253,7 +263,9 @@ foreach ($item in $Exe) {
     }
     $nonSystem = @($directClasses + $delayClasses | Where-Object { $_.Class -ne 'system' })
 
-    $ok = ($nonSystem.Count -eq 0) -and ($siblingDlls.Count -eq 0)
+    $subsystem = Get-PeSubsystem $path
+    $guiSubsystem = ($subsystem -eq 2)
+    $ok = ($nonSystem.Count -eq 0) -and ($siblingDlls.Count -eq 0) -and $guiSubsystem
     if (-not $ok) { $allOk = $false }
 
     $sizeMiB = [math]::Round($fi.Length / 1MB, 2)
@@ -282,7 +294,8 @@ foreach ($item in $Exe) {
     } else {
         Write-Output ("  NON-SYSTEM imports (0): (none)")
     }
-    Write-Output ("  verdict: {0}" -f $(if ($ok) { 'STANDALONE OK (no redistributable DLL, no sibling DLL)' } else { 'NOT STANDALONE' }))
+    Write-Output ("  subsystem: {0}" -f $(if ($guiSubsystem) { 'GUI (Windows)' } else { "CONSOLE/UNKNOWN ($subsystem) — expected GUI" }))
+    Write-Output ("  verdict: {0}" -f $(if ($ok) { 'STANDALONE OK (GUI subsystem, no redistributable DLL, no sibling DLL)' } else { 'NOT STANDALONE' }))
 
     $reports += [pscustomobject]@{
         Path          = $path
@@ -295,6 +308,7 @@ foreach ($item in $Exe) {
         Direct        = @($directClasses | ForEach-Object { "{0} [{1}]" -f $_.Name, $_.Class })
         DelayLoad     = @($delayClasses | ForEach-Object { "{0} [{1}]" -f $_.Name, $_.Class })
         NonSystem     = @($nonSystem | ForEach-Object { "{0} [{1}]" -f $_.Name, $_.Class })
+        Subsystem     = $subsystem
         Standalone    = $ok
     }
 }

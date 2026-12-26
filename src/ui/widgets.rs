@@ -162,6 +162,24 @@ pub fn layered_glyph(icon: &crate::assets::LayeredIcon, size: f32) -> Div {
         )
 }
 
+/// Stacked three-colour RFM application icon (used in window title bars).
+pub(crate) fn app_icon_logo(size: f32) -> Div {
+    let [blue, navy, white] = crate::assets::app_icon_layers();
+    div()
+        .relative()
+        .size(px(size))
+        .flex_shrink_0()
+        .child(blue.size(px(size)))
+        .child(div().absolute().top_0().left_0().child(navy.size(px(size))))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .child(white.size(px(size))),
+        )
+}
+
 /// Mixes two `0xRRGGBB` colours by `t` (0.0 → `a`, 1.0 → `b`).
 fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
     let channel = |shift: u32| {

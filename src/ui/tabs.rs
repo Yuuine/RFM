@@ -28,7 +28,7 @@ use crate::ui::palette::*;
 use crate::ui::remote::{RemoteDeleteConfirm, RemoteUi};
 use crate::ui::state::{ConnectionUi, Screen, ToastKind};
 use crate::ui::transfer::TransferUi;
-use crate::ui::widgets::dot;
+use crate::ui::widgets::{app_icon_logo, dot};
 
 /// Height of the title/tab bar row (row 1 of the window).
 pub(crate) const TAB_BAR_HEIGHT: f32 = 40.0;
@@ -707,26 +707,7 @@ impl AppShell {
                 );
         }
 
-        let [app_blue, app_navy, app_white] = crate::assets::app_icon_layers();
-        let logo = div()
-            .relative()
-            .size(px(24.))
-            .flex_shrink_0()
-            .child(app_blue.size(px(24.)))
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .child(app_navy.size(px(24.))),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .child(app_white.size(px(24.))),
-            );
+        let logo = app_icon_logo(24.);
 
         let settings_view = view.clone();
         let settings_active = matches!(self.active.ui.screen, Screen::Settings);

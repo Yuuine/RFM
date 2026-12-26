@@ -49,6 +49,6 @@ cargo build --release --locked
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-exe.ps1 -Exe target/release/RFM.exe
 cargo audit --no-fetch
 ```
-- 发布产物为单个 `target/release/RFM.exe`；`scripts/check-exe.ps1` 要求非系统 DLL 导入为 0、同目录 DLL 为 0。
+- 发布产物为单个 `target/release/RFM.exe`；可执行文件使用 Windows GUI 子系统（不打开控制台窗口），`--version` / `--help` 等 CLI 输出在有父控制台或重定向时可用；`scripts/check-exe.ps1` 要求 PE subsystem 为 GUI、非系统 DLL 导入为 0、同目录 DLL 为 0。
 - 发布打包：`scripts/package-release.ps1` 生成 `dist/RFM.exe`（绿色版）与 `dist/RFM-Setup.exe`（`installer/RFM.iss`，Inno Setup，仅 Windows x64）；文件名固定以便 README 使用 `/releases/latest/download/` 链接跟随最新版本；推送 `v*` 标签触发 `.github/workflows/release.yml` 构建并上传 GitHub Releases。
 - 界面与图标设计以 Penpot 设计稿为准，仓库不维护设计文档与导出图。

@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::*;
 
-use crate::assets::ExtraIcon;
 use crate::crash_guard::{CrashReport, open_log_directory, restart_main_process};
 use crate::theme::APP_NAME;
 use crate::ui::palette::*;
@@ -181,19 +180,7 @@ impl Render for CrashView {
             .on_mouse_down(MouseButton::Left, |_, window, _| {
                 window.start_window_move();
             })
-            .child(
-                h_flex()
-                    .size(px(28.))
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.))
-                    .bg(rgb(PRIMARY))
-                    .child(
-                        Icon::new(ExtraIcon::ArrowUpDown)
-                            .size(px(18.))
-                            .text_color(rgb(WHITE)),
-                    ),
-            )
+            .child(app_icon_logo(28.))
             .child(
                 div()
                     .text_size(px(18.))

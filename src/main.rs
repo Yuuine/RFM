@@ -1,3 +1,9 @@
+// The release/debug executable must be a Windows GUI-subsystem program so
+// launching RFM never opens a console window (closing that console produced
+// 0xC000013A crash-guard reports). Unit tests keep the console subsystem so the
+// test harness output is not affected.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 //! RFM (Remote File Manager) — application entry point (M1b connection loop).
 //!
 //! Bootstraps the RFM Light theme (Spike S-3 cold-start path), opens the
@@ -160,6 +166,84 @@ fn version_line() -> String {
     format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION"))
 }
 
+/// Attaches to the parent console for CLI output (`--version`, `--help`,
+/// argument errors) because the executable uses the Windows GUI subsystem.
+/// Does nothing when there is no parent console (normal Explorer launch).
+#[cfg(windows)]
+fn attach_parent_console() {
+    use std::ffi::c_void;
+
+    unsafe extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+        fn CreateFileW(
+            file_name: *const u16,
+            desired_access: u32,
+            share_mode: u32,
+            security_attributes: *mut c_void,
+            creation_disposition: u32,
+            flags_and_attributes: u32,
+            template_file: *mut c_void,
+        ) -> *mut c_void;
+        fn GetFileType(handle: *mut c_void) -> u32;
+        fn GetStdHandle(std_handle: u32) -> *mut c_void;
+        fn SetStdHandle(std_handle: u32, handle: *mut c_void) -> i32;
+    }
+
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const FILE_SHARE_READ: u32 = 1;
+    const FILE_SHARE_WRITE: u32 = 2;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_TYPE_CHAR: u32 = 2;
+    const FILE_TYPE_PIPE: u32 = 3;
+    const FILE_TYPE_DISK: u32 = 1;
+    const STD_OUTPUT_HANDLE: u32 = (-11_i32) as u32;
+    const STD_ERROR_HANDLE: u32 = (-12_i32) as u32;
+
+    unsafe {
+        // Keep redirected stdout/stderr (pipes or files) untouched.
+        let current = GetStdHandle(STD_OUTPUT_HANDLE);
+        let kind = GetFileType(current);
+        if kind == FILE_TYPE_PIPE || kind == FILE_TYPE_DISK || kind == FILE_TYPE_CHAR {
+            return;
+        }
+        if AttachConsole(ATTACH_PARENT_PROCESS) == 0 {
+            return;
+        }
+        let name: Vec<u16> = "CONOUT$\0".encode_utf16().collect();
+        let handle = CreateFileW(
+            name.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null_mut(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        );
+        let invalid = (-1_isize) as *mut c_void;
+        if handle != invalid && !handle.is_null() {
+            SetStdHandle(STD_OUTPUT_HANDLE, handle);
+            SetStdHandle(STD_ERROR_HANDLE, handle);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_parent_console() {}
+
+/// Writes CLI output without panicking when the parent console/pipe is gone
+/// (GUI-subsystem executables launched from shells that do not wait for them).
+fn cli_output(text: &str, stderr: bool) {
+    use std::io::Write as _;
+    attach_parent_console();
+    if stderr {
+        let _ = std::io::stderr().write_all(text.as_bytes());
+    } else {
+        let _ = std::io::stdout().write_all(text.as_bytes());
+    }
+}
+
 fn main() {
     let raw_args: Vec<OsString> = std::env::args_os().skip(1).collect();
     match crash_guard::parse_guard_args(raw_args.clone()) {
@@ -169,23 +253,22 @@ fn main() {
         }
         Ok(None) => {}
         Err(message) => {
-            eprintln!("error: {message}");
+            cli_output(&format!("error: {message}\n"), true);
             std::process::exit(2);
         }
     }
     let options = match parse_args(std::env::args().skip(1)) {
         Ok(Command::ShowVersion) => {
-            println!("{}", version_line());
+            cli_output(&format!("{}\n", version_line()), false);
             return;
         }
         Ok(Command::ShowHelp) => {
-            println!("{USAGE}");
+            cli_output(&format!("{USAGE}\n"), false);
             return;
         }
         Ok(Command::Run(options)) => options,
         Err(message) => {
-            eprintln!("error: {message}");
-            eprintln!("{USAGE}");
+            cli_output(&format!("error: {message}\n{USAGE}\n"), true);
             std::process::exit(2);
         }
     };
@@ -196,7 +279,7 @@ fn main() {
     let paths = match AppPaths::resolve(data_dir_override.as_deref()) {
         Ok(paths) => paths,
         Err(error) => {
-            eprintln!("error: {error}");
+            cli_output(&format!("error: {error}\n"), true);
             std::process::exit(1);
         }
     };
