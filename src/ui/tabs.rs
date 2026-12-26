@@ -707,16 +707,26 @@ impl AppShell {
                 );
         }
 
+        let [app_blue, app_navy, app_white] = crate::assets::app_icon_layers();
         let logo = div()
+            .relative()
             .size(px(24.))
             .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.))
-            .bg(rgb(PRIMARY))
-            .text_color(rgb(WHITE))
-            .child(Icon::new(IconName::ChevronsUpDown).size(px(16.)));
+            .child(app_blue.size(px(24.)))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .child(app_navy.size(px(24.))),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .child(app_white.size(px(24.))),
+            );
 
         let settings_view = view.clone();
         let settings_active = matches!(self.active.ui.screen, Screen::Settings);

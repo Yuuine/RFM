@@ -14,7 +14,7 @@ use crate::ssh::{
 };
 
 // ---------------------------------------------------------------------------
-// Toasts (docs/design/11-toasts.png; docs/ui-spec.md §4.5)
+// Toasts
 // ---------------------------------------------------------------------------
 
 /// Auto-dismiss delay of success toasts (3–4 s per the design notes).

@@ -69,6 +69,10 @@ time = { version = "=0.3.55", features = ["local-offset"] }
 # already in Cargo.lock; bridged into app.log only.
 log = "=0.4.35"
 
+[build-dependencies]
+# Embeds the application icon resource into the Windows executable.
+embed-resource = "=3.0.12"
+
 [profile.release]
 # Single-exe distribution (US-704 AC2: exe <= 25 MiB). Quality order is
 # light > low latency > stable, so the release profile trades build time for a

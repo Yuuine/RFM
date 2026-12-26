@@ -10,6 +10,9 @@ AGENTS.md
 # Rust build artifacts
 target/
 
+# Release packages (portable exe + Inno Setup installer)
+/dist/
+
 # IDE / editors
 .idea/
 .openidea/

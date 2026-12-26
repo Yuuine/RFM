@@ -65,7 +65,7 @@ pub fn is_hidden(name: &str) -> bool {
     name.starts_with('.')
 }
 
-/// Validates a single new entry name per `docs/product.md` (US-501/US-502):
+/// Validates a single new entry name (new folder / rename):
 /// non-empty, no `/`, not `.` or `..`, no NUL.
 pub fn validate_entry_name(name: &str) -> Result<(), FsError> {
     if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\0') {

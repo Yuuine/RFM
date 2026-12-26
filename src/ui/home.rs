@@ -1,6 +1,6 @@
 //! Home view: 01-home connection list (below the shared tab bar).
 //!
-//! Layout follows `docs/design/01-home.png` (1120×720): a 640 px column
+//! Layout (1120×720): a 640 px column
 //! centred on the page, 76 px connection cards (tile, name + `user@host:port`,
 //! last-used block, primary "连接" button, "…" menu) and a "新建连接" button
 //! below the list. With no saved profiles an empty-state guide is shown

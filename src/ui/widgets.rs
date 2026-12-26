@@ -1,5 +1,5 @@
 //! Small shared UI pieces for the M1b screens (buttons, checkbox, radio, modal
-//! cards) drawn with the RFM Light palette so they match `docs/design/*.png`.
+//! cards) drawn with the RFM Light palette.
 
 use std::time::Duration;
 

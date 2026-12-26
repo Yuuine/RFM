@@ -30,7 +30,7 @@ pub const MONO_FONT_CANDIDATES: [&str; 2] = ["Cascadia Mono", "Consolas"];
 /// Family GPUI falls back to when none of the preferred families is installed.
 pub const SYSTEM_FONT_FAMILY: &str = ".SystemUIFont";
 
-/// Design tokens from `docs/design/12-design-system.png` / `docs/ui-spec.md` §3.
+/// Design tokens (RFM Light palette).
 /// Test oracle only: the UI reads colors from the applied theme, and the tests
 /// assert that every token here is present in `themes/rfm-light.json`.
 #[cfg(test)]
@@ -219,7 +219,7 @@ mod tests {
         assert_eq!(theme["font.family"], "__UI_FONT__");
         assert_eq!(theme["mono_font.family"], "__MONO_FONT__");
 
-        // Key palette values and metrics (docs/design/12-design-system.png).
+        // Key palette values and metrics.
         assert_eq!(colors["primary.background"], "#0067C0");
         assert_eq!(colors["primary.hover.background"], "#005A9E");
         assert_eq!(colors["foreground"], "#1B1B1B");

@@ -1,6 +1,6 @@
 //! Launch-time configuration: data paths and automation-only options (M1b).
 //!
-//! Production paths follow `docs/ui-spec.md` §4.8:
+//! Production paths:
 //!
 //! ```text
 //! %APPDATA%\RemoteFileManager\profiles.json, known_hosts

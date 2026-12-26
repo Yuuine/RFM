@@ -1,7 +1,6 @@
 //! RFM Light palette and metrics used by the M1b views.
 //!
-//! Values mirror `themes/rfm-light.json` / `docs/design/12-design-system.png`
-//! (设计 token) and the per-screen measurements of `docs/design/*.png`.
+//! Values mirror `themes/rfm-light.json` (设计 token).
 
 /// White card / page surface.
 pub const WHITE: u32 = 0xFFFFFF;
@@ -72,7 +71,7 @@ pub const DISABLED_BG: u32 = 0xF3F3F3;
 /// Modal overlay (theme `overlay`, #00000033).
 pub const OVERLAY: u32 = 0x00000033;
 
-/// Window design width (docs/design/12: 窗口 1120×720).
+/// Window design width (1120×720).
 pub const WINDOW_WIDTH: f32 = 1120.0;
 /// Window design height.
 pub const WINDOW_HEIGHT: f32 = 720.0;

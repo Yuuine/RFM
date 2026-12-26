@@ -65,6 +65,32 @@ impl AssetSource for AppAssets {
 pub use gpui_kit::assets::IconName as ExtraIcon;
 
 // ---------------------------------------------------------------------------
+// Application icon (title-bar logo). GPUI paints each SVG with a single tint,
+// so the transparent Penpot app icon is split into three solid-colour layers
+// (blue folder, navy separation band + globe base, white globe lines) that are
+// stacked in the same 1254 viewBox. This avoids bundling the PNG image decoder.
+// ---------------------------------------------------------------------------
+
+const APP_ICON_BLUE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1254" height="1254" viewBox="0 0 1254 1254"><path d="M113.413 197.923 H483.313 Q504.913 197.923 521.113 216.823 L577.813 278.923 Q591.313 293.773 611.563 293.773 H1044.913 Q1104.313 293.773 1104.313 353.173 V891.823 Q1104.313 948.523 1047.613 948.523 H113.413 Q56.713 948.523 56.713 891.823 V254.623 Q56.713 197.923 113.413 197.923 Z" fill="currentColor"/><path d="M121.513 378.823 H1039.513 Q1104.313 378.823 1104.313 443.623 V894.523 Q1104.313 959.323 1039.513 959.323 H121.513 Q56.713 959.323 56.713 894.523 V443.623 Q56.713 378.823 121.513 378.823 Z" fill="currentColor"/></svg>"#;
+const APP_ICON_NAVY_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1254" height="1254" viewBox="0 0 1254 1254"><path d="M56.713 374.908 A94.5 94.5 0 0 1 121.513 349.123 H1039.513 A94.5 94.5 0 0 1 1104.313 374.908 V443.623 A64.8 64.8 0 0 0 1039.513 378.823 H121.513 A64.8 64.8 0 0 0 56.713 443.623 Z" fill="currentColor"/><circle cx="965.627" cy="824.417" r="231.66" fill="currentColor"/></svg>"#;
+const APP_ICON_WHITE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1254" height="1254" viewBox="0 0 1254 1254"><rect x="796.337" y="749.573" width="338.58" height="33.858" fill="currentColor"/><rect x="796.337" y="865.403" width="338.58" height="33.858" fill="currentColor"/><ellipse cx="965.627" cy="824.417" rx="63.796" ry="164.835" fill="none" stroke="currentColor" stroke-width="32.967"/><ellipse cx="965.627" cy="824.417" rx="169.29" ry="163.944" fill="none" stroke="currentColor" stroke-width="35.64"/></svg>"#;
+
+/// The three stacked [`Icon`] layers that compose the RFM application icon.
+pub(crate) fn app_icon_layers() -> [Icon; 3] {
+    [
+        Icon::default()
+            .data(APP_ICON_BLUE_SVG.as_bytes())
+            .text_color(rgb(0x327FFD)),
+        Icon::default()
+            .data(APP_ICON_NAVY_SVG.as_bytes())
+            .text_color(rgb(0x05173B)),
+        Icon::default()
+            .data(APP_ICON_WHITE_SVG.as_bytes())
+            .text_color(rgb(0xFFFFFF)),
+    ]
+}
+
+// ---------------------------------------------------------------------------
 // Dual-tone toolbar glyphs (design 17). Each SVG template uses `{main}` and
 // `{accent}` placeholders so the same geometry renders in normal, disabled
 // and danger tones without shipping several copies.
