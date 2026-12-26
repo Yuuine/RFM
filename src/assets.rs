@@ -25,6 +25,13 @@ icon_assets!(
         FolderPlus,
         FolderUp,
         FilePlus,
+        Folder,
+        Eye,
+        AppWindow,
+        SlidersHorizontal,
+        Palette,
+        Info,
+        ChevronDown,
         Link,
         Funnel,
         ArrowUpDown

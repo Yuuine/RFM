@@ -16,7 +16,7 @@
 |---|---|
 | ![Home](docs/design/01-home.png) | ![Remote view](docs/design/02-remote-view.png) |
 
-See [`docs/design/`](docs/design/) for all 21 design boards (shared bottom drawer, connection dialog, host key prompts, conflict, delete confirmation, reconnecting, toasts, context menus, crash fallback page, toolbar icons and new menu, etc.).
+See [`docs/design/`](docs/design/) for all 24 design boards (shared bottom drawer, connection dialog, host key prompts, conflict, delete confirmation, reconnecting, toasts, context menus, crash fallback page, toolbar icons and new menu, settings entry and settings categories, etc.).
 
 ## Status
 
@@ -37,7 +37,8 @@ See [`docs/design/`](docs/design/) for all 21 design boards (shared bottom drawe
 - Transfers: per-tab queues with serial file transfers within a tab (tabs run in parallel) over a dedicated SFTP channel on the same SSH connection so browsing is never blocked; upload files/folders (recursive, symlinks skipped), download to a folder or the system Downloads folder, drag-and-drop from Explorer anywhere in the window, live aggregate speed and ETA in the status bar; same-name conflict strategies (overwrite / skip / rename / cancel + apply to all), cancel within 500 ms, automatic retry twice for transient errors (1 s / 3 s), `.rfmpart` resume with source-change restart, waiting-for-reconnect state that resumes from the saved offset after reconnecting to the same profile; native dialog results bind to the originating tab and the download folder persists in `settings.json`
 
 - Stability and recovery: automatic reconnect on unexpected disconnects (first attempt immediately, then backoff 0.5→1→2→5→10 s capped at 10 s; terminal failures such as auth/key/fingerprint stop reconnecting and return home), directory snapshot with disabled mask while reconnecting, reconnect banner (attempting/failed states with Retry now / Disconnect), status bar / tab / pill indicators with per-second countdown, sleep-wake power notification with a 3 s SFTP probe; confirmation before disconnecting with unfinished transfers (unfinished tasks become failed with `.rfmpart` kept); read-only startup preflight of corrupt config with a standalone 560×352 recovery window (560×416 for both files) offering Back up and rebuild / Quit; `app.log` rotation at 2 MiB keeping 3 files, panic hook writing the log and `crash.json` then exiting 101, hidden crash guard (`--crash-guard`) showing a full-window error page (type/time/log path; open log folder / copy error info / quit / restart); `settings.json` remembers window position/size/maximized state and the last-used profile (highlighted on Home, never auto-connected)
-- Automation scenarios: `reconnecting`, `reconnect-failed`, `startup-recovery`, `crash-error`, `new-menu`
+- Settings: a gear button at the right of the global title/tab bar (tooltip "设置") opens or focuses a Settings tab in the same tab strip as file tabs (gear icon + title + close ×, can coexist with and switch between other tabs) with a left category navigation (General / Appearance / Data & logs / About) and right content: General holds Show hidden files (synchronized with the toolbar checkbox) and Remember window position and size (when off, startup is centered at 1120×720) switches, Appearance shows a read-only light-theme note, Data & logs opens the config / log folders, and About shows the version and license; changes save immediately
+- Automation scenarios: `reconnecting`, `reconnect-failed`, `startup-recovery`, `crash-error`, `new-menu`, `settings`
 
 **Planned**
 
@@ -77,7 +78,7 @@ The detailed documentation is written in Simplified Chinese.
 |---|---|
 | [docs/product.md](docs/product.md) | Positioning, goals and metrics, P0/P1 scope, user stories and acceptance criteria, design defaults |
 | [docs/ui-spec.md](docs/ui-spec.md) | Information architecture, layouts and states, interaction specs, shortcuts, storage layout, visual spec, design board index |
-| [docs/design/](docs/design/) | Penpot high-fidelity design exports (21 PNGs, P0 UI baseline) |
+| [docs/design/](docs/design/) | Penpot high-fidelity design exports (24 PNGs, P0 UI baseline) |
 | [docs/architecture.md](docs/architecture.md) | Stack and modules, dependencies and licenses, verified baselines, version locking, development and release conventions |
 | [docs/design-notes.md](docs/design-notes.md) | Design notes: rationale for non-obvious decisions and rejected alternatives (Simplified Chinese) |
 

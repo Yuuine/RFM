@@ -68,7 +68,7 @@ flowchart TB
 | `ssh/` | 已有 | 物理连接生命周期、认证、known_hosts、KeepAlive、自动重连（首试立即 + 0.5→1→2→5→10 s 封顶，`RetryNow` / `Disconnect`、终止类错误分类、凭证内存复用）、Windows 电源恢复通知与 SFTP 3 s 唤醒探测（`power.rs`）；只管连接 |
 | `sftp/` | 已有 | 基于控制连接的目录列举、元数据、新建/重命名/删除；命令 + 事件 |
 | `transfer/` | 已有 | 每标签独立 `TransferService`（每标签串行文件任务、独立 SFTP 通道 `RawSftpSession`、`.rfmpart` 续传、冲突确认、重试、等待重连、速度/进度聚合）；`pipeline.rs` 上传下载、`service.rs` 队列与事件、`error.rs`/`model.rs`/`speed.rs` 纯逻辑 |
-| `config/` | 已有 | `profiles.json`、`settings.json` 原子读写、只读启动预检 `inspect`（不修改文件）与损坏检测；持久化列宽/排序/隐藏文件/上次下载目录/共享底部抽屉/窗口几何 `window`/上次连接 `last_profile_id` |
+| `config/` | 已有 | `profiles.json`、`settings.json` 原子读写、只读启动预检 `inspect`（不修改文件）与损坏检测；持久化列宽/排序/隐藏文件/上次下载目录/共享底部抽屉/`remember_window_geometry`/窗口几何 `window`/上次连接 `last_profile_id` |
 | `credentials.rs` | 已有 | Windows 凭据管理器 + 内存实现 |
 | `logging.rs` | 已有 | 分级日志、内存环形缓冲、2 MiB × 3 份轮转、全局 panic 钩子（写 `[ERROR] [panic]` 与 `crash.json` 后退出 101）、崩溃元数据读写与陈旧清理（见 §6） |
 | `platform/`（或 `ui/` 内薄封装） | 新增 | rfd 对话框、拖入路径、剪贴板、资源管理器打开日志/定位文件 |
@@ -94,7 +94,7 @@ flowchart TB
 | `src/config/` | `paths.rs`、`profile.rs`、`store.rs`、`settings.rs`：`profiles.json` 与 `settings.json` 读写 |
 | `src/credentials.rs` | keyring 凭据存储 + 内存测试实现 |
 | `src/ssh/` | `service.rs`（连接引擎/运行时/通道/自动重连）、`power.rs`（Windows 电源恢复通知）、`known_hosts.rs`、`auth.rs`、`test_server.rs`、`engine_tests.rs` |
-| `src/ui/` | `state.rs`、`palette.rs`、`widgets.rs`、`tabs.rs`（标签状态槽、标签顺序逻辑、40 px 标题/标签栏与快捷键）、`home.rs`（上次连接高亮）、`connect_dialog.rs`、`hostkey.rs`、`remote.rs`（远程视图、重连横幅/遮罩与交互）、`files.rs`（远程浏览纯状态与格式化）、`log_console.rs`（单行全局状态栏、共享底部抽屉两页与日志筛选/复制）、`overlays.rs`（右键菜单、删除确认、断开确认）、`recovery.rs`（独立启动恢复窗口）、`crash.rs`（全窗口错误页） |
+| `src/ui/` | `state.rs`、`palette.rs`、`widgets.rs`、`tabs.rs`（标签状态槽、标签顺序逻辑、40 px 标题/标签栏与快捷键）、`home.rs`（上次连接高亮）、`connect_dialog.rs`、`hostkey.rs`、`remote.rs`（远程视图、重连横幅/遮罩与交互）、`files.rs`（远程浏览纯状态与格式化）、`log_console.rs`（单行全局状态栏、共享底部抽屉两页与日志筛选/复制）、`overlays.rs`（右键菜单、删除确认、断开确认）、`settings.rs`（设置标签页 `Screen::Settings` 左侧分类导航与右侧分类页面、开关组件、文件夹打开动作）、`tabs.rs`（标题栏齿轮按钮打开/聚焦设置标签页）、`recovery.rs`（独立启动恢复窗口）、`crash.rs`（全窗口错误页） |
 | `scripts/check-exe.ps1` | Release 独立 exe 门禁（非系统导入 = 0、同目录 DLL = 0） |
 | `scripts/e2e-m1b.ps1` | 连接闭环端到端自动化脚本（截图输出到 `docs/screenshots/`，已被忽略） |
 | `.github/workflows/ci.yml` | CI：fmt / clippy / test / release / 独立 exe 门禁 / `cargo audit` |
@@ -159,7 +159,7 @@ flowchart TB
 - **递归**：文件夹枚举（`scan_upload` / `scan_download`）按名称排序；不跟随符号链接/目录联接（遇到跳过并计入 `skipped`）；显式选择的单个根符号链接按目标处理；空目录也会创建。下载扫描（`scan_download_with_progress`）以最多 8 个并发目录列举（`JoinSet`，同一额外 SFTP 通道）避免高延迟链路逐目录串行等待，并节流上报 `ScanProgress { root_id, items, bytes }` 到 worker，更新准备中任务的总字节与已发现项数（`TransferTask::scan_items`），界面副行实时显示「已发现 N 项 · 大小」；`readdir` 遇到 `SSH_FX_EOF` 或空 `Name` 包即结束目录，避免异常服务器导致死循环；最终文件列表按相对路径排序。
 ### 4.4 配置与凭据存储
 - `%APPDATA%\RemoteFileManager\profiles.json`：`{"version":1,"profiles":[...]}`；version 不匹配视为不可用；不含密码/口令/私钥内容；写入为同目录 `.tmp` + rename 原子替换；复制配置不复制已保存凭据；删除配置同步删除凭据。
-- `settings.json`：`{"version":1,"show_hidden":true,"sort":{"column":"name|size|modified|permission","ascending":true},"column_widths":{"name":400,"size":92,"modified":136,"permission":108,"kind":88},"last_download_dir":null,"bottom_drawer_height":280.0,"bottom_drawer_page":"transfer","window":null,"last_profile_id":null}`；与 profiles 相同的原子写入、版本校验与损坏备份（`.bak`，已存在则追加时间戳）逻辑。列宽读取时钳制在 48–1200 px；抽屉高度默认 280、读取/写入钳制 140–1200、实际使用再按窗口高度动态限制，非法页签回退 `transfer`；`window`（`x`/`y`/`width`/`height`/`maximized`）尺寸须在 720×480 ~ 10000×10000 且启动时至少与一个显示器可见区域重叠 160×80 px，否则回退居中 1120×720；变化经 `observe_window_bounds` 去抖约 400 ms 写入，关闭前补写；`last_profile_id` 在连接成功时写入，仅首页高亮不自动连接；旧文件缺省字段使用默认值。排序、隐藏文件、列宽、上次下载目录、抽屉页签/拖拽释放高度在交互后立即写入（拖拽中只改内存）；抽屉开合状态不持久化，每次启动默认收起（旧文件中的 `bottom_drawer_open` 字段被忽略）。
+- `settings.json`：`{"version":1,"show_hidden":true,"sort":{"column":"name|size|modified|permission","ascending":true},"column_widths":{"name":400,"size":92,"modified":136,"permission":108,"kind":88},"last_download_dir":null,"bottom_drawer_height":280.0,"bottom_drawer_page":"transfer","remember_window_geometry":true,"window":null,"last_profile_id":null}`；与 profiles 相同的原子写入、版本校验与损坏备份（`.bak`，已存在则追加时间戳）逻辑。列宽读取时钳制在 48–1200 px；抽屉高度默认 280、读取/写入钳制 140–1200、实际使用再按窗口高度动态限制，非法页签回退 `transfer`；`window`（`x`/`y`/`width`/`height`/`maximized`）尺寸须在 720×480 ~ 10000×10000 且启动时至少与一个显示器可见区域重叠 160×80 px，否则回退居中 1120×720；变化经 `observe_window_bounds` 去抖约 400 ms 写入，关闭前补写；`last_profile_id` 在连接成功时写入，仅首页高亮不自动连接；`remember_window_geometry` 默认 `true`，为 `false` 时启动忽略并清除 `window`、不恢复几何（居中 1120×720），窗口移动/缩放不再写入且关闭前不补写；旧文件缺省字段使用默认值。排序、隐藏文件、列宽、上次下载目录、抽屉页签/拖拽释放高度在交互后立即写入（拖拽中只改内存）；抽屉开合状态不持久化，每次启动默认收起（旧文件中的 `bottom_drawer_open` 字段被忽略）。
 - 配置损坏/不可读时不覆盖原文件：启动先做只读 `inspect` 预检，`profiles.json` / `settings.json` 异常时显示启动恢复窗口，只有用户选择"备份并重建"才对损坏文件改名为 `.bak` 并以默认配置继续（健康文件保留），选择"退出程序"不改动文件（见 §5）。
 - Windows 凭据管理器服务名 `RemoteFileManager`，账号 `<profile-id>:password` / `<profile-id>:passphrase`；选择"记住"且留空表示保持已保存，不勾选"记住"则删除已保存凭据；Windows 上 `keyring` 仅编译 `keyring-core` + `windows-native-keyring-store`。
 
@@ -277,7 +277,7 @@ flowchart TB
 - `rust-toolchain.toml`：`channel = "1.100.1"`，`components = ["rustfmt", "clippy"]`。
 - `.cargo/config.toml`：`[target.x86_64-pc-windows-msvc] rustflags = ["-C", "target-feature=+crt-static"]`。
 - `[profile.release]`：`strip = "symbols"`、`lto = "thin"`、`codegen-units = 1`（保持默认 `opt-level = 3` 与 `panic = "unwind"`，不做激进压榨；单 exe ≤ 25 MiB）。
-- 自动化/测试专用 CLI：`--data-dir <DIR>`（或 `RFM_DATA_DIR`）、`--memory-credentials`、`--automation-scenario <NAME>`（含 `reconnecting` / `reconnect-failed` / `startup-recovery` / `crash-error` / `new-menu`）、`--exit-after-ms <MS>`；另有 `--version`、`--help`；内部看守模式 `--crash-guard <pid> [原始参数...]`（不出现在帮助与正常界面）。
+- 自动化/测试专用 CLI：`--data-dir <DIR>`（或 `RFM_DATA_DIR`）、`--memory-credentials`、`--automation-scenario <NAME>`（含 `reconnecting` / `reconnect-failed` / `startup-recovery` / `crash-error` / `new-menu` / `settings`）、`--exit-after-ms <MS>`；另有 `--version`、`--help`；内部看守模式 `--crash-guard <pid> [原始参数...]`（不出现在帮助与正常界面）。
 
 ## 10. 版本锁定与依赖策略
 

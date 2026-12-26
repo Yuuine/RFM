@@ -1,8 +1,11 @@
 //! Small shared UI pieces for the M1b screens (buttons, checkbox, radio, modal
 //! cards) drawn with the RFM Light palette so they match `docs/design/*.png`.
 
+use std::time::Duration;
+
 use gpui_kit::component::IconName;
 use gpui_kit::component::{Icon, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::palette::*;
@@ -124,6 +127,24 @@ pub fn icon_btn(
         .child(icon.size(px(icon_size)).text_color(rgb(color)))
 }
 
+/// Duration of one full turn of the in-progress status icons.
+const SPINNER_TURN: Duration = Duration::from_millis(900);
+
+/// A status icon that rotates continuously (one turn every 0.9 s, capped at
+/// 30 fps) for in-progress states: connecting / authenticating, reconnecting,
+/// loading a directory and deleting rows. The caller passes a stable element
+/// id so re-renders (including label changes such as 正在连接 → 正在认证) keep
+/// the current angle instead of restarting. `with_animation` schedules frames
+/// only while the element stays mounted and automatically renders a static
+/// frame without requesting frames when reduced motion is enabled.
+pub fn spinning_icon(id: impl Into<ElementId>, icon: Icon) -> impl IntoElement {
+    icon.with_animation(
+        id,
+        Animation::new(SPINNER_TURN).repeat().with_max_fps(30.0),
+        |icon, delta| icon.transform(Transformation::rotate(percentage(delta.clamp(0., 1.)))),
+    )
+}
+
 /// Renders a two-colour glyph (main + accent SVG layers) as one sized box.
 pub fn layered_glyph(icon: &crate::assets::LayeredIcon, size: f32) -> Div {
     div()
@@ -139,6 +160,69 @@ pub fn layered_glyph(icon: &crate::assets::LayeredIcon, size: f32) -> Div {
                 .left_0()
                 .child(icon.accent.clone().size(px(size))),
         )
+}
+
+/// Mixes two `0xRRGGBB` colours by `t` (0.0 → `a`, 1.0 → `b`).
+fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
+    let channel = |shift: u32| {
+        let from = ((a >> shift) & 0xFF) as f32;
+        let to = ((b >> shift) & 0xFF) as f32;
+        ((from + (to - from) * t).round().clamp(0., 255.) as u32) << shift
+    };
+    channel(16) | channel(8) | channel(0)
+}
+
+/// Visual toggle switch (36×20 track, 16 px white knob, 2 px focus halo).
+/// The surrounding settings row owns the click / keyboard handling; this
+/// element only renders the current state and animates between off and on
+/// (about 140 ms ease-out) when `checked` changes.
+pub fn switch(id: &'static str, checked: bool, focused: bool) -> impl IntoElement {
+    const TRACK_OFF: u32 = 0xD6D6D6;
+    let (from_left, to_left) = if checked {
+        (2.0_f32, 18.0_f32)
+    } else {
+        (18.0_f32, 2.0_f32)
+    };
+    let (from_bg, to_bg) = if checked {
+        (TRACK_OFF, PRIMARY)
+    } else {
+        (PRIMARY, TRACK_OFF)
+    };
+    let track = div()
+        .relative()
+        .w(px(36.))
+        .h(px(20.))
+        .rounded_full()
+        .with_animation(
+            format!("switch-{id}-{checked}"),
+            Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
+            move |track, delta| {
+                let t = delta.clamp(0., 1.);
+                track.bg(rgb(mix_rgb(from_bg, to_bg, t))).child(
+                    div()
+                        .absolute()
+                        .left(px(from_left + (to_left - from_left) * t))
+                        .top(px(2.))
+                        .size(px(16.))
+                        .rounded_full()
+                        .bg(rgb(WHITE)),
+                )
+            },
+        );
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .w(px(40.))
+        .h(px(24.))
+        .rounded_full()
+        .when(focused, |el| {
+            el.bg(rgb(PRIMARY_SOFT))
+                .border_1()
+                .border_color(rgb(PRIMARY))
+        })
+        .child(track)
 }
 
 /// Design checkbox: 13×13 rounded 3, #0067C0 with a white check when on,

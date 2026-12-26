@@ -86,6 +86,8 @@ pub(crate) enum TabIndicator {
     /// Connecting / waiting for host key / authenticating / disconnecting
     /// (amber dot).
     Busy,
+    /// Settings tab (gear icon).
+    Settings,
 }
 
 /// Tab indicator derived from a tab's connection UI state.
@@ -103,10 +105,12 @@ pub(crate) fn tab_indicator(ui: &ConnectionUi) -> TabIndicator {
         );
     if busy {
         TabIndicator::Busy
-    } else if matches!(ui.screen, Screen::Remote(_)) {
-        TabIndicator::Connected
     } else {
-        TabIndicator::Home
+        match &ui.screen {
+            Screen::Remote(_) => TabIndicator::Connected,
+            Screen::Settings => TabIndicator::Settings,
+            Screen::Home => TabIndicator::Home,
+        }
     }
 }
 
@@ -115,6 +119,7 @@ pub(crate) fn tab_indicator(ui: &ConnectionUi) -> TabIndicator {
 pub(crate) fn tab_title(ui: &ConnectionUi) -> String {
     match &ui.screen {
         Screen::Remote(session) => session.display_name.clone(),
+        Screen::Settings => "设置".to_string(),
         Screen::Home => ui
             .pending
             .as_ref()
@@ -151,6 +156,7 @@ pub(crate) fn tab_tooltip_lines(ui: &ConnectionUi, remote: &RemoteBrowser) -> Ve
             ],
             None => Vec::new(),
         },
+        Screen::Settings => Vec::new(),
     }
 }
 
@@ -161,7 +167,7 @@ pub(crate) fn tab_tooltip_lines(ui: &ConnectionUi, remote: &RemoteBrowser) -> Ve
 pub(crate) fn followed_profile(ui: &ConnectionUi) -> Option<ProfileId> {
     match &ui.screen {
         Screen::Remote(session) => Some(session.profile_id.clone()),
-        Screen::Home => None,
+        Screen::Home | Screen::Settings => None,
     }
 }
 
@@ -331,6 +337,32 @@ impl AppShell {
 
     /// Creates a new Home tab with its own SSH/SFTP services and activates it.
     /// Returns `None` when the tab limit is reached or a service fails.
+    /// Opens the global settings page as a tab, or activates the existing
+    /// settings tab when one is already open.
+    pub(crate) fn open_settings_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.active.ui.screen, Screen::Settings) {
+            return;
+        }
+        let existing = self.tabs.iter().find_map(|entry| {
+            entry
+                .slot
+                .as_ref()
+                .filter(|slot| matches!(slot.ui.screen, Screen::Settings))
+                .map(|_| entry.id)
+        });
+        if let Some(id) = existing {
+            self.activate_tab(id, window, cx);
+            return;
+        }
+        if self.new_tab(window, cx).is_none() {
+            return;
+        }
+        self.active.ui.screen = Screen::Settings;
+        self.settings_section = crate::ui::settings::SettingsSection::General;
+        window.focus(&self.root_focus, cx);
+        cx.notify();
+    }
+
     pub(crate) fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<TabId> {
         if self.tabs_full() {
             self.toasts.push(
@@ -686,6 +718,33 @@ impl AppShell {
             .text_color(rgb(WHITE))
             .child(Icon::new(IconName::ChevronsUpDown).size(px(16.)));
 
+        let settings_view = view.clone();
+        let settings_active = matches!(self.active.ui.screen, Screen::Settings);
+        let settings_button = h_flex()
+            .id("settings-button")
+            .size(px(32.))
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.))
+            .occlude()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .when(settings_active, |el| el.bg(rgb(0xDEDEDE)))
+            .when(!settings_active, |el| {
+                el.hover(|s| s.bg(rgb(0xE8E8E8)))
+                    .active(|s| s.bg(rgb(0xDEDEDE)))
+            })
+            .on_click(move |_, window, cx| {
+                settings_view.update(cx, |this, cx| this.open_settings_tab(window, cx));
+            })
+            .tooltip(|window, cx| Tooltip::new("设置").build(window, cx))
+            .child(
+                Icon::new(ExtraIcon::Settings)
+                    .size(px(16.))
+                    .text_color(rgb(TEXT_SECONDARY)),
+            );
+
         TitleBar::new()
             .h(px(TAB_BAR_HEIGHT))
             .pl(px(12.))
@@ -713,6 +772,7 @@ impl AppShell {
                             .child(plus.ml(px(6.))),
                     ),
             )
+            .child(settings_button)
     }
 }
 
@@ -737,6 +797,10 @@ fn tab_element(
             .into_any_element(),
         TabIndicator::Connected => dot(7., SUCCESS).into_any_element(),
         TabIndicator::Busy => dot(7., WARNING).into_any_element(),
+        TabIndicator::Settings => Icon::new(ExtraIcon::Settings)
+            .size(px(14.))
+            .text_color(rgb(TEXT_SECONDARY))
+            .into_any_element(),
     };
 
     let view_activate = view.clone();

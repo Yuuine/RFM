@@ -601,7 +601,7 @@ impl AppShell {
         }
         let target = match &self.active.ui.screen {
             Screen::Remote(_) => self.active.remote.path.clone(),
-            Screen::Home => "（未连接）".to_string(),
+            Screen::Home | Screen::Settings => "（未连接）".to_string(),
         };
         let connected = matches!(self.active.ui.screen, Screen::Remote(_));
         Some(

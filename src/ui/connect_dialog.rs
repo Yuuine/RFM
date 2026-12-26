@@ -1054,11 +1054,12 @@ impl AppShell {
             .when_some(
                 if connecting { pending_label } else { None },
                 |row, label| {
-                    row.child(
+                    row.child(spinning_icon(
+                        "spinner-connect-status",
                         Icon::new(IconName::LoaderCircle)
                             .size(px(14.))
                             .text_color(rgb(PRIMARY)),
-                    )
+                    ))
                     .child(
                         div()
                             .text_size(px(13.))

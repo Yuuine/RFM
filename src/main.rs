@@ -60,8 +60,8 @@ Options:
                               built-in demo state without a server (one of:
                               dialog-password, dialog-privatekey, dialog-errors,
                               hostkey-unknown, hostkey-changed, connected,
-                              toasts, remote-*, new-menu, log-console, tabs,
-                              transfer-panel, transfer-conflict, reconnecting,
+                              toasts, remote-*, new-menu, settings, log-console,
+                              tabs, transfer-panel, transfer-conflict, reconnecting,
                               reconnect-failed, startup-recovery, crash-error)
   -V, --version               Print the version and exit
   -h, --help                  Print this help and exit";

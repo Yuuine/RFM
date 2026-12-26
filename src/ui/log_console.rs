@@ -659,6 +659,21 @@ impl AppShell {
                     );
                 }
             }
+            Screen::Settings => {
+                bar = bar
+                    .child(
+                        Icon::new(ExtraIcon::Settings)
+                            .size(px(14.))
+                            .text_color(rgb(TEXT_SECONDARY)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(TEXT_SECONDARY))
+                            .whitespace_nowrap()
+                            .child("设置"),
+                    );
+            }
         }
 
         let tasks = self.active.transfer_snapshot.tasks.clone();

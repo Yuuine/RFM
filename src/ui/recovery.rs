@@ -82,7 +82,7 @@ pub(crate) fn abbreviate_path(
     path.to_string()
 }
 
-fn display_path(path: &std::path::Path) -> String {
+pub(crate) fn display_path(path: &std::path::Path) -> String {
     let appdata = std::env::var("APPDATA").ok();
     let local = std::env::var("LOCALAPPDATA").ok();
     let profile = std::env::var("USERPROFILE").ok();

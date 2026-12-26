@@ -496,6 +496,8 @@ pub enum Screen {
     Home,
     /// Remote-view shell of the connected session.
     Remote(RemoteSession),
+    /// Application settings page (opened as its own tab).
+    Settings,
 }
 
 /// Where a connection attempt was started (decides where failures are shown).

@@ -991,8 +991,16 @@ impl AppShell {
         if self.active.remote.inline_edit.is_some() {
             self.cancel_inline_edit(window, cx);
         }
-        let show = !self.active.remote.show_hidden;
+        // `settings.json` is the single source of truth; apply the change to
+        // every open tab so the toolbar checkbox and the settings dialog stay
+        // in sync across tabs.
+        let show = !self.settings.settings().show_hidden;
         self.active.remote.set_show_hidden(show);
+        for entry in &mut self.tabs {
+            if let Some(slot) = entry.slot.as_mut() {
+                slot.remote.set_show_hidden(show);
+            }
+        }
         if let Err(error) = self.settings.update(|settings| settings.show_hidden = show) {
             self.toasts.push(
                 ToastKind::Warning,
@@ -1372,7 +1380,7 @@ impl AppShell {
         }
         let remote_dir = match &self.active.ui.screen {
             Screen::Remote(_) => self.active.remote.path.clone(),
-            Screen::Home => return,
+            Screen::Home | Screen::Settings => return,
         };
         let dialog = rfd::FileDialog::new()
             .set_title("选择要上传的文件")
@@ -1401,7 +1409,7 @@ impl AppShell {
         }
         let remote_dir = match &self.active.ui.screen {
             Screen::Remote(_) => self.active.remote.path.clone(),
-            Screen::Home => return,
+            Screen::Home | Screen::Settings => return,
         };
         let dialog = rfd::FileDialog::new()
             .set_title("选择要上传的文件夹")
@@ -2882,12 +2890,13 @@ impl AppShell {
                 .bg(rgb(WARNING_BG))
                 .border_b_1()
                 .border_color(rgb(0xF1D08A))
-                .child(
+                .child(spinning_icon(
+                    "spinner-reconnect-banner",
                     Icon::new(IconName::RefreshCw)
                         .size(px(16.))
                         .flex_shrink_0()
                         .text_color(rgb(WARNING)),
-                )
+                ))
                 .child(
                     div()
                         .flex_1()
@@ -3192,11 +3201,12 @@ impl AppShell {
                         h_flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(
+                            .child(spinning_icon(
+                                "spinner-remote-loading",
                                 Icon::new(IconName::LoaderCircle)
                                     .size(px(18.))
                                     .text_color(rgb(PRIMARY)),
-                            )
+                            ))
                             .child(
                                 div()
                                     .text_size(px(13.))
@@ -3771,11 +3781,12 @@ fn build_file_row(
                     .child(display_name(&entry)),
             );
         if deleting {
-            name_cell = name_cell.child(
+            name_cell = name_cell.child(spinning_icon(
+                format!("spinner-deleting-{index}"),
                 Icon::new(IconName::LoaderCircle)
                     .size(px(12.))
                     .text_color(rgb(PRIMARY)),
-            );
+            ));
         }
     }
     inner = inner.child(name_cell);

@@ -191,8 +191,13 @@ impl AppServices {
     }
 
     /// Persisted main-window geometry, if any (read before the window opens).
+    /// `None` when the user turned off "remember window position and size".
     pub fn window_geometry(&self) -> Option<WindowGeometry> {
-        self.settings.settings().window
+        let settings = self.settings.settings();
+        settings
+            .remember_window_geometry
+            .then_some(settings.window)
+            .flatten()
     }
 }
 
@@ -307,6 +312,11 @@ pub struct AppShell {
     /// Automation only (`crash-error`): the error page rendered in place of
     /// the main UI (same view the crash guard shows).
     pub(crate) crash_view: Option<Entity<CrashView>>,
+    /// Selected category on the settings tab page.
+    pub(crate) settings_section: crate::ui::settings::SettingsSection,
+    /// Keyboard focus targets for the settings switches (Tab / Enter / Space).
+    pub(crate) settings_show_hidden_focus: FocusHandle,
+    pub(crate) settings_remember_focus: FocusHandle,
     /// Latest observed window geometry waiting for the debounce timer.
     pub(crate) window_geometry_pending: Option<WindowGeometry>,
     /// Debounce timer for persisting window geometry (replaced on each change).
@@ -395,6 +405,9 @@ impl AppShell {
             last_reconnect_countdown: None,
             demo_transfer_locked: false,
             crash_view: None,
+            settings_section: crate::ui::settings::SettingsSection::default(),
+            settings_show_hidden_focus: cx.focus_handle().tab_stop(true),
+            settings_remember_focus: cx.focus_handle().tab_stop(true),
             window_geometry_pending: None,
             window_geometry_task: None,
             _window_bounds_subscription: None,
@@ -478,6 +491,9 @@ impl AppShell {
     /// value and persist it after a short debounce so dragging does not write
     /// on every frame.
     pub(crate) fn on_window_bounds_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.settings.settings().remember_window_geometry {
+            return;
+        }
         let Some(geometry) = Self::capture_window_geometry(window) else {
             return;
         };
@@ -495,6 +511,10 @@ impl AppShell {
 
     /// Writes the pending geometry to `settings.json` if it changed.
     pub(crate) fn flush_window_geometry(&mut self) {
+        if !self.settings.settings().remember_window_geometry {
+            self.window_geometry_pending = None;
+            return;
+        }
         let Some(geometry) = self.window_geometry_pending.take() else {
             return;
         };
@@ -509,10 +529,45 @@ impl AppShell {
     /// Captures the current bounds and writes them immediately (last tab /
     /// window close) so a change made just before closing is not lost.
     pub(crate) fn remember_window_geometry_now(&mut self, window: &Window) {
+        if !self.settings.settings().remember_window_geometry {
+            return;
+        }
         if let Some(geometry) = Self::capture_window_geometry(window) {
             self.window_geometry_pending = Some(geometry);
         }
         self.flush_window_geometry();
+    }
+
+    /// Turns "remember window position and size" on or off from the settings
+    /// modal. Turning it on stores the current bounds right away; turning it
+    /// off drops any pending write and clears the stored `window` so the next
+    /// launch opens centered at the default 1120×720.
+    pub(crate) fn toggle_remember_window_geometry(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let remember = !self.settings.settings().remember_window_geometry;
+        if !remember {
+            self.window_geometry_pending = None;
+            self.window_geometry_task = None;
+        }
+        let geometry = if remember {
+            Self::capture_window_geometry(window)
+        } else {
+            None
+        };
+        if let Err(error) = self.settings.update(|settings| {
+            settings.remember_window_geometry = remember;
+            settings.window = geometry;
+        }) {
+            self.toasts.push(
+                ToastKind::Warning,
+                format!("无法保存设置：{}", error.user_message()),
+                Instant::now(),
+            );
+        }
+        cx.notify();
     }
 
     // -- engine events -----------------------------------------------------
@@ -1165,6 +1220,20 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // On the settings tab, Tab / Shift+Tab move keyboard focus between the
+        // focusable setting rows (GPUI tab stops).
+        if matches!(self.active.ui.screen, Screen::Settings) && event.keystroke.key == "tab" {
+            let modifiers = event.keystroke.modifiers;
+            if !modifiers.control && !modifiers.alt && !modifiers.platform {
+                if modifiers.shift {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
+        }
         if self.handle_new_menu_key(event, window, cx) {
             cx.stop_propagation();
             return;
@@ -1408,6 +1477,10 @@ impl AppShell {
                 }
                 self.toggle_new_menu(window, cx);
             }
+            AutomationScenario::Settings => {
+                self.apply_connected_scenario(window, cx);
+                self.open_settings_tab(window, cx);
+            }
             AutomationScenario::Tabs => {
                 // Tab order: 首页 (initial tab), linux-lab (connected), prod-web
                 // (connecting); the connected tab ends up active.
@@ -1614,6 +1687,7 @@ impl Render for AppShell {
         }
 
         let home = matches!(self.active.ui.screen, Screen::Home);
+        let settings_screen = matches!(self.active.ui.screen, Screen::Settings);
         let follow_connecting = self.active.follow_connecting && self.active.ui.pending.is_some();
 
         // Row 1: title/tab bar. Remote tabs add the 48 px view top bar as
@@ -1622,6 +1696,8 @@ impl Render for AppShell {
         content.push(self.render_tab_bar(window, cx).into_any_element());
         if follow_connecting {
             content.push(self.render_follow_connecting().into_any_element());
+        } else if settings_screen {
+            content.push(self.render_settings_page(window, cx).into_any_element());
         } else if home {
             content.push(self.render_home(cx).into_any_element());
         } else {

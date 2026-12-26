@@ -25,6 +25,7 @@ pub mod overlays;
 pub mod palette;
 pub mod recovery;
 pub mod remote;
+pub mod settings;
 pub mod state;
 pub mod tabs;
 pub mod transfer;

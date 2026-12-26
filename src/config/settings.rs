@@ -292,6 +292,9 @@ pub struct Settings {
     /// Active page of the shared bottom drawer (`transfer` / `log`).
     #[serde(default, deserialize_with = "deserialize_drawer_page")]
     pub bottom_drawer_page: DrawerPage,
+    /// Whether the main window restores its last position/size/maximized
+    /// state on startup and keeps writing it to `window`.
+    pub remember_window_geometry: bool,
     /// Last main-window position/size/maximized state (`None` = default).
     pub window: Option<WindowGeometry>,
     /// Last successfully connected profile id; highlighted on the home list
@@ -309,6 +312,7 @@ impl Default for Settings {
             last_download_dir: None,
             bottom_drawer_height: DEFAULT_DRAWER_HEIGHT,
             bottom_drawer_page: DrawerPage::Transfer,
+            remember_window_geometry: true,
             window: None,
             last_profile_id: None,
         }
@@ -399,6 +403,9 @@ impl SettingsStore {
                 settings.bottom_drawer_height =
                     sanitize_drawer_height(settings.bottom_drawer_height);
                 settings.window = sanitize_window(settings.window);
+                if !settings.remember_window_geometry {
+                    settings.window = None;
+                }
                 settings.last_profile_id = sanitize_last_profile_id(settings.last_profile_id);
                 let store = Self {
                     path,
@@ -469,6 +476,9 @@ impl SettingsStore {
             .filter(|dir| !dir.trim().is_empty());
         next.bottom_drawer_height = sanitize_drawer_height(next.bottom_drawer_height);
         next.window = sanitize_window(next.window);
+        if !next.remember_window_geometry {
+            next.window = None;
+        }
         next.last_profile_id = sanitize_last_profile_id(next.last_profile_id);
         let bytes = serde_json::to_vec_pretty(&next)
             .map_err(|error| SettingsError::Serialize(error.to_string()))?;
@@ -818,8 +828,36 @@ mod tests {
                 settings.last_profile_id = Some("  profile-1  ".to_string());
             })
             .unwrap();
+        assert!(store.settings().remember_window_geometry);
         let (reopened, notice) = SettingsStore::open(dir.path(), fixed_clock());
         assert!(notice.is_none());
+        assert_eq!(reopened.settings().window, Some(geometry));
+        assert_eq!(
+            reopened.settings().last_profile_id.as_deref(),
+            Some("profile-1")
+        );
+
+        // Turning off "remember window geometry" clears the stored bounds and
+        // keeps it cleared when reading back the file.
+        store
+            .update(|settings| {
+                settings.remember_window_geometry = false;
+            })
+            .unwrap();
+        assert!(!store.settings().remember_window_geometry);
+        assert_eq!(store.settings().window, None);
+        let (reopened, _) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(!reopened.settings().remember_window_geometry);
+        assert_eq!(reopened.settings().window, None);
+        store
+            .update(|settings| {
+                settings.remember_window_geometry = true;
+                settings.window = Some(geometry);
+                settings.last_profile_id = Some("  profile-1  ".to_string());
+            })
+            .unwrap();
+        let (reopened, _) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(reopened.settings().remember_window_geometry);
         assert_eq!(reopened.settings().window, Some(geometry));
         assert_eq!(
             reopened.settings().last_profile_id.as_deref(),
