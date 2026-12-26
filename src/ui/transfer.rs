@@ -464,7 +464,7 @@ impl AppShell {
                 v_flex()
                     .gap(px(8.))
                     .p(px(12.))
-                    .rounded(px(6.))
+                    .rounded(px(12.))
                     .bg(rgb(SECONDARY_BG))
                     .border_1()
                     .border_color(rgb(DIVIDER))

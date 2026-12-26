@@ -11,6 +11,7 @@
 //! "…" and right-click open the card context menu (编辑 / 复制 / 删除).
 
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::AppShell;
@@ -36,7 +37,7 @@ impl AppShell {
         v_flex()
             .flex_1()
             .w_full()
-            .bg(rgb(WHITE))
+            .bg(rgb(BAR_BG))
             .items_center()
             .justify_center()
             .child(
@@ -58,19 +59,32 @@ impl AppShell {
             )
     }
 
-    /// Home page below the top bar: connection list or empty-state guide.
-    pub(crate) fn render_home(&mut self, cx: &mut Context<Self>) -> Div {
+    /// Home page below the top bar: Airy connection list or empty-state guide.
+    pub(crate) fn render_home(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let profiles: Vec<Profile> = self.store.profiles().to_vec();
         let pending = self.active.ui.pending.clone();
         let offset = local_offset_secs();
         let view = cx.entity();
+        let viewport = window.viewport_size();
+        let panel_width = (f32::from(viewport.width) * 0.72).clamp(700., 1040.);
+        let panel_height = (f32::from(viewport.height) * 0.64).clamp(380., 560.);
 
-        let page = v_flex().flex_1().w_full().bg(rgb(WHITE));
+        let page = v_flex().flex_1().w_full().bg(rgb(BAR_BG));
         if profiles.is_empty() {
-            return page
-                .items_center()
-                .justify_center()
-                .child(empty_state(&view));
+            return page.items_center().justify_center().child(
+                v_flex()
+                    .w(px(panel_width))
+                    .h(px(panel_height))
+                    .p(px(28.))
+                    .rounded(px(20.))
+                    .bg(rgb(WHITE))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .shadow_sm()
+                    .items_center()
+                    .justify_center()
+                    .child(empty_state(&view)),
+            );
         }
 
         let last_profile_id = self.settings.settings().last_profile_id.clone();
@@ -80,31 +94,41 @@ impl AppShell {
                 .is_some_and(|id| id == profile.id.as_str());
             profile_card(profile, pending.as_ref(), offset, highlighted, &view)
         });
-        page.items_center().child(
+        page.items_center().justify_center().child(
             v_flex()
-                .w(px(640.))
-                .pt(px(57.))
-                .child(
-                    div()
-                        .text_size(px(24.))
-                        .font_weight(FontWeight::BOLD)
-                        .line_height(px(34.))
-                        .text_color(rgb(TEXT))
-                        .child("连接到远程 Linux"),
-                )
-                .child(
-                    div()
-                        .mt(px(8.))
-                        .text_size(px(14.))
-                        .line_height(px(20.))
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .child("选择已保存的连接，或新建一个 SFTP 连接。"),
-                )
-                .child(v_flex().mt(px(30.)).gap(px(12.)).children(cards))
+                .w(px(panel_width))
+                .h(px(panel_height))
+                .p(px(28.))
+                .rounded(px(20.))
+                .bg(rgb(WHITE))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .shadow_sm()
                 .child(
                     h_flex()
-                        .mt(px(20.))
-                        .child(new_connection_button(view.clone(), false)),
+                        .w_full()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(28.))
+                                .font_weight(FontWeight::BOLD)
+                                .line_height(px(36.))
+                                .text_color(rgb(TEXT))
+                                .child("连接"),
+                        )
+                        .child(new_connection_button(view.clone(), true)),
+                )
+                .child(
+                    v_flex()
+                        .id("home-profile-list")
+                        .w_full()
+                        .flex_1()
+                        .min_h_0()
+                        .mt(px(24.))
+                        .overflow_y_scroll()
+                        .child(v_flex().w_full().gap(px(14.)).pb(px(4.)).children(cards)),
                 ),
         )
     }
@@ -116,33 +140,33 @@ fn empty_state(view: &Entity<AppShell>) -> Div {
         .items_center()
         .child(
             div()
-                .size(px(56.))
+                .size(px(64.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(12.))
-                .bg(rgb(ICON_TILE_BG))
-                .text_color(rgb(ICON_TILE_FG))
-                .child(Icon::new(ExtraIcon::Server).size(px(28.))),
+                .rounded(px(16.))
+                .bg(rgb(PRIMARY_SOFT))
+                .text_color(rgb(PRIMARY))
+                .child(Icon::new(ExtraIcon::Server).size(px(30.))),
         )
         .child(
             div()
-                .mt(px(16.))
-                .text_size(px(16.))
+                .mt(px(18.))
+                .text_size(px(18.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(TEXT))
                 .child("还没有保存的连接"),
         )
         .child(
             div()
-                .mt(px(6.))
-                .text_size(px(14.))
+                .mt(px(8.))
+                .text_size(px(13.))
                 .text_color(rgb(TEXT_SECONDARY))
                 .child("新建一个 SFTP 连接，开始管理远程 Linux 文件。"),
         )
         .child(
             h_flex()
-                .mt(px(20.))
+                .mt(px(24.))
                 .child(new_connection_button(view.clone(), true)),
         )
 }
@@ -153,11 +177,12 @@ fn new_connection_button(view: Entity<AppShell>, primary: bool) -> Stateful<Div>
     let base = h_flex()
         .id("new-connection")
         .h(px(36.))
-        .min_w(px(132.))
-        .px(px(15.))
+        .min_w(px(120.))
+        .px(px(14.))
         .gap(px(6.))
         .items_center()
-        .rounded(px(4.))
+        .justify_center()
+        .rounded(px(10.))
         .occlude()
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
@@ -169,8 +194,8 @@ fn new_connection_button(view: Entity<AppShell>, primary: bool) -> Stateful<Div>
         base.bg(rgb(WHITE))
             .border_1()
             .border_color(rgb(BORDER))
-            .hover(|s| s.bg(rgb(0xF7F7F7)))
-            .active(|s| s.bg(rgb(0xF0F0F0)))
+            .hover(|s| s.bg(rgb(0xF2F7FC)))
+            .active(|s| s.bg(rgb(0xE7F0F9)))
     };
     let (icon_color, text_color) = if primary {
         (WHITE, WHITE)
@@ -184,8 +209,8 @@ fn new_connection_button(view: Entity<AppShell>, primary: bool) -> Stateful<Div>
     )
     .child(
         div()
-            .text_size(px(13.5))
-            .font_weight(FontWeight::NORMAL)
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(text_color))
             .child("新建连接"),
     )
@@ -196,7 +221,7 @@ fn new_connection_button(view: Entity<AppShell>, primary: bool) -> Stateful<Div>
     })
 }
 
-/// One 640×76 connection card (design 01).
+/// One 640×94 connection card (Airy home design).
 fn profile_card(
     profile: &Profile,
     pending: Option<&PendingConnect>,
@@ -209,8 +234,14 @@ fn profile_card(
     let group: SharedString = format!("conn-card-{key}").into();
     let display_name = profile.display_name();
     let endpoint = format!("{}@{}", profile.username, profile.endpoint());
-    let last_used = format_last_used(profile.last_used_at.as_deref(), offset);
-    let has_last_used = profile.last_used_at.is_some();
+    let last_used = if profile.last_used_at.is_some() {
+        format!(
+            "上次连接 · {}",
+            format_last_used(profile.last_used_at.as_deref(), offset)
+        )
+    } else {
+        "从未连接".to_string()
+    };
     let is_connecting = pending.is_some_and(|p| p.profile_id == id);
     let any_pending = pending.is_some();
     let connect_label: &'static str = if is_connecting {
@@ -220,8 +251,6 @@ fn profile_card(
     };
     let connect_enabled = !any_pending;
 
-    // Tile: 44×44 rounded 8, #F0F3F7 with #728092 icon; hover turns it
-    // #E3EFFA with the primary-coloured icon.
     let tile_group = group.clone();
     let tile = div()
         .size(px(44.))
@@ -229,25 +258,24 @@ fn profile_card(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(8.))
+        .rounded(px(12.))
         .bg(rgb(ICON_TILE_BG))
         .text_color(rgb(ICON_TILE_FG))
         .group_hover(tile_group, |s| {
             s.bg(rgb(ICON_TILE_ACTIVE_BG)).text_color(rgb(PRIMARY))
         })
-        .child(Icon::new(ExtraIcon::Server).size(px(20.)));
+        .child(Icon::new(ExtraIcon::Server).size(px(21.)));
 
-    // Name + `user@host:port`.
     let name_block = v_flex()
         .flex_1()
         .min_w_0()
-        .ml(px(15.))
+        .ml(px(18.))
         .justify_center()
         .child(
             div()
                 .text_size(px(15.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .line_height(px(20.))
+                .line_height(px(21.))
                 .text_color(rgb(TEXT))
                 .whitespace_nowrap()
                 .truncate()
@@ -262,55 +290,36 @@ fn profile_card(
                 .whitespace_nowrap()
                 .truncate()
                 .child(endpoint),
-        );
-
-    // "上次连接" block (right-aligned; muted label, date or "从未连接").
-    let last_used_block = v_flex()
-        .flex_shrink_0()
-        .items_end()
-        .mr(px(16.))
-        .child(
-            div()
-                .text_size(px(12.))
-                .line_height(px(16.))
-                .text_color(rgb(TEXT_MUTED))
-                .whitespace_nowrap()
-                .child("上次连接"),
         )
         .child(
             div()
-                .mt(px(2.))
-                .text_size(px(12.))
+                .mt(px(4.))
+                .text_size(px(11.5))
                 .line_height(px(16.))
-                .text_color(rgb(if has_last_used {
-                    TEXT_SECONDARY
-                } else {
-                    TEXT_MUTED
-                }))
+                .text_color(rgb(TEXT_MUTED))
                 .whitespace_nowrap()
                 .child(last_used),
         );
 
-    // Primary "连接" button: 72×32, 13 px semibold.
     let connect_id: ElementId = format!("connect-{key}").into();
     let connect_button = if connect_enabled {
         let view = view.clone();
         let click_id = id.clone();
         div()
             .id(connect_id)
-            .w(px(72.))
-            .h(px(32.))
+            .w(px(86.))
+            .h(px(36.))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(4.))
+            .rounded(px(10.))
             .occlude()
             .cursor_pointer()
             .bg(rgb(PRIMARY))
             .text_color(rgb(WHITE))
             .text_size(px(13.))
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(FontWeight::MEDIUM)
             .hover(|s| s.bg(rgb(PRIMARY_HOVER)))
             .active(|s| s.bg(rgb(PRIMARY_ACTIVE)))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -323,13 +332,13 @@ fn profile_card(
     } else {
         div()
             .id(connect_id)
-            .w(px(72.))
-            .h(px(32.))
+            .w(px(86.))
+            .h(px(36.))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(4.))
+            .rounded(px(10.))
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .bg(rgb(DISABLED_BG))
@@ -337,31 +346,38 @@ fn profile_card(
             .border_color(rgb(BORDER))
             .text_color(rgb(TEXT_DISABLED))
             .text_size(px(13.))
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(FontWeight::MEDIUM)
             .child(connect_label)
     };
 
-    // "…" menu button (opens the profile context menu).
     let view_menu = view.clone();
     let menu_id = id.clone();
-    let ellipsis = icon_btn(
-        format!("profile-menu-{key}"),
-        Icon::new(IconName::Ellipsis),
-        24.,
-        16.,
-        TEXT_SECONDARY,
-        0xF0F0F0,
-    )
-    .ml(px(8.))
-    .on_click(move |event: &ClickEvent, window, cx| {
-        let (x, y) = click_position(event);
-        let menu_id = menu_id.clone();
-        view_menu.update(cx, |this, cx| {
-            this.open_profile_menu(menu_id.clone(), x - px(176.), y + px(8.), window, cx)
+    let ellipsis = h_flex()
+        .id(format!("profile-menu-{key}"))
+        .size(px(32.))
+        .ml(px(6.))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(px(9.))
+        .occlude()
+        .cursor_pointer()
+        .text_color(rgb(TEXT_SECONDARY))
+        .hover(|s| s.bg(rgb(0xE8F1FA)))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .child(
+            Icon::new(IconName::Ellipsis)
+                .size(px(16.))
+                .text_color(rgb(TEXT_SECONDARY)),
+        )
+        .on_click(move |event: &ClickEvent, window, cx| {
+            let (x, y) = click_position(event);
+            let menu_id = menu_id.clone();
+            view_menu.update(cx, |this, cx| {
+                this.open_profile_menu(menu_id.clone(), x - px(176.), y + px(8.), window, cx)
+            });
         });
-    });
 
-    // Double-click anywhere on the card connects; right-click opens the menu.
     let view_double = view.clone();
     let double_id = id.clone();
     let view_right = view.clone();
@@ -371,13 +387,15 @@ fn profile_card(
         .id(format!("profile-card-{key}"))
         .group(group.clone())
         .w_full()
-        .h(px(76.))
-        .px(px(16.))
+        .h(px(94.))
+        .flex_shrink_0()
+        .px(px(24.))
         .items_center()
-        .rounded(px(8.))
-        .bg(rgb(if highlighted { 0xF5FAFE } else { WHITE }))
+        .rounded(px(12.))
+        .bg(rgb(WHITE))
         .border_1()
         .border_color(rgb(if highlighted { PRIMARY } else { BORDER }))
+        .when(highlighted, |el| el.border_color(rgb(PRIMARY)))
         .hover(|s| s.border_color(rgb(CARD_HOVER_BORDER)).shadow_sm())
         .on_click(move |event: &ClickEvent, window, cx| {
             let double_click = matches!(
@@ -407,7 +425,6 @@ fn profile_card(
         )
         .child(tile)
         .child(name_block)
-        .child(last_used_block)
         .child(connect_button)
         .child(ellipsis)
 }

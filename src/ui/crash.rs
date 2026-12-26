@@ -133,7 +133,7 @@ fn toast_layer(toasts: &ToastQueue) -> AnyElement {
             .px(px(16.))
             .gap(px(10.))
             .items_center()
-            .rounded(px(6.))
+            .rounded(px(12.))
             .bg(rgb(WHITE))
             .border_1()
             .border_color(rgb(DIVIDER))
@@ -162,9 +162,10 @@ fn toast_layer(toasts: &ToastQueue) -> AnyElement {
 }
 
 impl Render for CrashView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
         let mono = cx.theme().mono_font_family.clone();
+        let corner_radii = gpui_kit::component::window_corner_radii(window, cx);
 
         let top_bar = h_flex()
             .id("crash-top-bar")
@@ -174,9 +175,11 @@ impl Render for CrashView {
             .items_center()
             .gap(px(10.))
             .px(px(16.))
-            .bg(rgb(WHITE))
+            .bg(rgb(BAR_BG))
             .border_b_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(BAR_BG))
+            .rounded_tl(corner_radii.top_left)
+            .rounded_tr(corner_radii.top_right)
             .on_mouse_down(MouseButton::Left, |_, window, _| {
                 window.start_window_move();
             })
@@ -261,7 +264,7 @@ impl Render for CrashView {
             .px(px(16.))
             .py(px(14.))
             .gap(px(8.))
-            .rounded(px(6.))
+            .rounded(px(12.))
             .bg(rgb(SECONDARY_BG))
             .border_1()
             .border_color(rgb(BORDER))
@@ -331,7 +334,7 @@ impl Render for CrashView {
             .bg(rgb(WHITE))
             .border_1()
             .border_color(rgb(BORDER))
-            .rounded(px(10.))
+            .rounded(px(18.))
             .shadow_lg()
             .px(px(24.))
             .pt(px(24.))
@@ -348,7 +351,11 @@ impl Render for CrashView {
             .id("crash-root")
             .relative()
             .size_full()
-            .bg(rgb(0xF7F7F7))
+            .bg(rgb(BAR_BG))
+            .rounded_tl(corner_radii.top_left)
+            .rounded_tr(corner_radii.top_right)
+            .rounded_bl(corner_radii.bottom_left)
+            .rounded_br(corner_radii.bottom_right)
             .text_color(rgb(TEXT))
             .child(top_bar)
             .child(

@@ -40,11 +40,11 @@ pub fn btn(
         .justify_center()
         .h(px(height))
         .px(px(pad_x))
-        .rounded(px(4.))
+        .rounded(px(10.))
         .occlude()
         .whitespace_nowrap()
         .cursor_pointer()
-        .text_size(px(14.))
+        .text_size(px(13.))
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .child(label);
     match kind {
@@ -57,10 +57,10 @@ pub fn btn(
         BtnKind::Secondary => base
             .bg(rgb(WHITE))
             .border_1()
-            .border_color(rgb(INPUT_BORDER))
+            .border_color(rgb(BORDER))
             .text_color(rgb(TEXT))
-            .hover(|s| s.bg(rgb(0xF7F7F7)))
-            .active(|s| s.bg(rgb(0xF0F0F0))),
+            .hover(|s| s.bg(rgb(0xF2F7FC)))
+            .active(|s| s.bg(rgb(0xE7F0F9))),
         BtnKind::Danger => base
             .bg(rgb(DANGER))
             .text_color(rgb(WHITE))
@@ -92,7 +92,7 @@ pub fn btn_disabled(
         .justify_center()
         .h(px(height))
         .px(px(pad_x))
-        .rounded(px(4.))
+        .rounded(px(10.))
         .occlude()
         .whitespace_nowrap()
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -119,7 +119,7 @@ pub fn icon_btn(
         .items_center()
         .justify_center()
         .size(px(hit_size))
-        .rounded(px(4.))
+        .rounded(px(9.))
         .occlude()
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())

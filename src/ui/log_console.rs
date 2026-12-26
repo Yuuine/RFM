@@ -37,14 +37,19 @@ const LOG_CONSOLE_HEIGHT: f32 = DEFAULT_DRAWER_HEIGHT;
 const LOG_CONSOLE_MIN_HEIGHT: f32 = MIN_DRAWER_HEIGHT;
 /// Main content kept visible below the top bars when dragging.
 const DRAWER_BOTTOM_RESERVE: f32 = 120.0;
-/// Space kept visible at the top of the window when dragging: the 40 px tab
-/// bar plus the 48 px remote view top bar, alongside the 28 px status bar
-/// sitting directly above the drawer.
-const LOG_CONSOLE_TOP_INSET: f32 = 88.0;
+/// Height of the standalone bottom drawer header while open.
+pub(crate) const DRAWER_HEADER_HEIGHT: f32 = 44.0;
+/// Floating drawer inset from the window sides and the status bar below it.
+const DRAWER_SIDE_MARGIN: f32 = 10.0;
+/// Gap between the floating drawer panel and the bottom status bar.
+pub(crate) const DRAWER_BOTTOM_GAP: f32 = 10.0;
+/// Space kept visible at the top of the window when dragging: the 46 px tab
+/// bar plus the 48 px remote view top bar.
+const LOG_CONSOLE_TOP_INSET: f32 = 94.0;
 /// Height of the drag strip along the drawer's top edge.
 const LOG_CONSOLE_RESIZE_HANDLE_HEIGHT: f32 = 6.0;
 /// Height of one log row.
-const LOG_ROW_HEIGHT: f32 = 24.0;
+const LOG_ROW_HEIGHT: f32 = 26.0;
 /// Log console overlay scrollbar metrics (mirrors the remote list).
 const LOG_SCROLLBAR_WIDTH: f32 = 12.0;
 const LOG_SCROLLBAR_THUMB_WIDTH: f32 = 6.0;
@@ -56,19 +61,15 @@ const LOG_SCROLLBAR_MIN_THUMB: f32 = 28.0;
 /// pages switch, labels change, or transfer info appears.
 const STATUS_PRIMARY_SLOT_W: f32 = 96.0;
 const STATUS_SECONDARY_SLOT_W: f32 = 94.0;
-const STATUS_COPY_SLOT_W: f32 = 24.0;
+const STATUS_COPY_SLOT_W: f32 = 30.0;
 const STATUS_SPEED_SLOT_W: f32 = 68.0;
 const STATUS_SUMMARY_SLOT_W: f32 = 116.0;
 const STATUS_LOG_BUTTON_W: f32 = 64.0;
-/// Width of the right cluster while the drawer is open:
-/// primary + secondary + switch + copy + transfer info + log toggle plus five
-/// 8 px gaps (96 + 94 + 96 + 24 + 219 + 64 + 40 = 633).
-const STATUS_RIGHT_CLUSTER_OPEN_W: f32 = 633.0;
 /// Sliding 传输/日志 switch and thumb metrics.
 const DRAWER_SWITCH_W: f32 = 96.0;
-const DRAWER_SWITCH_H: f32 = 24.0;
-const DRAWER_THUMB_W: f32 = 46.0;
-const DRAWER_THUMB_H: f32 = 20.0;
+const DRAWER_SWITCH_H: f32 = 30.0;
+const DRAWER_THUMB_W: f32 = 44.0;
+const DRAWER_THUMB_H: f32 = 24.0;
 /// Log filter dropdown menu size (header 22 + five 30 px options + padding).
 const LOG_FILTER_MENU_W: f32 = 152.0;
 const LOG_FILTER_MENU_H: f32 = 184.0;
@@ -582,9 +583,7 @@ impl AppShell {
         let Some(origin) = self.log_console.resize_origin else {
             return;
         };
-        let max_height =
-            (viewport_height - STATUS_BAR_HEIGHT - LOG_CONSOLE_TOP_INSET - DRAWER_BOTTOM_RESERVE)
-                .max(LOG_CONSOLE_MIN_HEIGHT);
+        let max_height = max_drawer_content_height(viewport_height);
         let target = (origin.start_height + origin.start_y - pointer_y)
             .clamp(LOG_CONSOLE_MIN_HEIGHT, max_height);
         if (target - self.log_console.height).abs() > 0.5 {
@@ -605,16 +604,15 @@ impl AppShell {
     /// shared drawer is open it is pushed above the drawer and doubles as its
     /// single-row header with fixed-width action/switch/copy slots, speed,
     /// summary and `日志 ∨`. Its top edge carries the resize strip.
-    pub(crate) fn render_global_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_global_status_bar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let view = cx.entity();
         let mono = cx.theme().mono_font_family.clone();
         let open = self.log_console.open;
-        let page = self.log_console.page;
-        let resizing = self.log_console.resize_origin.is_some();
-        let resize_view = view.clone();
-        let resize_view_up = view.clone();
-        let resize_view_up_out = view.clone();
-
+        let corner_radii = gpui_kit::component::window_corner_radii(window, cx);
         let mut bar = h_flex()
             .id("global-status-bar")
             .relative()
@@ -623,6 +621,8 @@ impl AppShell {
             .h(px(STATUS_BAR_HEIGHT))
             .flex_shrink_0()
             .bg(rgb(BAR_BG))
+            .rounded_bl(corner_radii.bottom_left)
+            .rounded_br(corner_radii.bottom_right)
             .border_t_1()
             .border_color(rgb(BORDER))
             .pl(px(16.))
@@ -693,74 +693,7 @@ impl AppShell {
         let has_transfer_info = has_active || summary.is_some();
 
         let mut right = h_flex().items_center().gap(px(8.)).flex_shrink_0();
-        if open {
-            match page {
-                DrawerPage::Transfer => {
-                    let has_finished = tasks.iter().any(|t| t.status.is_finished());
-                    let clear_view = view.clone();
-                    right = right.child(drawer_slot_button(
-                        "drawer-transfer-clear",
-                        "全部清除",
-                        has_finished,
-                        move |_, _, cx| {
-                            clear_view.update(cx, |this, cx| {
-                                this.active.transfer.clear_finished();
-                                cx.notify();
-                            });
-                        },
-                    ));
-                }
-                DrawerPage::Log => {
-                    let filter_view = view.clone();
-                    right = right.child(log_filter_button(
-                        self.log_console.module_filter != LogModuleFilter::All,
-                        self.log_console.filter_menu_open,
-                        move |_, window, cx| {
-                            filter_view
-                                .update(cx, |this, cx| this.toggle_log_filter_menu(window, cx));
-                        },
-                    ));
-                }
-            }
-            if page == DrawerPage::Log {
-                let only_view = view.clone();
-                right = right.child(log_only_errors_button(
-                    self.log_console.only_errors_warnings,
-                    move |_, _, cx| {
-                        only_view.update(cx, |this, cx| this.toggle_log_only_errors(cx));
-                    },
-                ));
-            } else {
-                // Fixed spacer keeps the sliding switch at the same x on both
-                // drawer pages.
-                right = right.child(
-                    div()
-                        .w(px(STATUS_SECONDARY_SLOT_W))
-                        .h(px(24.))
-                        .flex_shrink_0(),
-                );
-            }
-            right = right.child(drawer_page_switch(
-                page,
-                self.log_console.switch_from,
-                view.clone(),
-            ));
-            if page == DrawerPage::Log {
-                let visible_count = self.log_console.visible_log_indices().len();
-                let copy_view = view.clone();
-                right = right.child(log_copy_button(visible_count > 0, move |_, _, cx| {
-                    copy_view.update(cx, |this, cx| this.copy_visible_logs(cx));
-                }));
-            } else {
-                right = right.child(div().w(px(STATUS_COPY_SLOT_W)).h(px(24.)).flex_shrink_0());
-            }
-            right = right.child(transfer_info_group_open(
-                has_active,
-                speed_positive,
-                speed_text,
-                summary,
-            ));
-        } else if has_transfer_info {
+        if has_transfer_info {
             right = right.child(transfer_info_group_collapsed(
                 has_active,
                 speed_positive,
@@ -770,52 +703,7 @@ impl AppShell {
         }
         right = right.child(log_toggle_button(open, view));
 
-        let bar = bar.child(div().flex_1()).child(right);
-        // While open, the drag strip sits on the top edge of the pushed-up
-        // status bar (not inside the drawer body), so dragging moves the
-        // status bar and resizes the drawer area beneath it.
-        let resize_handle = open.then(|| {
-            div()
-                .id("log-console-resize-handle")
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .h(px(LOG_CONSOLE_RESIZE_HANDLE_HEIGHT))
-                .block_mouse_except_scroll()
-                .cursor_ns_resize()
-                .when(resizing, |el| el.bg(rgb(SCROLLBAR_THUMB_ACTIVE)))
-                .when(!resizing, |el| {
-                    el.hover(|s| s.bg(rgb(SCROLLBAR_THUMB_HOVER)))
-                })
-                .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    let pointer_y = f32::from(event.position.y);
-                    resize_view.update(cx, |this, cx| this.begin_log_resize(pointer_y, cx));
-                })
-                .on_drag(LogResizeDrag, |drag, _, _, cx| {
-                    cx.stop_propagation();
-                    cx.new(|_| drag.clone())
-                })
-                .on_drag_move(cx.listener(
-                    |this, event: &DragMoveEvent<LogResizeDrag>, window, cx| {
-                        let viewport_height = f32::from(window.viewport_size().height);
-                        this.drag_log_resize_to(
-                            f32::from(event.event.position.y),
-                            viewport_height,
-                            cx,
-                        );
-                    },
-                ))
-                .on_mouse_up(MouseButton::Left, move |_, _window, cx| {
-                    resize_view_up.update(cx, |this, cx| this.finish_log_resize(cx));
-                })
-                .on_mouse_up_out(MouseButton::Left, move |_, _window, cx| {
-                    resize_view_up_out.update(cx, |this, cx| this.finish_log_resize(cx));
-                })
-        });
-        bar.children(resize_handle)
+        bar.child(div().flex_1()).child(right)
     }
 
     fn status_bar_remote_left(
@@ -899,6 +787,8 @@ impl AppShell {
 
     /// Shared bottom drawer body (transfer / log pages). Rendered only when
     /// open, directly below the pushed-up status bar.
+    /// Standalone floating bottom drawer (transfer / log pages), rendered
+    /// above the persistent 24 px status bar when open.
     pub(crate) fn render_bottom_drawer(
         &mut self,
         viewport_height: f32,
@@ -911,13 +801,72 @@ impl AppShell {
         let offset = local_offset_secs();
         let mono = cx.theme().mono_font_family.clone();
         let page = self.log_console.page;
-        let max_height =
-            (viewport_height - STATUS_BAR_HEIGHT - LOG_CONSOLE_TOP_INSET - DRAWER_BOTTOM_RESERVE)
-                .max(LOG_CONSOLE_MIN_HEIGHT);
+        let resize_view = view.clone();
+        let resize_view_up = view.clone();
+        let resize_view_up_out = view.clone();
+        let max_height = max_drawer_content_height(viewport_height);
         let height = self
             .log_console
             .height
             .clamp(LOG_CONSOLE_MIN_HEIGHT, max_height);
+        let panel_height = height + DRAWER_HEADER_HEIGHT;
+        let tasks = self.active.transfer_snapshot.tasks.clone();
+
+        let mut actions = h_flex().items_center().gap(px(8.)).flex_shrink_0();
+        if page == DrawerPage::Transfer {
+            let has_finished = tasks.iter().any(|t| t.status.is_finished());
+            let clear_view = view.clone();
+            actions = actions.child(drawer_slot_button(
+                "drawer-transfer-clear",
+                "全部清除",
+                has_finished,
+                move |_, _, cx| {
+                    clear_view.update(cx, |this, cx| {
+                        this.active.transfer.clear_finished();
+                        cx.notify();
+                    });
+                },
+            ));
+        } else {
+            let filter_view = view.clone();
+            actions = actions.child(log_filter_button(
+                self.log_console.module_filter != LogModuleFilter::All,
+                self.log_console.filter_menu_open,
+                move |_, window, cx| {
+                    filter_view.update(cx, |this, cx| this.toggle_log_filter_menu(window, cx));
+                },
+            ));
+            let only_view = view.clone();
+            actions = actions.child(log_only_errors_button(
+                self.log_console.only_errors_warnings,
+                move |_, _, cx| {
+                    only_view.update(cx, |this, cx| this.toggle_log_only_errors(cx));
+                },
+            ));
+            let visible_count = self.log_console.visible_log_indices().len();
+            let copy_view = view.clone();
+            actions = actions.child(log_copy_button(visible_count > 0, move |_, _, cx| {
+                copy_view.update(cx, |this, cx| this.copy_visible_logs(cx));
+            }));
+        }
+        let header = h_flex()
+            .id("drawer-header")
+            .h(px(DRAWER_HEADER_HEIGHT))
+            .w_full()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(10.))
+            .px(px(16.))
+            .border_b_1()
+            .border_color(rgb(DIVIDER))
+            .child(drawer_page_switch(
+                page,
+                self.log_console.switch_from,
+                view.clone(),
+            ))
+            .child(div().w(px(1.)).h(px(20.)).flex_shrink_0().bg(rgb(DIVIDER)))
+            .child(div().flex_1())
+            .child(actions);
 
         let content: AnyElement = if page == DrawerPage::Transfer {
             self.render_transfer_page(cx)
@@ -987,24 +936,72 @@ impl AppShell {
             body.into_any_element()
         };
 
+        let mut drawer_content = div()
+            .id("drawer-content")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .child(content);
+        if page == DrawerPage::Log {
+            drawer_content = drawer_content.pt(px(8.)).pb(px(4.));
+        }
+        let resize_handle = div()
+            .id("log-console-resize-handle")
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(LOG_CONSOLE_RESIZE_HANDLE_HEIGHT))
+            .block_mouse_except_scroll()
+            .cursor_ns_resize()
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+                let pointer_y = f32::from(event.position.y);
+                resize_view.update(cx, |this, cx| this.begin_log_resize(pointer_y, cx));
+            })
+            .on_drag(LogResizeDrag, |drag, _, _, cx| {
+                cx.stop_propagation();
+                cx.new(|_| drag.clone())
+            })
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<LogResizeDrag>, window, cx| {
+                    let viewport_height = f32::from(window.viewport_size().height);
+                    this.drag_log_resize_to(f32::from(event.event.position.y), viewport_height, cx);
+                }),
+            )
+            .on_mouse_up(MouseButton::Left, move |_, _window, cx| {
+                resize_view_up.update(cx, |this, cx| this.finish_log_resize(cx));
+            })
+            .on_mouse_up_out(MouseButton::Left, move |_, _window, cx| {
+                resize_view_up_out.update(cx, |this, cx| this.finish_log_resize(cx));
+            });
+
         Some(
             v_flex()
                 .id("bottom-drawer")
-                .flex_shrink_0()
-                .w_full()
-                .h(px(height))
-                .bg(rgb(WHITE))
-                .border_t_1()
-                .border_color(rgb(BORDER))
-                .block_mouse_except_scroll()
+                .absolute()
+                .left(px(DRAWER_SIDE_MARGIN))
+                .right(px(DRAWER_SIDE_MARGIN))
+                .bottom(px(STATUS_BAR_HEIGHT + DRAWER_BOTTOM_GAP))
                 .child(
-                    div()
-                        .id("drawer-content")
-                        .flex_1()
-                        .min_h_0()
+                    v_flex()
+                        .id("bottom-drawer-panel")
+                        .relative()
                         .w_full()
-                        .flex()
-                        .child(content),
+                        .h(px(panel_height))
+                        .rounded(px(16.))
+                        .bg(rgb(WHITE))
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .shadow_md()
+                        .overflow_hidden()
+                        .block_mouse_except_scroll()
+                        .child(header)
+                        .child(drawer_content)
+                        .child(resize_handle),
                 )
                 .into_any_element(),
         )
@@ -1027,15 +1024,18 @@ impl AppShell {
         let viewport = window.viewport_size();
         let vw = f32::from(viewport.width);
         let vh = f32::from(viewport.height);
-        let max_height = (vh - STATUS_BAR_HEIGHT - LOG_CONSOLE_TOP_INSET - DRAWER_BOTTOM_RESERVE)
-            .max(LOG_CONSOLE_MIN_HEIGHT);
+        let max_height = max_drawer_content_height(vh);
         let drawer_height = self
             .log_console
             .height
             .clamp(LOG_CONSOLE_MIN_HEIGHT, max_height);
-        let x = (vw - 16.0 - STATUS_RIGHT_CLUSTER_OPEN_W)
+        let panel_height = drawer_height + DRAWER_HEADER_HEIGHT;
+        let panel_top = vh - STATUS_BAR_HEIGHT - DRAWER_BOTTOM_GAP - panel_height;
+        // Actions are right-aligned inside the drawer header (px 16 padding):
+        // filter 96 + gap 8 + only-errors 94 + gap 8 + copy 30 = 236 px.
+        let x = (vw - DRAWER_SIDE_MARGIN - 16.0 - 236.0)
             .clamp(8.0, (vw - LOG_FILTER_MENU_W - 8.0).max(8.0));
-        let top = vh - drawer_height + 4.0;
+        let top = panel_top + DRAWER_HEADER_HEIGHT + 4.0;
         let y = top.clamp(8.0, (vh - LOG_FILTER_MENU_H - 8.0).max(8.0));
 
         let view = cx.entity();
@@ -1081,7 +1081,7 @@ impl AppShell {
                 .px(px(8.))
                 .gap(px(8.))
                 .items_center()
-                .rounded(px(4.))
+                .rounded(px(8.))
                 .occlude()
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(PRIMARY_SOFT)))
@@ -1124,7 +1124,7 @@ impl AppShell {
             .bg(rgb(WHITE))
             .border_1()
             .border_color(rgb(BORDER))
-            .rounded(px(8.))
+            .rounded(px(12.))
             .shadow_md()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -1246,21 +1246,20 @@ fn status_bar_divider() -> AnyElement {
         .into_any_element()
 }
 
-/// 1 px slot divider that keeps its layout width when hidden, so fixed-width
-/// status-bar slots never shift.
-fn status_bar_divider_when(visible: bool) -> AnyElement {
-    div()
-        .w(px(1.))
-        .h(px(14.))
-        .flex_shrink_0()
-        .when(visible, |el| el.bg(rgb(0xD4D4D4)))
-        .into_any_element()
+fn max_drawer_content_height(viewport_height: f32) -> f32 {
+    (viewport_height
+        - STATUS_BAR_HEIGHT
+        - DRAWER_BOTTOM_GAP
+        - DRAWER_HEADER_HEIGHT
+        - LOG_CONSOLE_TOP_INSET
+        - DRAWER_BOTTOM_RESERVE)
+        .max(LOG_CONSOLE_MIN_HEIGHT)
 }
 
 fn speed_slot(show: bool, positive: bool, text: String) -> AnyElement {
     div()
         .w(px(STATUS_SPEED_SLOT_W))
-        .h(px(20.))
+        .h(px(24.))
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -1282,7 +1281,7 @@ fn summary_slot(summary: Option<(String, bool)>) -> AnyElement {
     div()
         .id("status-transfer-summary")
         .w(px(STATUS_SUMMARY_SLOT_W))
-        .h(px(20.))
+        .h(px(24.))
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -1304,26 +1303,6 @@ fn summary_slot(summary: Option<(String, bool)>) -> AnyElement {
 /// (leading divider + speed + middle divider + summary + trailing divider and
 /// four 8 px gaps); empty slots stay reserved so the switch and buttons never
 /// move when transfers start, finish, or change text.
-fn transfer_info_group_open(
-    has_active: bool,
-    speed_positive: bool,
-    speed_text: String,
-    summary: Option<(String, bool)>,
-) -> AnyElement {
-    let has_summary = summary.is_some();
-    let has_info = has_active || has_summary;
-    h_flex()
-        .items_center()
-        .gap(px(8.))
-        .flex_shrink_0()
-        .child(status_bar_divider_when(has_info))
-        .child(speed_slot(has_active, speed_positive, speed_text))
-        .child(status_bar_divider_when(has_active && has_summary))
-        .child(summary_slot(summary))
-        .child(status_bar_divider_when(has_info))
-        .into_any_element()
-}
-
 /// Collapsed transfer info: speed (when unfinished tasks exist), the read-only
 /// summary, and dividers between present items.
 fn transfer_info_group_collapsed(
@@ -1359,12 +1338,12 @@ fn drawer_slot_button(
     let mut el = div()
         .id(id)
         .w(px(STATUS_PRIMARY_SLOT_W))
-        .h(px(24.))
+        .h(px(30.))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4.))
+        .rounded(px(9.))
         .border_1()
         .text_size(px(12.))
         .child(label);
@@ -1372,16 +1351,17 @@ fn drawer_slot_button(
         el = el
             .occlude()
             .cursor_pointer()
-            .border_color(rgb(0xD9D9D9))
+            .border_color(rgb(BORDER))
             .bg(rgb(WHITE))
-            .text_color(rgb(TEXT_SECONDARY))
-            .hover(|s| s.bg(rgb(0xF5F5F5)))
+            .text_color(rgb(TEXT))
+            .hover(|s| s.bg(rgb(0xF2F7FC)))
+            .active(|s| s.bg(rgb(0xE7F0F9)))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(on_click);
     } else {
         el = el
-            .border_color(rgb(0xE6E6E6))
-            .bg(rgb(0xFAFAFA))
+            .border_color(rgb(DIVIDER))
+            .bg(rgb(SECONDARY_BG))
             .text_color(rgb(TEXT_DISABLED));
     }
     el.into_any_element()
@@ -1398,17 +1378,17 @@ fn log_filter_button(
     } else if menu_open {
         (PRIMARY, WHITE, PRIMARY)
     } else {
-        (0xD9D9D9, WHITE, TEXT_SECONDARY)
+        (BORDER, WHITE, TEXT_SECONDARY)
     };
     h_flex()
         .id("log-filter-button")
         .w(px(STATUS_PRIMARY_SLOT_W))
-        .h(px(24.))
+        .h(px(30.))
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .gap(px(4.))
-        .rounded(px(4.))
+        .gap(px(5.))
+        .rounded(px(9.))
         .border_1()
         .border_color(rgb(border))
         .bg(rgb(bg))
@@ -1416,7 +1396,10 @@ fn log_filter_button(
         .text_color(rgb(fg))
         .occlude()
         .cursor_pointer()
-        .when(!active, |el| el.hover(|s| s.bg(rgb(0xF5F5F5))))
+        .when(!active, |el| {
+            el.hover(|s| s.bg(rgb(0xF2F7FC)))
+                .active(|s| s.bg(rgb(0xE7F0F9)))
+        })
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(on_click)
         .child(
@@ -1443,12 +1426,12 @@ fn log_only_errors_button(
     let mut el = div()
         .id("log-only-errors")
         .w(px(STATUS_SECONDARY_SLOT_W))
-        .h(px(24.))
+        .h(px(30.))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4.))
+        .rounded(px(9.))
         .border_1()
         .text_size(px(12.))
         .occlude()
@@ -1463,10 +1446,11 @@ fn log_only_errors_button(
             .text_color(rgb(PRIMARY));
     } else {
         el = el
-            .border_color(rgb(0xD9D9D9))
+            .border_color(rgb(BORDER))
             .bg(rgb(WHITE))
             .text_color(rgb(TEXT_SECONDARY))
-            .hover(|s| s.bg(rgb(0xF5F5F5)));
+            .hover(|s| s.bg(rgb(0xF2F7FC)))
+            .active(|s| s.bg(rgb(0xE7F0F9)));
     }
     el.into_any_element()
 }
@@ -1483,12 +1467,13 @@ fn log_copy_button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4.));
+        .rounded(px(9.));
     if enabled {
         el = el
             .occlude()
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(0xE8E8E8)))
+            .hover(|s| s.bg(rgb(0xE8F1FA)))
+            .active(|s| s.bg(rgb(0xDCE9F7)))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(on_click)
             .child(
@@ -1513,17 +1498,18 @@ fn log_toggle_button(open: bool, view: Entity<AppShell>) -> AnyElement {
     let el = h_flex()
         .id("log-drawer-toggle")
         .w(px(STATUS_LOG_BUTTON_W))
-        .h(px(24.))
+        .h(px(20.))
         .flex_shrink_0()
         .items_center()
         .justify_center()
         .gap(px(4.))
-        .rounded(px(4.))
+        .rounded(px(7.))
         .occlude()
         .cursor_pointer()
         .text_size(px(12.))
         .text_color(rgb(TEXT_SECONDARY))
-        .hover(|s| s.bg(rgb(0xE8E8E8)))
+        .hover(|s| s.bg(rgb(0xE8F1FA)))
+        .active(|s| s.bg(rgb(0xDCE9F7)))
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, window, cx| {
             toggle_view.update(cx, |this, cx| {
@@ -1558,9 +1544,9 @@ fn drawer_page_switch(
 ) -> AnyElement {
     let thumb_x = |target: DrawerPage| {
         if target == DrawerPage::Transfer {
-            2.0
+            3.0
         } else {
-            DRAWER_SWITCH_W - DRAWER_THUMB_W - 2.0
+            DRAWER_SWITCH_W - DRAWER_THUMB_W - 3.0
         }
     };
     let target_x = thumb_x(page);
@@ -1572,7 +1558,7 @@ fn drawer_page_switch(
         .left(px(target_x))
         .w(px(DRAWER_THUMB_W))
         .h(px(DRAWER_THUMB_H))
-        .rounded(px(10.))
+        .rounded(px(12.))
         .bg(rgb(WHITE))
         .shadow_sm();
     let thumb_el: AnyElement = if animate {
@@ -1630,8 +1616,10 @@ fn drawer_page_switch(
         .w(px(DRAWER_SWITCH_W))
         .h(px(DRAWER_SWITCH_H))
         .flex_shrink_0()
-        .rounded(px(12.))
-        .bg(rgb(0xE6E6E6))
+        .rounded(px(15.))
+        .bg(rgb(0xE7EEF6))
+        .border_1()
+        .border_color(rgb(BORDER))
         .occlude()
         .child(thumb_el)
         .child(segments)
@@ -1652,10 +1640,10 @@ fn build_log_row(entry: &LogEntry, offset_secs: i64, mono: SharedString) -> AnyE
         .id(("log-row", entry.seq))
         .w_full()
         .h(px(LOG_ROW_HEIGHT))
-        .px(px(16.))
+        .px(px(20.))
         .gap(px(10.))
         .items_center()
-        .hover(|s| s.bg(rgb(0xF7F7F7)))
+        .hover(|s| s.bg(rgb(0xF2F7FC)))
         .block_mouse_except_scroll()
         .child(
             div()

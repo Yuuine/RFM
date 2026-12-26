@@ -31,9 +31,9 @@ use crate::ui::transfer::TransferUi;
 use crate::ui::widgets::{app_icon_logo, dot};
 
 /// Height of the title/tab bar row (row 1 of the window).
-pub(crate) const TAB_BAR_HEIGHT: f32 = 40.0;
+pub(crate) const TAB_BAR_HEIGHT: f32 = 46.0;
 /// Height of one tab inside the bar.
-const TAB_HEIGHT: f32 = 32.0;
+const TAB_HEIGHT: f32 = 34.0;
 /// Hard minimum width a tab can shrink to. Tabs keep their preferred 200 px
 /// width while space allows (≈112 px with eight tabs) and compress further
 /// above eight so up to [`MAX_TABS`] tabs stay visible without horizontal
@@ -41,7 +41,7 @@ const TAB_HEIGHT: f32 = 32.0;
 const TAB_COMPACT_MIN_WIDTH: f32 = 72.0;
 /// Width taken by the 40 px bar's non-tab chrome: 12 px left padding,
 /// 3 × 34 px native window controls, 24 px app mark and an 8 px gap.
-const TAB_BAR_CHROME_WIDTH: f32 = 146.0;
+const TAB_BAR_CHROME_WIDTH: f32 = 188.0;
 /// Width taken inside the tab strip by the `+` button (28 px), its 6 px left
 /// margin and the 2 px strip gap.
 const TAB_PLUS_SLOT_WIDTH: f32 = 36.0;
@@ -674,7 +674,7 @@ impl AppShell {
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .rounded(px(4.))
+            .rounded(px(9.))
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
         if full {
@@ -693,7 +693,7 @@ impl AppShell {
             plus = plus
                 .cursor_pointer()
                 .text_color(rgb(TEXT_SECONDARY))
-                .hover(|s| s.bg(rgb(0xE8E8E8)))
+                .hover(|s| s.bg(rgb(0xE8F1FA)))
                 .on_click(move |_, window, cx| {
                     view_plus.update(cx, |this, cx| {
                         this.new_tab_following_active(window, cx);
@@ -717,30 +717,34 @@ impl AppShell {
             .flex_shrink_0()
             .items_center()
             .justify_center()
-            .rounded(px(4.))
+            .rounded(px(9.))
             .occlude()
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .when(settings_active, |el| el.bg(rgb(0xDEDEDE)))
+            .when(settings_active, |el| el.bg(rgb(0xDCE9F7)))
             .when(!settings_active, |el| {
-                el.hover(|s| s.bg(rgb(0xE8E8E8)))
-                    .active(|s| s.bg(rgb(0xDEDEDE)))
+                el.hover(|s| s.bg(rgb(0xE8F1FA)))
+                    .active(|s| s.bg(rgb(0xDCE9F7)))
             })
             .on_click(move |_, window, cx| {
                 settings_view.update(cx, |this, cx| this.open_settings_tab(window, cx));
             })
             .tooltip(|window, cx| Tooltip::new("设置").build(window, cx))
-            .child(
-                Icon::new(ExtraIcon::Settings)
-                    .size(px(16.))
-                    .text_color(rgb(TEXT_SECONDARY)),
-            );
+            .child(Icon::new(ExtraIcon::Settings).size(px(16.)).text_color(rgb(
+                if settings_active {
+                    PRIMARY
+                } else {
+                    TEXT_SECONDARY
+                },
+            )));
 
         TitleBar::new()
+            .window_controls(false)
             .h(px(TAB_BAR_HEIGHT))
             .pl(px(12.))
+            .pr(px(8.))
             .bg(rgb(BAR_BG))
-            .border_color(rgb(BORDER))
+            .border_color(rgb(BAR_BG))
             .child(
                 h_flex()
                     .flex_1()
@@ -764,7 +768,83 @@ impl AppShell {
                     ),
             )
             .child(settings_button)
+            .child(window_control_buttons(window))
     }
+}
+
+/// Custom square window-control buttons (32×32, rounded 8) replacing the
+/// built-in portrait controls. On Windows the native caption hit-test areas
+/// handle the actions; other platforms use direct click handlers.
+fn window_control_button(
+    id: &'static str,
+    icon: IconName,
+    area: WindowControlArea,
+    close: bool,
+    action: fn(&mut Window),
+) -> Stateful<Div> {
+    let _ = action;
+    let base = div()
+        .id(id)
+        .size(px(32.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .rounded(px(8.))
+        .occlude()
+        .text_color(rgb(TEXT_SECONDARY));
+    let base = if close {
+        base.hover(|s| s.bg(rgb(0xB3261A)).text_color(rgb(WHITE)))
+            .active(|s| s.bg(rgb(0x9F2117)).text_color(rgb(WHITE)))
+    } else {
+        base.hover(|s| s.bg(rgb(0xE8F1FA)))
+            .active(|s| s.bg(rgb(0xDCE9F7)))
+    };
+    #[cfg(windows)]
+    let base = base.window_control_area(area);
+    #[cfg(not(windows))]
+    let base = {
+        let _ = area;
+        base.occlude()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(move |_, window, _| action(window))
+    };
+    base.child(Icon::new(icon).size(px(14.)))
+}
+
+fn window_control_buttons(window: &Window) -> impl IntoElement {
+    let maximize_icon = if window.is_maximized() {
+        IconName::WindowRestore
+    } else {
+        IconName::WindowMaximize
+    };
+    h_flex()
+        .items_center()
+        .flex_shrink_0()
+        .gap(px(2.))
+        .ml(px(4.))
+        .child(window_control_button(
+            "window-minimize",
+            IconName::WindowMinimize,
+            WindowControlArea::Min,
+            false,
+            |window| window.minimize_window(),
+        ))
+        .child(window_control_button(
+            "window-maximize",
+            maximize_icon,
+            WindowControlArea::Max,
+            false,
+            |window| window.zoom_window(),
+        ))
+        .child(window_control_button(
+            "window-close",
+            IconName::WindowClose,
+            WindowControlArea::Close,
+            true,
+            |window| window.remove_window(),
+        ))
 }
 
 /// Renders one tab: indicator, title and close button.
@@ -814,12 +894,18 @@ fn tab_element(
         .on_click(move |_, window, cx| {
             view_activate.update(cx, |this, cx| this.activate_tab(id, window, cx));
         })
-        .child(indicator_el)
+        .child(div().flex().items_center().mt(px(2.)).child(indicator_el))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .text_size(px(13.))
+                .line_height(px(16.))
+                .font_weight(if active {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
                 .text_color(rgb(if active { TEXT } else { TEXT_SECONDARY }))
                 .whitespace_nowrap()
                 .truncate()
@@ -845,7 +931,7 @@ fn tab_element(
             cx.stop_propagation();
             view_close_middle.update(cx, |this, cx| this.close_tab(id, window, cx));
         })
-        .hover(|s| s.bg(rgb(0xE8E8E8)))
+        .hover(|s| s.bg(rgb(0xDCE9F7)))
         .on_click(move |_, window, cx| {
             view_close.update(cx, |this, cx| this.close_tab(id, window, cx));
         })
@@ -865,11 +951,11 @@ fn tab_element(
         .w(px(width))
         .h(px(TAB_HEIGHT))
         .items_center()
-        .rounded(px(8.))
+        .rounded(px(10.))
         .pr(px(if compact { 4. } else { 6. }))
         .occlude()
-        .when(active, |el| el.bg(rgb(WHITE)))
-        .when(!active, |el| el.hover(|s| s.bg(rgb(0xE8E8E8))))
+        .when(active, |el| el.bg(rgb(WHITE)).shadow_sm())
+        .when(!active, |el| el.hover(|s| s.bg(rgb(0xE8F1FA))))
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
             window.prevent_default();
@@ -967,11 +1053,11 @@ mod tests {
     fn tab_width_stays_200_when_roomy_and_fits_twelve_tabs() {
         assert_eq!(tab_width(1120.0, 3), 200.0);
         let eight = tab_width(1120.0, 8);
-        assert!((112.0..200.0).contains(&eight), "eight={eight}");
+        assert!((110.0..200.0).contains(&eight), "eight={eight}");
         let compact = tab_width(1120.0, MAX_TABS);
         assert!((72.0..112.0).contains(&compact), "compact={compact}");
         let total = compact * MAX_TABS as f32 + 2.0 * (MAX_TABS as f32 - 1.0);
-        assert!(total <= 1120.0 - 146.0 - 36.0 + 0.01);
+        assert!(total <= 1120.0 - 188.0 - 36.0 + 0.01);
     }
 
     #[test]
