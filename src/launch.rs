@@ -135,6 +135,8 @@ pub enum AutomationScenario {
     RemoteFileMenu,
     /// Connected remote view with the blank-area context menu open.
     RemoteBlankMenu,
+    /// Connected remote view with the toolbar's `新建 ▾` dropdown open.
+    NewMenu,
     /// Connected remote view with inline rename active on a row.
     RemoteRename,
     /// Connected remote view with the log console drawer open.
@@ -157,7 +159,7 @@ pub enum AutomationScenario {
 
 impl AutomationScenario {
     /// Every accepted scenario name, in help-text order.
-    pub const NAMES: [&'static str; 22] = [
+    pub const NAMES: [&'static str; 23] = [
         "dialog-password",
         "dialog-privatekey",
         "dialog-errors",
@@ -171,6 +173,7 @@ impl AutomationScenario {
         "remote-delete-confirm",
         "remote-file-menu",
         "remote-blank-menu",
+        "new-menu",
         "remote-rename",
         "log-console",
         "tabs",
@@ -198,6 +201,7 @@ impl AutomationScenario {
             "remote-delete-confirm" => Some(Self::RemoteDeleteConfirm),
             "remote-file-menu" => Some(Self::RemoteFileMenu),
             "remote-blank-menu" => Some(Self::RemoteBlankMenu),
+            "new-menu" => Some(Self::NewMenu),
             "remote-rename" => Some(Self::RemoteRename),
             "log-console" => Some(Self::LogConsole),
             "tabs" => Some(Self::Tabs),
@@ -228,6 +232,7 @@ impl AutomationScenario {
             Self::RemoteDeleteConfirm => "remote-delete-confirm",
             Self::RemoteFileMenu => "remote-file-menu",
             Self::RemoteBlankMenu => "remote-blank-menu",
+            Self::NewMenu => "new-menu",
             Self::RemoteRename => "remote-rename",
             Self::LogConsole => "log-console",
             Self::Tabs => "tabs",
@@ -282,7 +287,7 @@ mod tests {
             let scenario = AutomationScenario::parse(name).expect(name);
             assert_eq!(scenario.key(), name);
         }
-        assert_eq!(AutomationScenario::NAMES.len(), 22);
+        assert_eq!(AutomationScenario::NAMES.len(), 23);
         assert!(AutomationScenario::parse("nope").is_none());
         assert!(AutomationScenario::parse("").is_none());
     }

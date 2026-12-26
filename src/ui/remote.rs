@@ -17,8 +17,8 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::{AppShell, MenuKind, OpenMenu};
-use crate::assets::ExtraIcon;
+use crate::app::{AppShell, MenuAction, MenuKind, OpenMenu};
+use crate::assets::{ExtraIcon, ToolbarGlyph, chevron_down, plus_circle};
 use crate::config::{ColumnWidths, DrawerPage, SettingsStore, SortColumn};
 use crate::sftp::{
     EntryKind, FsCommand, FsEntry, FsError, FsErrorKind, expand_path_input, file_name_remote,
@@ -38,7 +38,7 @@ use crate::ui::widgets::*;
 /// Row height of the file list (design 02 / §3: 28 px).
 const FILE_ROW_HEIGHT: f32 = 28.0;
 /// Toolbar height below the top bar.
-const REMOTE_TOOLBAR_HEIGHT: f32 = 52.0;
+pub(crate) const REMOTE_TOOLBAR_HEIGHT: f32 = 52.0;
 /// Delay before the loading indicator appears, to avoid flicker.
 const LOADING_INDICATOR_DELAY: Duration = Duration::from_millis(100);
 /// Folder icon tint in the list (matches design 02's warm folder colour).
@@ -59,7 +59,6 @@ pub(crate) enum RemoteToolbarAction {
     UploadFile,
     UploadFolder,
     Download,
-    NewFolder,
     Rename,
     Delete,
 }
@@ -238,6 +237,7 @@ impl AppShell {
         self.active.remote.loading = false;
         self.active.remote.inline_edit = None;
         self.active.remote.pending_new_folder = None;
+        self.active.remote.pending_new_file = None;
         self.active.remote.pending_delete = None;
         self.active.remote.deleting.clear();
         self.active.remote_ui.close_inline_input();
@@ -262,6 +262,7 @@ impl AppShell {
         self.active.remote_ui.close_inline_input();
         self.active.remote.inline_edit = None;
         self.active.remote.pending_new_folder = None;
+        self.active.remote.pending_new_file = None;
         self.active.remote.pending_delete = None;
         self.active.remote.deleting.clear();
         self.active.remote.delete_paths.clear();
@@ -291,6 +292,7 @@ impl AppShell {
         self.active.remote_ui.close_inline_input();
         self.active.remote.inline_edit = None;
         self.active.remote.pending_new_folder = None;
+        self.active.remote.pending_new_file = None;
         self.active.remote.pending_delete = None;
         self.active.remote.deleting.clear();
         self.active.remote.delete_paths.clear();
@@ -550,6 +552,14 @@ impl AppShell {
                 }
                 if parent == self.active.remote.path {
                     self.active.remote.add_created_folder(&path, &name);
+                    // Bring the freshly created row into view (bottom-aligned)
+                    // so it is visible even when the list was scrolled up.
+                    if let Some(index) = self.active.remote.visible_index_of(&path) {
+                        self.active
+                            .remote_ui
+                            .scroll
+                            .scroll_to_item(index, ScrollStrategy::Bottom);
+                    }
                     self.start_inline_edit(
                         InlineEditKind::NewFolder,
                         &parent,
@@ -573,6 +583,52 @@ impl AppShell {
                 self.toasts.push(
                     ToastKind::Error,
                     format!("新建文件夹失败：{}", error.user_message()),
+                    Instant::now(),
+                );
+                cx.notify();
+            }
+            FsEvent::FileCreated {
+                request_id,
+                parent,
+                path,
+                name,
+            } => {
+                if self.active.remote.pending_new_file == Some(request_id) {
+                    self.active.remote.pending_new_file = None;
+                }
+                if parent == self.active.remote.path {
+                    self.active.remote.add_created_file(&path, &name);
+                    // Bring the freshly created row into view (bottom-aligned)
+                    // so it is visible even when the list was scrolled up.
+                    if let Some(index) = self.active.remote.visible_index_of(&path) {
+                        self.active
+                            .remote_ui
+                            .scroll
+                            .scroll_to_item(index, ScrollStrategy::Bottom);
+                    }
+                    self.start_inline_edit(
+                        InlineEditKind::NewFile,
+                        &parent,
+                        &path,
+                        &name,
+                        window,
+                        cx,
+                    );
+                }
+                cx.notify();
+            }
+            FsEvent::FileCreateFailed {
+                request_id,
+                parent: _,
+                requested_name: _,
+                error,
+            } => {
+                if self.active.remote.pending_new_file == Some(request_id) {
+                    self.active.remote.pending_new_file = None;
+                }
+                self.toasts.push(
+                    ToastKind::Error,
+                    format!("新建文件失败：{}", error.user_message()),
                     Instant::now(),
                 );
                 cx.notify();
@@ -1153,6 +1209,7 @@ impl AppShell {
             kind: MenuKind::FileRow { path },
             x,
             y,
+            highlight: 0,
         });
         cx.notify();
     }
@@ -1173,6 +1230,7 @@ impl AppShell {
             kind: MenuKind::Blank,
             x,
             y,
+            highlight: 0,
         });
         cx.notify();
     }
@@ -1208,7 +1266,6 @@ impl AppShell {
             RemoteToolbarAction::UploadFile => self.pick_upload_files(window, cx),
             RemoteToolbarAction::UploadFolder => self.pick_upload_folder(window, cx),
             RemoteToolbarAction::Download => self.pick_download_dir(window, cx),
-            RemoteToolbarAction::NewFolder => self.start_new_folder(window, cx),
             RemoteToolbarAction::Rename => self.begin_rename_selected(window, cx),
             RemoteToolbarAction::Delete => self.request_delete_selected(window, cx),
         }
@@ -1676,6 +1733,122 @@ impl AppShell {
         cx.notify();
     }
 
+    /// Creates an empty file named `新建文件` (auto-numbered on clashes) in
+    /// the current directory, then starts inline naming on the new row.
+    pub(crate) fn start_new_file(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.active.remote.pending_new_file.is_some()
+            || self.active.remote.pending_new_folder.is_some()
+            || self.active.remote.inline_edit.is_some()
+        {
+            return;
+        }
+        let request_id = self.active.remote.next_id();
+        if !self.active.fs.send(FsCommand::CreateFile {
+            request_id,
+            parent: self.active.remote.path.clone(),
+            name: "新建文件".to_string(),
+        }) {
+            self.toasts.push(
+                ToastKind::Error,
+                "新建文件失败：文件服务不可用".to_string(),
+                Instant::now(),
+            );
+            cx.notify();
+            return;
+        }
+        self.active.remote.pending_new_file = Some(request_id);
+        cx.notify();
+    }
+
+    /// Opens or closes the toolbar `新建 ▾` dropdown.
+    pub(crate) fn toggle_new_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active.ui.reconnect.is_some() {
+            return;
+        }
+        if self
+            .active
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.kind == MenuKind::ToolbarNew)
+        {
+            self.active.menu = None;
+            cx.notify();
+            return;
+        }
+        if self.active.remote.pending_new_folder.is_some()
+            || self.active.remote.pending_new_file.is_some()
+        {
+            return;
+        }
+        if let Some(edit) = self.active.remote.inline_edit.as_ref() {
+            if edit.pending {
+                return;
+            }
+            self.cancel_inline_edit(window, cx);
+        }
+        window.focus(&self.root_focus, cx);
+        self.log_console.filter_menu_open = false;
+        self.active.menu = Some(OpenMenu {
+            kind: MenuKind::ToolbarNew,
+            x: px(0.),
+            y: px(0.),
+            highlight: 0,
+        });
+        cx.notify();
+    }
+
+    /// Arrow/Enter navigation for the `新建 ▾` dropdown. Returns `true` when
+    /// the key was consumed (the root handler then stops propagation).
+    pub(crate) fn handle_new_menu_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self
+            .active
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.kind == MenuKind::ToolbarNew)
+        {
+            return false;
+        }
+        let modifiers = event.keystroke.modifiers;
+        if modifiers.control || modifiers.alt || modifiers.shift || modifiers.platform {
+            return false;
+        }
+        let can_create = self.active.remote.pending_new_folder.is_none()
+            && self.active.remote.pending_new_file.is_none();
+        match event.keystroke.key.as_str() {
+            "down" | "up" => {
+                if can_create && let Some(menu) = self.active.menu.as_mut() {
+                    // Two items: both arrow keys toggle the highlight.
+                    menu.highlight = (menu.highlight + 1) % 2;
+                    cx.notify();
+                }
+                true
+            }
+            "enter" => {
+                if can_create {
+                    let highlight = self
+                        .active
+                        .menu
+                        .as_ref()
+                        .map(|menu| menu.highlight)
+                        .unwrap_or(0);
+                    let action = if highlight == 0 {
+                        MenuAction::NewFolder
+                    } else {
+                        MenuAction::NewFile
+                    };
+                    self.on_menu_action(action, window, cx);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn begin_rename_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.active.remote.inline_edit.is_some() {
             return;
@@ -1975,58 +2148,112 @@ fn nav_button(
     }
 }
 
-fn toolbar_button(
-    view: Entity<AppShell>,
-    id: &'static str,
-    icon: Icon,
-    label: &'static str,
-    action: RemoteToolbarAction,
-    enabled: bool,
-    danger: bool,
-) -> Stateful<Div> {
-    let color = if !enabled {
-        TEXT_DISABLED
-    } else if danger {
-        DANGER
+/// `新建 ▾` dropdown trigger (design 17): plus circle 18 + label 13/500 +
+/// chevron 12, 32 px high with 8 px side padding.
+fn toolbar_new_button(view: Entity<AppShell>, enabled: bool, open: bool) -> Stateful<Div> {
+    let (plus_color, text_color, chevron_color) = if enabled {
+        (0x0067C0, TEXT, 0x616161)
     } else {
-        TEXT
-    };
-    let border = if !enabled {
-        BORDER
-    } else if danger {
-        DANGER_BORDER
-    } else {
-        INPUT_BORDER
+        (0xA6A6A6, TEXT_DISABLED, 0xC4C4C4)
     };
     let base = h_flex()
-        .id(id)
-        .h(px(28.))
-        .px(px(12.))
-        .gap(px(6.))
+        .id("toolbar-new-menu")
+        .h(px(32.))
+        .flex_shrink_0()
         .items_center()
         .rounded(px(4.))
-        .border_1()
-        .border_color(rgb(border))
-        .child(Icon::new(icon).size(px(14.)).text_color(rgb(color)))
+        .px(px(8.))
+        .when(open, |el| el.bg(rgb(0xE6E6E6)))
+        .child(plus_circle(plus_color).size(px(18.)).flex_shrink_0())
         .child(
             div()
+                .ml(px(6.))
                 .text_size(px(13.))
-                .text_color(rgb(color))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(text_color))
                 .whitespace_nowrap()
-                .child(label),
+                .child("新建"),
+        )
+        .child(
+            div()
+                .ml(px(4.))
+                .flex()
+                .items_center()
+                .child(chevron_down(chevron_color).size(px(12.))),
         );
-    if enabled {
-        base.bg(rgb(WHITE))
-            .occlude()
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(0xF7F7F7)))
-            .active(|s| s.bg(rgb(0xF0F0F0)))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(move |_, window, cx| {
-                view.update(cx, |this, cx| this.on_remote_toolbar(action, window, cx));
-            })
+    if !enabled {
+        return base;
+    }
+    base.occlude()
+        .cursor_pointer()
+        .when(!open, |el| {
+            el.hover(|s| s.bg(rgb(0xF0F0F0)))
+                .active(|s| s.bg(rgb(0xE6E6E6)))
+        })
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_click(move |_, window, cx| {
+            view.update(cx, |this, cx| this.toggle_new_menu(window, cx));
+        })
+}
+
+/// Icon-only toolbar button (36×32, 20 px glyph) with a hover tooltip.
+/// Disabled buttons show the muted glyph and no tooltip. `danger_hover` is
+/// used by delete: light red background and a red glyph while hovered.
+fn toolbar_icon_button(
+    view: Entity<AppShell>,
+    id: &'static str,
+    glyph: ToolbarGlyph,
+    tooltip: &'static str,
+    action: RemoteToolbarAction,
+    enabled: bool,
+    danger_hover: bool,
+) -> Stateful<Div> {
+    let base = h_flex()
+        .id(id)
+        .w(px(36.))
+        .h(px(32.))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.));
+    if !enabled {
+        return base.child(layered_glyph(&glyph.disabled(), 20.0));
+    }
+    let button = base
+        .occlude()
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_click(move |_, window, cx| {
+            view.update(cx, |this, cx| this.on_remote_toolbar(action, window, cx));
+        })
+        .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx));
+    if danger_hover {
+        let group = "toolbar-delete-hover";
+        button.group(group).hover(|s| s.bg(rgb(DANGER_BG))).child(
+            div()
+                .relative()
+                .w(px(20.))
+                .h(px(20.))
+                .child(
+                    div()
+                        .child(layered_glyph(&glyph.normal(), 20.0))
+                        .group_hover(group, |s| s.invisible()),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .invisible()
+                        .group_hover(group, |s| s.visible())
+                        .child(layered_glyph(&glyph.danger(), 20.0)),
+                ),
+        )
     } else {
-        base.bg(rgb(DISABLED_BG))
+        button
+            .hover(|s| s.bg(rgb(0xF0F0F0)))
+            .active(|s| s.bg(rgb(0xE6E6E6)))
+            .child(layered_glyph(&glyph.normal(), 20.0))
     }
 }
 
@@ -2522,6 +2749,7 @@ impl AppShell {
             if e.pending {
                 Some(match e.kind {
                     crate::ui::files::InlineEditKind::NewFolder => "正在重命名新建文件夹…",
+                    crate::ui::files::InlineEditKind::NewFile => "正在重命名新建文件…",
                     crate::ui::files::InlineEditKind::Rename => "正在重命名…",
                 })
             } else {
@@ -2680,68 +2908,80 @@ impl AppShell {
         let selected = self.active.remote.selected_count();
         let uploading = self.active.remote_ui.file_dialog_pending;
         let reconnecting = self.active.ui.reconnect.is_some();
+        let creating = self.active.remote.pending_new_folder.is_some()
+            || self.active.remote.pending_new_file.is_some();
+        let new_enabled = !reconnecting && !creating;
+        let new_open = self
+            .active
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.kind == MenuKind::ToolbarNew);
         h_flex()
             .id("remote-toolbar")
             .h(px(REMOTE_TOOLBAR_HEIGHT))
             .flex_shrink_0()
             .w_full()
             .px(px(16.))
-            .gap(px(8.))
             .items_center()
-            .child(toolbar_button(
-                view.clone(),
-                "toolbar-upload-file",
-                Icon::new(ExtraIcon::Upload),
-                "上传文件…",
-                RemoteToolbarAction::UploadFile,
-                !uploading && !reconnecting,
-                false,
-            ))
-            .child(toolbar_button(
-                view.clone(),
-                "toolbar-upload-folder",
-                Icon::new(ExtraIcon::FolderUp),
-                "上传文件夹…",
-                RemoteToolbarAction::UploadFolder,
-                !uploading && !reconnecting,
-                false,
-            ))
-            .child(toolbar_button(
-                view.clone(),
-                "toolbar-download",
-                Icon::new(ExtraIcon::Download),
-                "下载到…",
-                RemoteToolbarAction::Download,
-                selected >= 1 && !reconnecting,
-                false,
-            ))
-            .child(toolbar_button(
-                view.clone(),
-                "toolbar-new-folder",
-                Icon::new(ExtraIcon::FolderPlus),
-                "新建文件夹",
-                RemoteToolbarAction::NewFolder,
-                self.active.remote.pending_new_folder.is_none() && !reconnecting,
-                false,
-            ))
-            .child(toolbar_button(
-                view.clone(),
-                "toolbar-rename",
-                Icon::new(ExtraIcon::Pencil),
-                "重命名",
-                RemoteToolbarAction::Rename,
-                selected == 1 && !reconnecting,
-                false,
-            ))
-            .child(toolbar_button(
-                view.clone(),
-                "toolbar-delete",
-                Icon::new(ExtraIcon::Trash),
-                "删除",
-                RemoteToolbarAction::Delete,
-                selected >= 1 && !reconnecting,
-                true,
-            ))
+            .child(toolbar_new_button(view.clone(), new_enabled, new_open))
+            .child(
+                div()
+                    .w(px(1.))
+                    .h(px(20.))
+                    .mx(px(10.))
+                    .flex_shrink_0()
+                    .bg(rgb(BORDER)),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(toolbar_icon_button(
+                        view.clone(),
+                        "toolbar-upload-file",
+                        ToolbarGlyph::UploadFile,
+                        "上传文件 (Ctrl+U)",
+                        RemoteToolbarAction::UploadFile,
+                        !uploading && !reconnecting,
+                        false,
+                    ))
+                    .child(toolbar_icon_button(
+                        view.clone(),
+                        "toolbar-upload-folder",
+                        ToolbarGlyph::UploadFolder,
+                        "上传文件夹",
+                        RemoteToolbarAction::UploadFolder,
+                        !uploading && !reconnecting,
+                        false,
+                    ))
+                    .child(toolbar_icon_button(
+                        view.clone(),
+                        "toolbar-download",
+                        ToolbarGlyph::Download,
+                        "下载 (Ctrl+D)",
+                        RemoteToolbarAction::Download,
+                        selected >= 1 && !reconnecting,
+                        false,
+                    ))
+                    .child(toolbar_icon_button(
+                        view.clone(),
+                        "toolbar-rename",
+                        ToolbarGlyph::Rename,
+                        "重命名 (F2)",
+                        RemoteToolbarAction::Rename,
+                        selected == 1 && !reconnecting,
+                        false,
+                    ))
+                    .child(toolbar_icon_button(
+                        view.clone(),
+                        "toolbar-delete",
+                        ToolbarGlyph::Delete,
+                        "删除 (Delete)",
+                        RemoteToolbarAction::Delete,
+                        selected >= 1 && !reconnecting,
+                        true,
+                    )),
+            )
             .child(
                 h_flex().flex_1().min_w_0().justify_end().child(
                     checkbox(

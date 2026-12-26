@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use russh_sftp::client::SftpSession;
 use russh_sftp::client::error::Error as SftpError;
-use russh_sftp::protocol::StatusCode;
+use russh_sftp::protocol::{OpenFlags, StatusCode};
 use tokio::sync::mpsc;
 
 use crate::config::ProfileId;
@@ -69,6 +69,13 @@ pub enum FsCommand {
         parent: String,
         name: String,
     },
+    /// Create an empty file under `parent`; taken names get a numeric suffix
+    /// (`<name> (2)`, …) and an existing file is never truncated.
+    CreateFile {
+        request_id: RequestId,
+        parent: String,
+        name: String,
+    },
     /// Rename `from` to `to` (both absolute remote paths in the same directory).
     Rename {
         request_id: RequestId,
@@ -107,6 +114,20 @@ pub enum FsEvent {
     },
     /// Folder creation failed; `requested_name` is the base name the UI asked for.
     FolderCreateFailed {
+        request_id: RequestId,
+        parent: String,
+        requested_name: String,
+        error: FsError,
+    },
+    /// Empty file created (with the final, possibly suffixed name).
+    FileCreated {
+        request_id: RequestId,
+        parent: String,
+        path: String,
+        name: String,
+    },
+    /// Empty file creation failed; `requested_name` is the base name the UI asked for.
+    FileCreateFailed {
         request_id: RequestId,
         parent: String,
         requested_name: String,
@@ -269,6 +290,20 @@ fn send_not_connected(
                 error,
             });
         }
+        FsCommand::CreateFile {
+            request_id,
+            parent,
+            name,
+        } => {
+            let error = error();
+            log_failure(log, "create_file", &parent, &error);
+            let _ = event_tx.send(FsEvent::FileCreateFailed {
+                request_id,
+                parent,
+                requested_name: name,
+                error,
+            });
+        }
         FsCommand::Rename {
             request_id,
             from,
@@ -372,6 +407,33 @@ async fn handle_command(
                 Err(error) => {
                     log_failure(&log, "create_folder", &parent, &error);
                     let _ = event_tx.send(FsEvent::FolderCreateFailed {
+                        request_id,
+                        parent,
+                        requested_name: name,
+                        error,
+                    });
+                }
+            }
+        }
+        FsCommand::CreateFile {
+            request_id,
+            parent,
+            name,
+        } => {
+            let parent = normalize_remote(&parent);
+            match create_file(&session, &parent, &name).await {
+                Ok((path, final_name)) => {
+                    record_event(&log, LogLevel::Info, "file_created", &[("path", &path)]);
+                    let _ = event_tx.send(FsEvent::FileCreated {
+                        request_id,
+                        parent,
+                        path,
+                        name: final_name,
+                    });
+                }
+                Err(error) => {
+                    log_failure(&log, "create_file", &parent, &error);
+                    let _ = event_tx.send(FsEvent::FileCreateFailed {
                         request_id,
                         parent,
                         requested_name: name,
@@ -510,6 +572,60 @@ async fn create_folder(
         let path = join_remote(&normalized_parent, &candidate);
         match session.sftp.create_dir(&path).await {
             Ok(()) => return Ok((path, candidate)),
+            Err(SftpError::Status(status)) if status.status_code == StatusCode::Failure => {
+                // OpenSSH reports an existing name as generic FAILURE; re-check
+                // and move on to the next suffix when it is a name clash.
+                if remote_exists(session, &path).await.unwrap_or(false) {
+                    continue;
+                }
+                return Err(FsError::from(SftpError::Status(status)));
+            }
+            Err(SftpError::Status(status)) if status.status_code == StatusCode::NoSuchFile => {
+                // Missing parent; report as-is.
+                return Err(FsError::from(SftpError::Status(status)));
+            }
+            Err(error) => return Err(FsError::from(error)),
+        }
+    }
+    Err(FsError::new(FsErrorKind::AlreadyExists))
+}
+
+/// Creates an empty file `parent/name`; if taken, tries `name (2)`, … and never
+/// truncates or opens an existing entry (CREATE | EXCLUDE).
+async fn create_file(
+    session: &FsSession,
+    parent: &str,
+    name: &str,
+) -> Result<(String, String), FsError> {
+    validate_entry_name(name)?;
+    let normalized_parent = normalize_remote(parent);
+    for attempt in 1..=10_000u32 {
+        let candidate = if attempt == 1 {
+            name.to_string()
+        } else {
+            format!("{name} ({attempt})")
+        };
+        let path = join_remote(&normalized_parent, &candidate);
+        // Servers report an existing file/directory differently on create
+        // (FAILURE, permission denied, …), so check existence up front and
+        // only rely on EXCLUDE to avoid racing with another creator.
+        if remote_exists(session, &path).await.unwrap_or(false) {
+            continue;
+        }
+        match session
+            .sftp
+            .open_with_flags(
+                &path,
+                OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
+            )
+            .await
+        {
+            Ok(file) => {
+                file.close()
+                    .await
+                    .map_err(|error| FsError::from(SftpError::from(error)))?;
+                return Ok((path, candidate));
+            }
             Err(SftpError::Status(status)) if status.status_code == StatusCode::Failure => {
                 // OpenSSH reports an existing name as generic FAILURE; re-check
                 // and move on to the next suffix when it is a name clash.

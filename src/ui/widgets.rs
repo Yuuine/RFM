@@ -124,6 +124,23 @@ pub fn icon_btn(
         .child(icon.size(px(icon_size)).text_color(rgb(color)))
 }
 
+/// Renders a two-colour glyph (main + accent SVG layers) as one sized box.
+pub fn layered_glyph(icon: &crate::assets::LayeredIcon, size: f32) -> Div {
+    div()
+        .relative()
+        .w(px(size))
+        .h(px(size))
+        .flex_shrink_0()
+        .child(icon.main.clone().size(px(size)))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .child(icon.accent.clone().size(px(size))),
+        )
+}
+
 /// Design checkbox: 13×13 rounded 3, #0067C0 with a white check when on,
 /// 1 px #C8C8C8 outline when off. Attach `.on_click(...)` to toggle.
 pub fn checkbox(id: impl Into<ElementId>, label: &'static str, checked: bool) -> Stateful<Div> {

@@ -15,9 +15,11 @@ use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::app::{AppShell, MenuAction, MenuKind};
-use crate::assets::ExtraIcon;
+use crate::assets::{ExtraIcon, menu_new_file, menu_new_folder};
 use crate::ui::palette::*;
+use crate::ui::remote::REMOTE_TOOLBAR_HEIGHT;
 use crate::ui::state::ToastKind;
+use crate::ui::tabs::TAB_BAR_HEIGHT;
 use crate::ui::widgets::*;
 
 impl AppShell {
@@ -115,10 +117,25 @@ impl AppShell {
             MenuKind::Pill => (200.0_f32, 85.0_f32),
             MenuKind::Profile(_) => (200.0, 149.0),
             MenuKind::FileRow { .. } => (212.0, 181.0),
-            MenuKind::Blank => (220.0, 149.0),
+            MenuKind::Blank => (220.0, 181.0),
+            MenuKind::ToolbarNew => (216.0, 74.0),
         };
-        let x = f32::from(menu.x).clamp(8.0, (f32::from(viewport.width) - width - 8.0).max(8.0));
-        let y = f32::from(menu.y).clamp(8.0, (f32::from(viewport.height) - height - 8.0).max(8.0));
+        let toolbar_new = menu.kind == MenuKind::ToolbarNew;
+        // The `新建 ▾` dropdown is anchored right below its toolbar button.
+        let (x, y) = if toolbar_new {
+            let x = NAV_WIDTH + 16.0;
+            let y = TAB_BAR_HEIGHT
+                + REMOTE_TOP_BAR_HEIGHT
+                + (REMOTE_TOOLBAR_HEIGHT - 32.0) / 2.0
+                + 32.0
+                + 4.0;
+            (x, y)
+        } else {
+            (
+                f32::from(menu.x).clamp(8.0, (f32::from(viewport.width) - width - 8.0).max(8.0)),
+                f32::from(menu.y).clamp(8.0, (f32::from(viewport.height) - height - 8.0).max(8.0)),
+            )
+        };
 
         let view_left = view.clone();
         let view_right = view.clone();
@@ -279,7 +296,41 @@ impl AppShell {
                     .into_any_element(),
                 );
             }
+            MenuKind::ToolbarNew => {
+                let can_create = self.active.ui.reconnect.is_none()
+                    && self.active.remote.pending_new_folder.is_none()
+                    && self.active.remote.pending_new_file.is_none();
+                let highlight = menu.highlight;
+                children.push(
+                    new_menu_item(
+                        &view,
+                        "new-folder",
+                        MenuAction::NewFolder,
+                        "新建文件夹",
+                        menu_new_folder(can_create),
+                        can_create,
+                        Some("Ctrl+Shift+N"),
+                        can_create && highlight == 0,
+                    )
+                    .into_any_element(),
+                );
+                children.push(
+                    new_menu_item(
+                        &view,
+                        "new-file",
+                        MenuAction::NewFile,
+                        "新建文件",
+                        menu_new_file(can_create),
+                        can_create,
+                        None,
+                        can_create && highlight == 1,
+                    )
+                    .into_any_element(),
+                );
+            }
             MenuKind::Blank => {
+                let can_create = self.active.remote.pending_new_folder.is_none()
+                    && self.active.remote.pending_new_file.is_none();
                 children.push(
                     menu_item_full(
                         &view,
@@ -314,8 +365,21 @@ impl AppShell {
                         "新建文件夹",
                         Icon::new(ExtraIcon::FolderPlus),
                         false,
-                        self.active.remote.pending_new_folder.is_none(),
+                        can_create,
                         Some("Ctrl+Shift+N"),
+                    )
+                    .into_any_element(),
+                );
+                children.push(
+                    menu_item_full(
+                        &view,
+                        "blank-new-file",
+                        MenuAction::NewFile,
+                        "新建文件",
+                        Icon::new(ExtraIcon::FilePlus),
+                        false,
+                        can_create,
+                        None,
                     )
                     .into_any_element(),
                 );
@@ -337,16 +401,20 @@ impl AppShell {
         }
 
         let menu_box = v_flex()
-            .id("context-menu")
+            .id(if toolbar_new {
+                "new-menu"
+            } else {
+                "context-menu"
+            })
             .absolute()
             .left(px(x))
             .top(px(y))
             .w(px(width))
-            .py(px(6.))
+            .py(px(if toolbar_new { 4. } else { 6. }))
             .bg(rgb(WHITE))
             .border_1()
             .border_color(rgb(BORDER))
-            .rounded(px(8.))
+            .rounded(px(if toolbar_new { 6. } else { 8. }))
             .shadow_md()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -851,6 +919,68 @@ impl AppShell {
                 .into_any_element(),
         )
     }
+}
+
+/// One 32 px row of the toolbar `新建 ▾` dropdown (icon 16 + label 13,
+/// right-aligned 12 px shortcut; 4 px side margin, #F0F0F0 hover/highlight).
+#[allow(clippy::too_many_arguments)]
+fn new_menu_item(
+    view: &Entity<AppShell>,
+    key: &'static str,
+    action: MenuAction,
+    label: &'static str,
+    icon: crate::assets::LayeredIcon,
+    enabled: bool,
+    shortcut: Option<&'static str>,
+    highlighted: bool,
+) -> Stateful<Div> {
+    let color = if enabled { TEXT } else { TEXT_DISABLED };
+    let view = view.clone();
+    let mut row = h_flex()
+        .id(format!("new-menu-{key}"))
+        .h(px(32.))
+        .mx(px(4.))
+        .px(px(8.))
+        .gap(px(8.))
+        .items_center()
+        .rounded(px(4.))
+        .child(layered_glyph(&icon, 16.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .text_size(px(13.))
+                .text_color(rgb(color))
+                .whitespace_nowrap()
+                .child(label),
+        );
+    if let Some(shortcut) = shortcut {
+        row = row.child(
+            div()
+                .ml(px(10.))
+                .text_size(px(12.))
+                .text_color(rgb(if enabled { TEXT_MUTED } else { TEXT_DISABLED }))
+                .whitespace_nowrap()
+                .child(shortcut),
+        );
+    }
+    if enabled {
+        if highlighted {
+            row = row.bg(rgb(0xF0F0F0));
+        }
+        row = row
+            .occlude()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(0xF0F0F0)))
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_, window, cx| {
+                view.update(cx, |this, cx| this.on_menu_action(action, window, cx));
+            });
+    }
+    row
 }
 
 /// One 32 px context-menu row (icon 15 + label 14; danger rows in red).

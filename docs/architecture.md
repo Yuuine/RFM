@@ -88,7 +88,7 @@ flowchart TB
 | `src/app.rs` | 主窗口外壳（全局状态、标签列表、激活标签 slot 与事件处理） |
 | `src/theme.rs` | 主题预置与字体探测（避免启动时字体枚举开销） |
 | `src/launch.rs` | 数据目录解析、自动化场景启动 |
-| `src/assets.rs` | 图标等内嵌资源 |
+| `src/assets.rs`、`src/icons/` | 内嵌图标资源与双色工具栏 SVG 模板（`{main}`/`{accent}` 占位；GPUI svg 单色渲染，按主笔画/强调拆成两层叠加）；图标取自 Tabler Icons（MIT）与 Bootstrap Icons（MIT），来源与许可见 `src/icons/README.md` |
 | `src/logging.rs` | 日志（`%LOCALAPPDATA%\RemoteFileManager\logs\app.log`；轮转、panic 记录、`crash.json`） |
 | `src/crash_guard.rs` | 看守进程等待/报告/启动与崩溃页动作（`--crash-guard <pid>`） |
 | `src/config/` | `paths.rs`、`profile.rs`、`store.rs`、`settings.rs`：`profiles.json` 与 `settings.json` 读写 |
@@ -122,7 +122,7 @@ flowchart TB
 ### 3.3 通信约定
 
 - **方向**：命令入（UI → 后台，非阻塞 `send`），事件出（后台 → UI，`try_recv_event`）；UI 的 25 ms 定时器遍历**所有标签** drain 各自的 `ssh` / `sftp` 事件并折叠进对应槽。后台标签处理事件时禁止抢占焦点（`AppShell::background_poll` 抑制 `focus_root`），其待处理焦点标志与主机指纹提示保留到该标签被激活时再消费。按子系统划分 `Command`/`Event`（`ssh`、`sftp`、`transfer`），不引入全局事件总线。
-- **请求-响应**：请求带 `request_id: u64`（`FsCommand::{Attach, Detach, ListDir, CreateFolder, Rename, Delete}` ↔ `FsEvent::{Listed, ListFailed, FolderCreated, FolderCreateFailed, Renamed, RenameFailed, DeleteItem, DeleteFinished}`）；UI 按 `request_id` 丢弃过期结果，解决快速连续导航的竞态。
+- **请求-响应**：请求带 `request_id: u64`（`FsCommand::{Attach, Detach, ListDir, CreateFolder, CreateFile, Rename, Delete}` ↔ `FsEvent::{Listed, ListFailed, FolderCreated, FolderCreateFailed, FileCreated, FileCreateFailed, Renamed, RenameFailed, DeleteItem, DeleteFinished}`）；UI 按 `request_id` 丢弃过期结果，解决快速连续导航的竞态。
 - **用户决策流程**：后台发带 `id` 的 `Prompt` 事件，UI 发带同一 `id` 的回复命令（主机指纹；传输同名冲突由 `TransferService` 在快照中暴露 `pending_conflict`，UI 发 `ResolveConflict { root_id, item_id, choice, apply_to_all }`）；取消/超时语义随事件定义。
 - **进度**：传输进度变化在 worker 内合并，快照节流至约 10 次/秒（100 ms）；速度约 0.5 s 采样（~1 s 滑窗），状态栏总速度由快照中 Running 根任务速度求和。
 - **错误模型**：统一为"稳定分类 `kind()` + 阶段 `stage()` + 中文 `user_message()`"（现有 `ConnectError` 模式推广到 Fs/Transfer 错误）；日志记录分类与安全上下文，不记录凭据。
@@ -175,6 +175,7 @@ flowchart TB
 - **可见行与选区**：条目按"文件夹（含指向目录的符号链接）优先 → 排序列方向（名称升/降序，其余列升/降序）→ 同值按名称升序"排序；隐藏文件与过滤只影响可见行；选区限定为可见条目，过滤/刷新/删除后自动剔除不可见项。
 - **列宽拖拽**：表头每个列表头右侧有 6 px 拖拽柄（位于单元格内右侧，热区不越出单元格）；释放时若宽度变化则立即写入 `settings.json`。
 - **新建文件夹**：`CreateFolder` 在服务端从 `新建文件夹` 起尝试，若已存在则依次尝试 `新建文件夹 (2)`、`(3)`…（OpenSSH 对已存在目录返回通用 `FAILURE`，服务端重新 `stat` 确认冲突后换名）；成功后 UI 插入占位行（大小/时间/权限未知，待刷新补齐）并立即进入行内命名；Esc 仅退出命名并保留已创建的文件夹，改名确认走 `Rename`。
+- **新建文件**：`CreateFile` 在服务端从 `新建文件` 起尝试，若已存在（文件或目录）则依次尝试 `新建文件 (2)`、`(3)`…；创建前先 `try_exists` 并额外使用 `CREATE | EXCLUDE | WRITE` 打开（不截断既有文件、不与并发创建竞争），关闭句柄即 0 字节文件；成功后 UI 插入占位行（类型 文件、大小 0 B，时间/权限待刷新补齐）并立即进入行内命名；Esc 仅退出命名并保留已创建的空文件，改名确认走 `Rename`。工具栏「新建 ▾」下拉与列表空白处右键均可触发。
 - **重命名**：行内编辑；校验名称（非空、不含 `/`、不为 `.`/`..`）；服务端在 `rename` 前检查目标是否存在并返回 `AlreadyExists`；成功后原地更新行、选区与锚点；失败原因显示在行内输入框下方，Esc 取消恢复原名。
 - **删除**：确认框列出条目；确认后为每一项发独立 `Delete` 请求并以 `DeleteItem` 逐项回报：成功立即从列表与选区移除并计数，失败项保留在列表中并记录原因，`DeleteFinished` 汇总后以一条错误 Toast 列出失败项与原因（部分失败不阻塞成功项）。删除期间对应行显示进行态。
 - **原生对话框**：上传文件/文件夹、下载目录选择均通过后台线程 `rfd`（主线程 `set_parent`）完成，结果经 channel 回 UI；期间工具栏操作禁用，结果绑定发起标签（切换标签后旧结果被忽略并清理其 pending 标志）；上传以当前远程目录为目标入队并展开共享抽屉的传输页；下载目录写入 `last_download_dir`，对选中项逐个入队；「下载到「下载」文件夹」直接使用 `USERPROFILE\Downloads`。
@@ -187,7 +188,7 @@ flowchart TB
 - **切换清理**：切换前关闭当前标签的菜单、删除确认、连接对话框（不取消其在途连接）并取消行内/路径编辑，随后交换槽并把焦点交还根节点；目标标签的待聚焦标志（如主机指纹模态框）在其渲染时消费。
 - **新建标签**：`+` / `Ctrl+T` 由 `new_tab_following_active` 处理：先记录激活标签的已连接会话所属 `profile_id`，创建并激活新标签后按首页「连接」同一流程重新连接（有已保存凭据直连；缺少已保存密码时打开预填连接对话框）；连接成功后 `begin_remote_session` 以 `session.home_dir` 打开该服务的用户主目录。激活标签为首页或连接中时，`followed_profile` 返回 `None`，新标签为普通首页标签；胶囊「新建连接…」与自动化场景仍调用 `new_tab` 创建空白首页标签。
 - **关闭/退出**：关闭标签先发送断开并丢弃服务（worker 随通道关闭退出）；关闭最后一个标签关闭窗口；`AppShell::drop` 与退出计时器对全部标签发送尽力断开。
-- **自动化**：`--automation-scenario tabs` 生成「首页 + linux-lab 已连接（激活）+ prod-web 连接中」三个标签；`transfer-panel` 在已连接远程视图上展开共享抽屉的传输页并注入确定性 demo 任务；`transfer-conflict` 注入同名冲突对话框；`log-console` 回归共享抽屉日志页（含筛选/仅错误/复制/「日志 ∨」收起入口）。
+- **自动化**：`--automation-scenario tabs` 生成「首页 + linux-lab 已连接（激活）+ prod-web 连接中」三个标签；`transfer-panel` 在已连接远程视图上展开共享抽屉的传输页并注入确定性 demo 任务；`transfer-conflict` 注入同名冲突对话框；`log-console` 回归共享抽屉日志页（含筛选/仅错误/复制/「日志 ∨」收起入口）；`new-menu` 在已连接远程视图（选中 2 项）展开工具栏「新建 ▾」下拉菜单。
 
 ## 5. 崩溃恢复与启动恢复
 
@@ -217,7 +218,7 @@ flowchart TB
 - **格式**：`<RFC3339 UTC> [级别] [模块] 消息`，级别 `ERROR / WARN / INFO / DEBUG`；应用事件消息统一为原始结构化行 `event=<名称> key=value ...`（由 `raw_event()` 生成；值含空白、`=`、引号或反斜杠时用双引号包裹并转义），便于 grep 且无需为每条事件编写中文文案（如 `[ERROR] [connect] event=failed host=192.0.2.10:22 stage=connecting kind=connection_refused`）。错误事件只记录 `kind` / `stage` 等稳定字段；中文 `user_message()` 仅用于 Toast / 对话框，不写入日志。
 - **级别**：`LogLevel` 顺序 `Error < Warn < Info < Debug`，文件与日志台均使用英文标记（`ERROR/WARN/INFO/DEBUG`），日志台按等级着色。
 - **级别与开关**：默认记录 `INFO` 及以上应用事件与 `WARN`/`ERROR` 第三方库日志；设置 `RFM_LOG=debug` 后，`AppLog` 额外接收 `DEBUG` 应用事件，`log` 桥接器把 `russh` / `russh-sftp` 的级别上限提高到 `DEBUG`（含 `INFO`，不含 `TRACE`）。错误始终记录；`DEBUG` 过滤在 `AppLog::log` / `record` 内统一执行。
-- **记录范围**：启动（版本）；连接生命周期（`connecting` / `connected` / `failed` / `disconnected`）；自动重连（`reconnect_started` / `reconnect_attempt` / `reconnect_failed` / `reconnect_wait` / `reconnected` / `reconnect_stopped`；唤醒探测 `wake_probe result=ok|failed`；看守拉起失败 `crash_guard_spawn_failed`）；主机指纹事件（`matched` / `unknown_prompt` / `trusted_saved` / `unknown_cancelled` / `changed_prompt` / `changed_accepted` / `changed_rejected` / `store_error` / `lookup_error`）；目录读取与文件操作（`op_failed`、`folder_created`、`renamed`、`delete_finished`）的成功与失败；配置损坏备份（`config_recovered file=... backup=...`）；传输任务生命周期（`transfer_queued` / `transfer_started` / `transfer_finished` / `transfer_failed` / `transfer_retry` / `transfer_resumed` / `transfer_source_changed` / `transfer_conflict` / `transfer_cancelled` / `transfer_waiting_reconnect` / `transfer_channel_opened` / `transfer_channel_failed` / `transfer_drop`，`transfer_child_started` 为 DEBUG）；panic 记录 `[ERROR] [panic] event=panic kind=unexpected_error location=... thread=... message=... backtrace=...`。
+- **记录范围**：启动（版本）；连接生命周期（`connecting` / `connected` / `failed` / `disconnected`）；自动重连（`reconnect_started` / `reconnect_attempt` / `reconnect_failed` / `reconnect_wait` / `reconnected` / `reconnect_stopped`；唤醒探测 `wake_probe result=ok|failed`；看守拉起失败 `crash_guard_spawn_failed`）；主机指纹事件（`matched` / `unknown_prompt` / `trusted_saved` / `unknown_cancelled` / `changed_prompt` / `changed_accepted` / `changed_rejected` / `store_error` / `lookup_error`）；目录读取与文件操作（`op_failed`、`folder_created`、`file_created`、`renamed`、`delete_finished`）的成功与失败；配置损坏备份（`config_recovered file=... backup=...`）；传输任务生命周期（`transfer_queued` / `transfer_started` / `transfer_finished` / `transfer_failed` / `transfer_retry` / `transfer_resumed` / `transfer_source_changed` / `transfer_conflict` / `transfer_cancelled` / `transfer_waiting_reconnect` / `transfer_channel_opened` / `transfer_channel_failed` / `transfer_drop`，`transfer_child_started` 为 DEBUG）；panic 记录 `[ERROR] [panic] event=panic kind=unexpected_error location=... thread=... message=... backtrace=...`。
 - **写入路径与来源边界**：
   - `AppLog::record(level, module, message)`：写文件并追加到日志台内存缓冲。用于应用层原始事件，由 SSH 引擎、SFTP 服务和 `AppShell` 在事件源头直接记录（UI 层不再拼中文日志）。
   - `AppLog::log(level, module, message)`：只写文件，不进入日志台。用于第三方库原始日志的 `log` crate 桥接器：仅接收 target 为 `russh` / `russh::*` / `russh_sftp` / `russh_sftp::*` 的记录，模块名使用 target，默认上限 `Warn`，`RFM_LOG=debug` 时上限 `Debug`；即使开启 debug 也不会挤占日志台的 500 条缓冲。
@@ -246,6 +247,7 @@ flowchart TB
 | `windows` | 0.101（按需） | MIT OR Apache-2.0 | P1 OLE 拖出等原生能力，当前未引入 |
 
 - 许可策略：仅允许 MIT / Apache-2.0 / BSD 类宽松许可；禁止引入 GPL/AGPL（除非单独决策）。
+- 图标来源：通用界面图标由 GPUI Kit 内置的 Lucide 图标集提供（ISC，随 gpui-kit 依赖内嵌）；`src/icons/` 双色工具栏图标取自 Tabler Icons（MIT，5 个 20 px 工具栏图标）与 Bootstrap Icons（MIT，新建按钮与下拉菜单 16–18 px 图标），路径数据未改动，仅拆分颜色层，详见 `src/icons/README.md`。
 - 安全审计：`cargo audit`（运维缓存可用 `--no-fetch`）当前 0 漏洞；存在 5 条来自 GPUI 依赖树的 unmaintained 提示（`paste`、`ttf-parser`、`zbus_names`、`zvariant`、`zvariant_derive`），已评估接受。
 - `rsa 0.10.0` 已修复 RUSTSEC-2023-0071（计时侧信道），无需规避 `key-rsa` 特性。
 
@@ -275,7 +277,7 @@ flowchart TB
 - `rust-toolchain.toml`：`channel = "1.100.1"`，`components = ["rustfmt", "clippy"]`。
 - `.cargo/config.toml`：`[target.x86_64-pc-windows-msvc] rustflags = ["-C", "target-feature=+crt-static"]`。
 - `[profile.release]`：`strip = "symbols"`、`lto = "thin"`、`codegen-units = 1`（保持默认 `opt-level = 3` 与 `panic = "unwind"`，不做激进压榨；单 exe ≤ 25 MiB）。
-- 自动化/测试专用 CLI：`--data-dir <DIR>`（或 `RFM_DATA_DIR`）、`--memory-credentials`、`--automation-scenario <NAME>`（含 `reconnecting` / `reconnect-failed` / `startup-recovery` / `crash-error`）、`--exit-after-ms <MS>`；另有 `--version`、`--help`；内部看守模式 `--crash-guard <pid> [原始参数...]`（不出现在帮助与正常界面）。
+- 自动化/测试专用 CLI：`--data-dir <DIR>`（或 `RFM_DATA_DIR`）、`--memory-credentials`、`--automation-scenario <NAME>`（含 `reconnecting` / `reconnect-failed` / `startup-recovery` / `crash-error` / `new-menu`）、`--exit-after-ms <MS>`；另有 `--version`、`--help`；内部看守模式 `--crash-guard <pid> [原始参数...]`（不出现在帮助与正常界面）。
 
 ## 10. 版本锁定与依赖策略
 

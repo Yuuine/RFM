@@ -294,6 +294,116 @@ async fn creates_folders_and_auto_numbers_duplicates() {
 }
 
 #[tokio::test]
+async fn creates_empty_files_without_truncating_and_auto_numbers_duplicates() {
+    let mut ctx = setup("touch").await;
+    ctx.fs.send(FsCommand::CreateFile {
+        request_id: 30,
+        parent: "/docs".to_string(),
+        name: "新建文件".to_string(),
+    });
+    assert_eq!(
+        recv_fs(&mut ctx.fs).await,
+        FsEvent::FileCreated {
+            request_id: 30,
+            parent: "/docs".to_string(),
+            path: "/docs/新建文件".to_string(),
+            name: "新建文件".to_string(),
+        }
+    );
+    let created = ctx.local("/docs/新建文件");
+    assert!(created.is_file());
+    assert_eq!(std::fs::metadata(&created).unwrap().len(), 0);
+
+    ctx.fs.send(FsCommand::CreateFile {
+        request_id: 31,
+        parent: "/docs".to_string(),
+        name: "新建文件".to_string(),
+    });
+    assert_eq!(
+        recv_fs(&mut ctx.fs).await,
+        FsEvent::FileCreated {
+            request_id: 31,
+            parent: "/docs".to_string(),
+            path: "/docs/新建文件 (2)".to_string(),
+            name: "新建文件 (2)".to_string(),
+        }
+    );
+    assert!(ctx.local("/docs/新建文件 (2)").is_file());
+
+    // An existing non-empty file is never truncated; a suffixed sibling is created instead.
+    ctx.fs.send(FsCommand::CreateFile {
+        request_id: 32,
+        parent: "/docs".to_string(),
+        name: "readme.txt".to_string(),
+    });
+    assert_eq!(
+        recv_fs(&mut ctx.fs).await,
+        FsEvent::FileCreated {
+            request_id: 32,
+            parent: "/docs".to_string(),
+            path: "/docs/readme.txt (2)".to_string(),
+            name: "readme.txt (2)".to_string(),
+        }
+    );
+    assert_eq!(
+        std::fs::read(ctx.local("/docs/readme.txt")).unwrap(),
+        b"hello"
+    );
+    assert_eq!(
+        std::fs::metadata(ctx.local("/docs/readme.txt (2)"))
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // An existing directory with the same name is skipped as well.
+    ctx.fs.send(FsCommand::CreateFile {
+        request_id: 33,
+        parent: "/docs".to_string(),
+        name: "sub".to_string(),
+    });
+    assert_eq!(
+        recv_fs(&mut ctx.fs).await,
+        FsEvent::FileCreated {
+            request_id: 33,
+            parent: "/docs".to_string(),
+            path: "/docs/sub (2)".to_string(),
+            name: "sub (2)".to_string(),
+        }
+    );
+    assert!(ctx.local("/docs/sub").is_dir());
+
+    ctx.fs.send(FsCommand::CreateFile {
+        request_id: 34,
+        parent: "/docs".to_string(),
+        name: "bad/name".to_string(),
+    });
+    let FsEvent::FileCreateFailed {
+        request_id,
+        requested_name,
+        error,
+        ..
+    } = recv_fs(&mut ctx.fs).await
+    else {
+        panic!("expected FileCreateFailed");
+    };
+    assert_eq!(request_id, 34);
+    assert_eq!(requested_name, "bad/name");
+    assert_eq!(error.kind(), FsErrorKind::InvalidName);
+
+    ctx.fs.send(FsCommand::CreateFile {
+        request_id: 35,
+        parent: "/missing".to_string(),
+        name: "x".to_string(),
+    });
+    let FsEvent::FileCreateFailed { error, .. } = recv_fs(&mut ctx.fs).await else {
+        panic!("expected FileCreateFailed");
+    };
+    assert_eq!(error.kind(), FsErrorKind::NotFound);
+    ctx.shutdown().await;
+}
+
+#[tokio::test]
 async fn renames_and_rejects_conflicts() {
     let mut ctx = setup("rename").await;
     ctx.fs.send(FsCommand::Rename {
@@ -449,6 +559,16 @@ async fn operations_without_session_fail_fast_and_detach_clears_session() {
     });
     let FsEvent::FolderCreateFailed { error, .. } = recv_fs(&mut fs).await else {
         panic!("expected FolderCreateFailed");
+    };
+    assert_eq!(error.kind(), FsErrorKind::NotConnected);
+
+    fs.send(FsCommand::CreateFile {
+        request_id: 44,
+        parent: "/".to_string(),
+        name: "x".to_string(),
+    });
+    let FsEvent::FileCreateFailed { error, .. } = recv_fs(&mut fs).await else {
+        panic!("expected FileCreateFailed");
     };
     assert_eq!(error.kind(), FsErrorKind::NotConnected);
 

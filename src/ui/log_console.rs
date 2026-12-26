@@ -600,7 +600,7 @@ impl AppShell {
         }
     }
 
-    /// Global bottom status bar shown on every screen (28 px). Collapsed it
+    /// Global bottom status bar shown on every screen (24 px). Collapsed it
     /// shows transfer speed (value only), the summary and `日志 ∧`; while the
     /// shared drawer is open it is pushed above the drawer and doubles as its
     /// single-row header with fixed-width action/switch/copy slots, speed,

@@ -97,6 +97,8 @@ impl Column {
 pub enum InlineEditKind {
     /// Naming a freshly created folder (Esc keeps the folder).
     NewFolder,
+    /// Naming a freshly created empty file (Esc keeps the file).
+    NewFile,
     /// Renaming an existing entry (F2 / menu).
     Rename,
 }
@@ -189,6 +191,8 @@ pub struct RemoteBrowser {
     pub pending_list: Option<PendingList>,
     /// Request id of the in-flight "新建文件夹" creation.
     pub pending_new_folder: Option<RequestId>,
+    /// Request id of the in-flight "新建文件" creation.
+    pub pending_new_file: Option<RequestId>,
     /// Request id of the in-flight delete operation.
     pub pending_delete: Option<RequestId>,
     /// Top-level paths submitted for deletion.
@@ -229,6 +233,7 @@ impl RemoteBrowser {
             deleting: BTreeSet::new(),
             pending_list: None,
             pending_new_folder: None,
+            pending_new_file: None,
             pending_delete: None,
             delete_paths: Vec::new(),
             delete_failures: Vec::new(),
@@ -647,11 +652,27 @@ impl RemoteBrowser {
     /// Adds a freshly created folder placeholder row (metadata arrives on
     /// the next refresh) and returns its index in the visible rows.
     pub fn add_created_folder(&mut self, path: &str, name: &str) -> usize {
+        self.add_created_entry(path, name, EntryKind::Directory, None)
+    }
+
+    /// Adds a freshly created empty file placeholder row (size 0 B; mtime and
+    /// permissions are filled in on the next refresh) and returns its index.
+    pub fn add_created_file(&mut self, path: &str, name: &str) -> usize {
+        self.add_created_entry(path, name, EntryKind::File, Some(0))
+    }
+
+    fn add_created_entry(
+        &mut self,
+        path: &str,
+        name: &str,
+        kind: EntryKind,
+        size: Option<u64>,
+    ) -> usize {
         let entry = FsEntry {
             name: name.to_string(),
             path: path.to_string(),
-            kind: EntryKind::Directory,
-            size: None,
+            kind,
+            size,
             modified: None,
             mode: None,
             symlink_target: None,
@@ -1368,6 +1389,22 @@ mod tests {
         assert_eq!(b.visible_index_of("/data/a"), None);
         assert!(b.selection.contains("/data/z"));
         assert_eq!(b.anchor.as_deref(), Some("/data/z"));
+    }
+
+    #[test]
+    fn created_file_placeholder_shows_zero_bytes_and_is_a_file() {
+        let mut b = browser();
+        listed(&mut b, vec![entry("a", EntryKind::File, None, None)]);
+        let index = b.add_created_file("/home/user/新建文件", "新建文件");
+        assert_eq!(b.visible_index_of("/home/user/新建文件"), Some(index));
+        let row = b.row_at(index).unwrap();
+        assert_eq!(row.name, "新建文件");
+        assert_eq!(row.kind, EntryKind::File);
+        assert_eq!(row.size, Some(0));
+        assert_eq!(format_entry_size(row), "0 B");
+        assert_eq!(row.kind.label(), "文件");
+        assert_eq!(format_entry_mode(row), "—");
+        assert_eq!(row.modified, None);
     }
 
     #[test]

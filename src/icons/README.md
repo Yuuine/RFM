@@ -1,0 +1,73 @@
+# 内嵌 SVG 图标来源
+
+`src/icons/` 下的模板全部取自官方开源图标库，路径数据逐字保留；为适配
+GPUI SVG 单色着色与 RFM 的双色工具栏风格，仅把颜色替换为 `{main}` / `{accent}`
+占位符（由 `src/assets.rs` 拆成两层叠加），未改动任何几何形状。
+
+| 文件 | 源图标 | 图标库 | 官方源文件 | 许可 | 分层 |
+|---|---|---|---|---|---|
+| `toolbar-upload-file.svg` | `upload` (outline) | Tabler Icons | https://github.com/tabler/tabler-icons/blob/main/icons/outline/upload.svg | MIT | `{main}` 托盘，`{accent}` 箭头 |
+| `toolbar-upload-folder.svg` | `folder-up` (outline) | Tabler Icons | https://github.com/tabler/tabler-icons/blob/main/icons/outline/folder-up.svg | MIT | `{main}` 文件夹，`{accent}` 箭头 |
+| `toolbar-download.svg` | `download` (outline) | Tabler Icons | https://github.com/tabler/tabler-icons/blob/main/icons/outline/download.svg | MIT | `{main}` 托盘，`{accent}` 箭头 |
+| `toolbar-rename.svg` | `pencil` (outline) | Tabler Icons | https://github.com/tabler/tabler-icons/blob/main/icons/outline/pencil.svg | MIT | `{main}` 笔身，`{accent}` 笔帽线 |
+| `toolbar-delete.svg` | `trash` (outline) | Tabler Icons | https://github.com/tabler/tabler-icons/blob/main/icons/outline/trash.svg | MIT | `{main}` 桶身/盖/提手，`{accent}` 两条内线 |
+| `plus-circle.svg` | `plus-circle` | Bootstrap Icons | https://icons.getbootstrap.com/icons/plus-circle/ | MIT | 单色 |
+| `chevron-down.svg` | `chevron-down` | Bootstrap Icons | https://icons.getbootstrap.com/icons/chevron-down/ | MIT | 单色 |
+| `menu-new-folder.svg` | `folder-plus` | Bootstrap Icons | https://icons.getbootstrap.com/icons/folder-plus/ | MIT | `{main}` 文件夹，`{accent}` 加号 |
+| `menu-new-file.svg` | `file-earmark-plus` | Bootstrap Icons | https://icons.getbootstrap.com/icons/file-earmark-plus/ | MIT | `{main}` 文件，`{accent}` 加号 |
+
+选型说明：
+
+- 工具栏 5 个 20 px 图标用 **Tabler Icons**（MIT）：与项目已用的 Lucide 图标同为 24 网格、
+  2 px 圆头描边，风格与右键菜单/顶栏一致；其中 `folder-up` 带居中的上传箭头。
+- 新建按钮与下拉菜单的 16–18 px 小图标用 **Bootstrap Icons**（MIT）：原生 16 网格，
+  在该尺寸下更清晰；其填充轮廓与线框视觉重量接近。
+- 也评估了 Lucide（ISC）、Phosphor（MIT）、Fluent System Icons（MIT）：Bootstrap Icons
+  缺少「上传文件夹」图标且全部为 16 网格填充形，Tabler/Lucide 的文件夹上传图标更贴合工具栏；
+  Fluent 仅少数图标有双色变体，Phosphor 双色为半透明底填充，与设计稿的双色线条不同。
+
+## 许可文本
+
+### Tabler Icons — MIT
+
+Copyright (c) 2020-2026 Paweł Kuna
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+### Bootstrap Icons — MIT
+
+Copyright (c) 2019-2024 The Bootstrap Authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

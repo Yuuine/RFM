@@ -80,5 +80,5 @@ pub const WINDOW_HEIGHT: f32 = 720.0;
 pub const REMOTE_TOP_BAR_HEIGHT: f32 = 48.0;
 /// Remote view left navigation width (设计规范: 导航栏 208).
 pub const NAV_WIDTH: f32 = 208.0;
-/// Status bar height (设计规范: 状态栏 28).
-pub const STATUS_BAR_HEIGHT: f32 = 28.0;
+/// Status bar height (设计规范: 状态栏 24).
+pub const STATUS_BAR_HEIGHT: f32 = 24.0;

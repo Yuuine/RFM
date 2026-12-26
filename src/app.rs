@@ -207,6 +207,8 @@ pub(crate) enum MenuKind {
     FileRow { path: String },
     /// Empty area of the remote list.
     Blank,
+    /// Dropdown opened by the remote toolbar's `新建 ▾` button.
+    ToolbarNew,
 }
 
 /// Open context menu (window-space anchor, clamped when rendered).
@@ -215,6 +217,9 @@ pub(crate) struct OpenMenu {
     pub(crate) kind: MenuKind,
     pub(crate) x: Pixels,
     pub(crate) y: Pixels,
+    /// Keyboard-highlighted row for menu kinds that support arrow navigation
+    /// (currently only [`MenuKind::ToolbarNew`]).
+    pub(crate) highlight: usize,
 }
 
 /// Actions offered by the context menus.
@@ -246,8 +251,10 @@ pub(crate) enum MenuAction {
     UploadFile,
     /// Remote list blank area: upload a folder.
     UploadFolder,
-    /// Remote list blank area: create a new folder.
+    /// Remote list blank area / toolbar `新建 ▾`: create a new folder.
     NewFolder,
+    /// Toolbar `新建 ▾` / blank area: create a new empty file.
+    NewFile,
     /// Remote list blank area: refresh the directory.
     RefreshRemote,
 }
@@ -970,6 +977,7 @@ impl AppShell {
             kind: MenuKind::Profile(profile_id),
             x,
             y,
+            highlight: 0,
         });
         cx.notify();
     }
@@ -987,6 +995,7 @@ impl AppShell {
             kind: MenuKind::Pill,
             x,
             y,
+            highlight: 0,
         });
         cx.notify();
     }
@@ -1051,8 +1060,11 @@ impl AppShell {
             (MenuAction::UploadFolder, MenuKind::Blank) => {
                 self.on_remote_toolbar(RemoteToolbarAction::UploadFolder, window, cx);
             }
-            (MenuAction::NewFolder, MenuKind::Blank) => {
+            (MenuAction::NewFolder, MenuKind::Blank | MenuKind::ToolbarNew) => {
                 self.start_new_folder(window, cx);
+            }
+            (MenuAction::NewFile, MenuKind::Blank | MenuKind::ToolbarNew) => {
+                self.start_new_file(window, cx);
             }
             (MenuAction::RefreshRemote, MenuKind::Blank) => {
                 self.remote_refresh(window, cx);
@@ -1153,6 +1165,10 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.handle_new_menu_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.on_tab_shortcut(event, window, cx) {
             cx.stop_propagation();
             return;
@@ -1372,6 +1388,25 @@ impl AppShell {
                 self.apply_connected_scenario(window, cx);
                 self.active.remote.clear_selection();
                 self.open_blank_menu(px(420.), px(400.), window, cx);
+            }
+            AutomationScenario::NewMenu => {
+                self.apply_connected_scenario(window, cx);
+                // Select two rows like design 02 so download/delete are enabled.
+                for path in [
+                    "/home/user/project/notes.md",
+                    "/home/user/project/train.log",
+                ] {
+                    if self
+                        .active
+                        .remote
+                        .entries
+                        .iter()
+                        .any(|entry| entry.path == path)
+                    {
+                        self.active.remote.selection.insert(path.to_string());
+                    }
+                }
+                self.toggle_new_menu(window, cx);
             }
             AutomationScenario::Tabs => {
                 // Tab order: 首页 (initial tab), linux-lab (connected), prod-web
