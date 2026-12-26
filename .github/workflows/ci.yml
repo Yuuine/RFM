@@ -10,8 +10,9 @@ permissions:
 
 jobs:
   app:
-    name: App (rfm - fmt, clippy, test, release, standalone exe, audit)
+    name: App (quality, unit modules, release, e2e, exe audit)
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -38,14 +39,23 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 
-      - name: Test
-        run: cargo test --locked
+      # Module-level unit tests: config, credentials, ssh, sftp, transfer,
+      # ui, runtime and cli. One PASS/FAIL line per module.
+      - name: Unit tests (by module)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-modules.ps1
 
       # +crt-static comes from .cargo/config.toml.
       - name: Build (release)
         run: cargo build --release --locked
 
-      # Release gate: 0 non-system imports, 0 sibling DLLs.
+      # Module-level E2E smoke: cli, config, connection, remote, transfer,
+      # shell and stability, driven through the real release exe.
+      - name: E2E smoke (by module)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e-modules.ps1 -Exe target\release\RFM.exe
+
+      # Release gate: 0 non-system imports, 0 sibling DLLs, GUI subsystem.
       - name: Standalone exe audit
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-exe.ps1 -Exe target\release\RFM.exe
