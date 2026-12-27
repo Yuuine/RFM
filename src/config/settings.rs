@@ -133,19 +133,23 @@ impl SortColumn {
 }
 
 /// Sorting column and direction.
+///
+/// Three header-click states are represented here: `column: None` is the
+/// default Windows ordering (no column selected, no indicator), while
+/// `Some(column)` is ascending or descending.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SortPreference {
-    /// Active sorting column.
-    pub column: SortColumn,
-    /// `true` = ascending, `false` = descending.
+    /// Active sorting column; `None` = default Windows ordering.
+    pub column: Option<SortColumn>,
+    /// `true` = ascending, `false` = descending (ignored when `column` is `None`).
     pub ascending: bool,
 }
 
 impl Default for SortPreference {
     fn default() -> Self {
         Self {
-            column: SortColumn::Name,
+            column: None,
             ascending: true,
         }
     }
@@ -610,6 +614,10 @@ mod tests {
         assert_eq!(settings.version, SETTINGS_FORMAT_VERSION);
         assert!(settings.show_hidden, "hidden files are shown by default");
         assert_eq!(settings.sort, SortPreference::default());
+        assert_eq!(
+            settings.sort.column, None,
+            "no sort column is selected by default"
+        );
         assert_eq!(settings.column_widths, ColumnWidths::default());
         assert_eq!(settings.last_download_dir, None);
         assert!(!dir.path().exists());
@@ -624,14 +632,14 @@ mod tests {
             .update(|settings| {
                 settings.show_hidden = false;
                 settings.sort = SortPreference {
-                    column: SortColumn::Size,
+                    column: Some(SortColumn::Size),
                     ascending: false,
                 };
                 settings.column_widths.name = 512.0;
                 settings.last_download_dir = Some(r"C:\Users\demo\Downloads".to_string());
             })
             .unwrap();
-        assert_eq!(store.settings().sort.column, SortColumn::Size);
+        assert_eq!(store.settings().sort.column, Some(SortColumn::Size));
         assert!(!store.settings().sort.ascending);
         assert!(!store.settings().show_hidden);
         // No temp file is left behind.
@@ -704,7 +712,7 @@ mod tests {
         assert!(notice.is_none());
         let settings = store.settings();
         assert!(!settings.show_hidden);
-        assert_eq!(settings.sort.column, SortColumn::Modified);
+        assert_eq!(settings.sort.column, Some(SortColumn::Modified));
         assert!(!settings.sort.ascending);
         let d = ColumnWidths::default();
         assert_eq!(settings.column_widths.name, d.name);

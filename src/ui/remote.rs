@@ -3061,7 +3061,7 @@ impl AppShell {
         for (index, column) in columns.into_iter().enumerate() {
             let width = column.width(&widths).max(24.);
             let sort_col = column.sort_column();
-            let active = sort_col == Some(sort.column);
+            let active = sort_col == sort.column;
             let align_right = column == Column::Size;
             let mut cell = h_flex()
                 .id(format!("file-col-{index}"))
