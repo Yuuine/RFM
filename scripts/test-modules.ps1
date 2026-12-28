@@ -13,6 +13,7 @@
     ssh          ssh::          auth, known_hosts, engine and service
     sftp         sftp::         entries, errors, paths and FsService
     transfer     transfer::     pipeline, speed and transfer state
+    update       update::       manifest, download/verify and install helpers
     ui           ui::, theme::  UI state, tabs, widgets and theme tokens
     runtime      logging::, launch::, crash_guard::
     cli          cli_tests::   CLI argument parsing and launch options
@@ -64,6 +65,12 @@ $catalog = [ordered]@{
         Runs = @(
             # `transfer::` also matches `ui::transfer::`; skip the UI tests here.
             @{ Target = '--bin'; TargetArgs = @('RFM'); Filter = 'transfer::'; Skip = 'ui::transfer::' }
+        )
+    }
+    update = [ordered]@{
+        Description = 'in-app update manifest, download and install helpers'
+        Runs = @(
+            @{ Target = '--bin'; TargetArgs = @('RFM'); Filter = 'update::' }
         )
     }
     ui = [ordered]@{

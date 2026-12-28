@@ -153,13 +153,17 @@ jobs:
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-exe.ps1 -Exe target\release\RFM.exe
 
+      - name: Generate update manifest
+        shell: pwsh
+        run: ./scripts/make-update-manifest.ps1 -Version $env:RELEASE_VERSION -Tag $env:RELEASE_TAG
+
       - name: Upload assets and publish GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           if (-not $env:RELEASE_TAG) { throw 'RELEASE_TAG is empty' }
-          gh release upload $env:RELEASE_TAG dist/RFM.exe dist/RFM-Setup.exe --clobber
+          gh release upload $env:RELEASE_TAG dist/RFM.exe dist/RFM-Setup.exe dist/latest.json --clobber
           if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
           gh release edit $env:RELEASE_TAG --draft=false --latest
           if ($LASTEXITCODE -ne 0) { throw "gh release edit failed with exit code $LASTEXITCODE" }

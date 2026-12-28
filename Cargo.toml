@@ -69,6 +69,10 @@ time = { version = "=0.3.55", features = ["local-offset"] }
 # already in Cargo.lock; bridged into app.log only.
 log = "=0.4.35"
 
+# SHA-256 for in-app update verification; exact version already in Cargo.lock
+# through russh/gpui dependencies.
+sha2 = "=0.11.3"
+
 [build-dependencies]
 # Embeds the application icon resource into the Windows executable.
 embed-resource = "=3.0.12"

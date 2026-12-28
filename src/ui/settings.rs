@@ -2,7 +2,7 @@
 //! title-bar gear button.
 //!
 //! Inside the page a left navigation column switches between categories
-//! (常规 / 外观 / 数据与日志 / 关于); the right content area hosts the cards
+//! (常规 / 外观 / 数据与日志 / 关于与更新); the right content area hosts the cards
 //! for the active category. All changes save immediately.
 
 use std::path::{Path, PathBuf};
@@ -26,7 +26,7 @@ pub(crate) enum SettingsSection {
     Appearance,
     /// Configuration and log folders with "open" actions.
     DataLogs,
-    /// Version and license information.
+    /// Version, license and software update information.
     About,
 }
 
@@ -44,7 +44,7 @@ fn open_folder(dir: &Path) {
 }
 
 /// Soft rounded icon tile used by settings rows.
-fn settings_icon_tile(icon: ExtraIcon) -> Div {
+pub(crate) fn settings_icon_tile(icon: ExtraIcon) -> Div {
     div()
         .size(px(34.))
         .flex()
@@ -250,7 +250,7 @@ impl AppShell {
                 "settings-nav-about",
                 SettingsSection::About,
                 ExtraIcon::Info,
-                "关于",
+                "关于与更新",
             ));
 
         // ---- right content --------------------------------------------------
@@ -411,42 +411,45 @@ impl AppShell {
                         )),
                 )
             }
-            SettingsSection::About => v_flex().child(Self::settings_header("关于")).child(
-                card("settings-card-about").mt(px(24.)).child(
-                    h_flex()
-                        .w_full()
-                        .min_h(px(72.))
-                        .py(px(14.))
-                        .px(px(20.))
-                        .items_center()
-                        .child(settings_icon_tile(ExtraIcon::Info))
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .ml(px(14.))
-                                .child(
-                                    div()
-                                        .text_size(px(14.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .line_height(px(20.))
-                                        .text_color(rgb(TEXT))
-                                        .child("RFM · Remote File Manager"),
-                                )
-                                .child(
-                                    div()
-                                        .mt(px(4.))
-                                        .text_size(px(13.))
-                                        .line_height(px(18.))
-                                        .text_color(rgb(TEXT_SECONDARY))
-                                        .child(format!(
-                                            "版本 {} · MIT OR Apache-2.0",
-                                            env!("CARGO_PKG_VERSION")
-                                        )),
-                                ),
-                        ),
-                ),
-            ),
+            SettingsSection::About => v_flex()
+                .child(Self::settings_header("关于与更新"))
+                .child(
+                    card("settings-card-about").mt(px(24.)).child(
+                        h_flex()
+                            .w_full()
+                            .min_h(px(72.))
+                            .py(px(14.))
+                            .px(px(20.))
+                            .items_center()
+                            .child(settings_icon_tile(ExtraIcon::Info))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .ml(px(14.))
+                                    .child(
+                                        div()
+                                            .text_size(px(14.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .line_height(px(20.))
+                                            .text_color(rgb(TEXT))
+                                            .child("RFM · Remote File Manager"),
+                                    )
+                                    .child(
+                                        div()
+                                            .mt(px(4.))
+                                            .text_size(px(13.))
+                                            .line_height(px(18.))
+                                            .text_color(rgb(TEXT_SECONDARY))
+                                            .child(format!(
+                                                "版本 {} · MIT OR Apache-2.0",
+                                                env!("CARGO_PKG_VERSION")
+                                            )),
+                                    ),
+                            ),
+                    ),
+                )
+                .child(self.render_settings_update_card(&view).mt(px(16.))),
         };
 
         let content_area = v_flex()

@@ -317,6 +317,18 @@ pub struct AppShell {
     pub(crate) crash_view: Option<Entity<CrashView>>,
     /// Selected category on the settings tab page.
     pub(crate) settings_section: crate::ui::settings::SettingsSection,
+    /// In-app update state (global across tabs; shown in Settings → 关于与更新).
+    pub(crate) update_state: crate::update::UpdateState,
+    /// Whether the current executable belongs to the Inno Setup installation.
+    pub(crate) update_install_mode: crate::update::InstallMode,
+    /// Pending confirmation count before installing with active transfers.
+    pub(crate) update_install_confirm: Option<usize>,
+    /// Receiver for background update worker events.
+    pub(crate) update_rx: Option<std::sync::mpsc::Receiver<crate::update::UpdateEvent>>,
+    /// Cancellation flag for the current update download.
+    pub(crate) update_cancel: Arc<std::sync::atomic::AtomicBool>,
+    /// Network transport used for update checks/downloads (fake in tests).
+    pub(crate) update_fetcher: Arc<dyn crate::update::Fetcher>,
     /// Keyboard focus targets for the settings switches (Tab / Enter / Space).
     pub(crate) settings_show_hidden_focus: FocusHandle,
     pub(crate) settings_remember_focus: FocusHandle,
@@ -409,6 +421,12 @@ impl AppShell {
             demo_transfer_locked: false,
             crash_view: None,
             settings_section: crate::ui::settings::SettingsSection::default(),
+            update_state: crate::update::UpdateState::Idle,
+            update_install_mode: crate::update::install::detect_install_mode(),
+            update_install_confirm: None,
+            update_rx: None,
+            update_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            update_fetcher: Arc::new(crate::update::WinHttpFetcher),
             settings_show_hidden_focus: cx.focus_handle().tab_stop(true),
             settings_remember_focus: cx.focus_handle().tab_stop(true),
             window_geometry_pending: None,
@@ -611,6 +629,9 @@ impl AppShell {
             changed = true;
         }
         if self.poll_logs(cx) && self.log_console.open {
+            changed = true;
+        }
+        if self.poll_update(cx) {
             changed = true;
         }
         let countdown =
@@ -1272,6 +1293,10 @@ impl AppShell {
             self.cancel_host_key(cx);
             return;
         }
+        if self.update_install_confirm.is_some() {
+            self.cancel_update_install_confirm(cx);
+            return;
+        }
         if self.active.disconnect_confirm.is_some() {
             self.cancel_disconnect(cx);
             return;
@@ -1483,6 +1508,14 @@ impl AppShell {
             AutomationScenario::Settings => {
                 self.apply_connected_scenario(window, cx);
                 self.open_settings_tab(window, cx);
+            }
+            AutomationScenario::UpdateAvailable => {
+                self.apply_connected_scenario(window, cx);
+                self.open_settings_tab(window, cx);
+                self.settings_section = crate::ui::settings::SettingsSection::About;
+                self.update_install_mode = crate::update::install::InstallMode::Installed;
+                self.update_state =
+                    crate::update::UpdateState::Available(crate::update::manifest::demo_manifest());
             }
             AutomationScenario::Tabs => {
                 // Tab order: 首页 (initial tab), linux-lab (connected), prod-web
@@ -1746,6 +1779,9 @@ impl Render for AppShell {
             overlays.push(layer);
         }
         if let Some(layer) = self.render_conflict_dialog(window, cx) {
+            overlays.push(layer);
+        }
+        if let Some(layer) = self.render_update_confirm(cx) {
             overlays.push(layer);
         }
 
