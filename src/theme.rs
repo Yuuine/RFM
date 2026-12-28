@@ -30,6 +30,36 @@ pub const MONO_FONT_CANDIDATES: [&str; 2] = ["Cascadia Mono", "Consolas"];
 /// Family GPUI falls back to when none of the preferred families is installed.
 pub const SYSTEM_FONT_FAMILY: &str = ".SystemUIFont";
 
+/// Curated UI font presets shown in Settings → 外观.
+pub const UI_FONT_PRESETS: [&str; 4] =
+    ["Microsoft YaHei UI", "Noto Sans SC", "DengXian", "Segoe UI"];
+
+/// Curated monospace font presets shown in Settings → 外观.
+pub const MONO_FONT_PRESETS: [&str; 5] = [
+    "Cascadia Mono",
+    "JetBrains Mono",
+    "Consolas",
+    "Cascadia Code",
+    "Lucida Console",
+];
+
+/// Runtime font availability and effective families for the current window.
+#[derive(Clone, Debug)]
+pub struct FontState {
+    /// Effective UI family applied to the theme.
+    pub ui_family: String,
+    /// Effective monospace family applied to the theme.
+    pub mono_family: String,
+    /// Probed default UI family (used when the setting is `None`).
+    pub default_ui: String,
+    /// Probed default monospace family (used when the setting is `None`).
+    pub default_mono: String,
+    /// UI presets paired with whether each family is installed.
+    pub ui_presets: Vec<(&'static str, bool)>,
+    /// Monospace presets paired with whether each family is installed.
+    pub mono_presets: Vec<(&'static str, bool)>,
+}
+
 /// Design tokens (RFM Light palette).
 /// Test oracle only: the UI reads colors from the applied theme, and the tests
 /// assert that every token here is present in `themes/rfm-light.json`.
@@ -89,19 +119,80 @@ pub fn choose_font_family(
     }
 }
 
+/// Returns whether `family` resolves directly through GPUI's text system
+/// (not via the fallback stack). Missing fonts must never be laid out.
+pub fn font_installed(cx: &App, family: &str) -> bool {
+    let text_system = cx.text_system();
+    let font_id = text_system.resolve_font(&font(family));
+    text_system
+        .get_font_for_id(font_id)
+        .is_some_and(|resolved| resolved.family == family)
+}
+
+/// Resolves a requested font family against the probed default. Returns the
+/// effective family plus the requested name when it is missing (fallback).
+pub fn resolve_requested_font(
+    default: &str,
+    requested: Option<&str>,
+    is_installed: impl Fn(&str) -> bool,
+) -> (String, Option<String>) {
+    let Some(requested) = requested.map(str::trim).filter(|name| !name.is_empty()) else {
+        return (default.to_string(), None);
+    };
+    if is_installed(requested) {
+        (requested.to_string(), None)
+    } else {
+        (default.to_string(), Some(requested.to_string()))
+    }
+}
+
 /// Probes `candidates` with GPUI's text system and picks the first family
 /// that resolves directly (not through GPUI's fallback stack).
 fn pick_font(cx: &App, candidates: &[&'static str]) -> (String, bool) {
-    let text_system = cx.text_system();
-    choose_font_family(candidates, |family| {
-        let font_id = text_system.resolve_font(&font(family));
-        // A direct hit returns the requested `Font` from GPUI's cache; a miss
-        // is cached as `Fallback` and `get_font_for_id` either returns `None`
-        // or the fallback family's own `Font`.
-        text_system
-            .get_font_for_id(font_id)
-            .is_some_and(|resolved| resolved.family == family)
-    })
+    choose_font_family(candidates, |family| font_installed(cx, family))
+}
+
+/// Resolves the effective UI/mono families for the persisted preferences and
+/// snapshots which presets are installed for the font picker.
+pub fn resolve_fonts(
+    cx: &App,
+    requested_ui: Option<&str>,
+    requested_mono: Option<&str>,
+) -> FontState {
+    let defaults = probe_fonts(cx);
+    let (ui_family, _) = resolve_requested_font(&defaults.ui_font, requested_ui, |family| {
+        font_installed(cx, family)
+    });
+    let (mono_family, _) = resolve_requested_font(&defaults.mono_font, requested_mono, |family| {
+        font_installed(cx, family)
+    });
+    let ui_presets = UI_FONT_PRESETS
+        .iter()
+        .map(|family| (*family, font_installed(cx, family)))
+        .collect();
+    let mono_presets = MONO_FONT_PRESETS
+        .iter()
+        .map(|family| (*family, font_installed(cx, family)))
+        .collect();
+    FontState {
+        ui_family,
+        mono_family,
+        default_ui: defaults.ui_font,
+        default_mono: defaults.mono_font,
+        ui_presets,
+        mono_presets,
+    }
+}
+
+/// Applies the effective UI and monospace families to the gpui-kit theme.
+/// `Theme::update` refreshes open windows so all text re-layouts immediately.
+pub fn apply_font_families(cx: &mut App, ui_family: &str, mono_family: &str) {
+    let ui_family: SharedString = ui_family.to_string().into();
+    let mono_family: SharedString = mono_family.to_string().into();
+    Theme::update(cx, move |theme| {
+        theme.font_family = ui_family;
+        theme.mono_font_family = mono_family;
+    });
 }
 
 /// Probes the design's font candidates once at startup (after the platform's
@@ -199,8 +290,9 @@ mod tests {
     // Import items explicitly so GPUI's `test` macro (re-exported by
     // `gpui_kit::*`) never shadows the built-in `#[test]` attribute.
     use super::{
-        DESIGN_TOKENS, MONO_FONT_CANDIDATES, RFM_THEME_JSON, RFM_THEME_NAME, SYSTEM_FONT_FAMILY,
-        UI_FONT_CANDIDATES, choose_font_family,
+        DESIGN_TOKENS, MONO_FONT_CANDIDATES, MONO_FONT_PRESETS, RFM_THEME_JSON, RFM_THEME_NAME,
+        SYSTEM_FONT_FAMILY, UI_FONT_CANDIDATES, UI_FONT_PRESETS, choose_font_family,
+        resolve_requested_font,
     };
 
     fn parsed_theme() -> serde_json::Value {
@@ -301,5 +393,34 @@ mod tests {
             (SYSTEM_FONT_FAMILY.to_string(), true)
         );
         assert_eq!(SYSTEM_FONT_FAMILY, ".SystemUIFont");
+    }
+    #[test]
+    fn font_presets_cover_defaults_and_jetbrains_mono() {
+        assert!(UI_FONT_PRESETS.contains(&UI_FONT_CANDIDATES[0]));
+        assert!(MONO_FONT_PRESETS.contains(&MONO_FONT_CANDIDATES[0]));
+        assert!(MONO_FONT_PRESETS.contains(&"JetBrains Mono"));
+        assert!(!UI_FONT_PRESETS.contains(&"JetBrains Mono"));
+    }
+
+    #[test]
+    fn requested_font_falls_back_when_missing() {
+        let default = "Microsoft YaHei UI";
+        assert_eq!(
+            resolve_requested_font(default, None, |_| false),
+            (default.to_string(), None)
+        );
+        assert_eq!(
+            resolve_requested_font(default, Some("  "), |_| false),
+            (default.to_string(), None)
+        );
+        assert_eq!(
+            resolve_requested_font(default, Some("Noto Sans SC"), |family| family
+                == "Noto Sans SC"),
+            ("Noto Sans SC".to_string(), None)
+        );
+        assert_eq!(
+            resolve_requested_font(default, Some("JetBrains Mono"), |_| false),
+            (default.to_string(), Some("JetBrains Mono".to_string()))
+        );
     }
 }

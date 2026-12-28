@@ -6,8 +6,14 @@ GPUI SVG 单色着色与 RFM 的双色工具栏风格，仅把颜色替换为 `{
 
 `src/icons/material_icons.rs` 由 **Material Icon Theme**（MIT）的部分扁平图标生成：
 按原始绘制顺序把同色连续路径拆成单色 `currentColor` 图层并记录原始颜色，由
-`src/ui/file_icons.rs` 按文件名 / 扩展名 / 文件夹名映射，并在 `src/ui/remote.rs`
-中逐层叠加渲染，保留原版色彩。未打包未使用的图标（仅内嵌 62 个常用类型）。
+`src/ui/file_icons.rs` 按文件名 / 扩展名映射，并在 `src/ui/remote.rs`
+中逐层叠加渲染，保留原版色彩。未打包未使用的图标（仅内嵌 61 个常用图标：44 个文件类型 + 17 个分类文件夹）。
+
+未匹配分类的普通文件夹使用传统黄色打开文件夹图标：`classic-folder-back.svg` /
+`classic-folder-front.svg` 取自 **Microsoft Fluent Emoji**（MIT）的
+`Open file folder / Flat`，仅把颜色改为 `currentColor` 占位并在
+`src/ui/file_icons.rs` 叠加为双层黄色（后片 `#FFB02E`、前片 `#FCD53F`）；
+`.git`、`src`、`docs` 等分类文件夹仍使用 Material Icon Theme 对应图标。
 
 | 文件 | 源图标 | 图标库 | 官方源文件 | 许可 | 分层 |
 |---|---|---|---|---|---|
@@ -90,3 +96,30 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+
+### Microsoft Fluent Emoji — MIT
+
+Source: https://github.com/microsoft/fluentui-emoji
+
+MIT License
+
+Copyright (c) Microsoft Corporation.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

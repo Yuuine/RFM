@@ -14,240 +14,6 @@ pub(crate) struct MaterialIcon {
     pub(crate) layers: &'static [Layer],
 }
 
-pub(crate) static FOLDER_BASE: MaterialIcon = MaterialIcon {
-    layers: &[
-        Layer {
-            color: 0x8D6E63,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
-        },
-        Layer {
-            color: 0xD7CCC8,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M7.5 11c-.277 0-.5.223-.5.5v2c0 .277.223.5.5.5h8c.277 0 .5-.223.5-.5v-2c0-.277-.223-.5-.5-.5Z"/></svg>"##,
-        },
-    ],
-};
-
-pub(crate) static FOLDER_SRC: MaterialIcon = MaterialIcon {
-    layers: &[
-        Layer {
-            color: 0x4CAF50,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
-        },
-        Layer {
-            color: 0xC8E6C9,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M9.225 15a.5.5 0 0 1-.12-.014.57.568 0 0 1-.414-.661l1.549-7.872a.566.565 0 0 1 .254-.372.53.53 0 0 1 .4-.067.57.57 0 0 1 .415.662l-1.552 7.872a.56.56 0 0 1-.253.371.53.53 0 0 1-.28.081m3.105-1h-.038a.54.54 0 0 1-.382-.206.583.582 0 0 1 .057-.774l2.664-2.483-2.653-2.312a.583.582 0 0 1-.08-.772.54.54 0 0 1 .377-.218.53.53 0 0 1 .406.129l3.126 2.727a.579.578 0 0 1 .002.862l-3.114 2.904a.536.535 0 0 1-.365.144zm-4.661 0a.536.535 0 0 1-.365-.146L4.186 10.95a.58.58 0 0 1-.005-.846l.01-.01 3.128-2.726a.516.515 0 0 1 .4-.13.54.54 0 0 1 .38.218.583.582 0 0 1-.08.773l-2.65 2.31 2.663 2.482a.579.578 0 0 1 .056.774.536.535 0 0 1-.381.206z"/></svg>"##,
-        },
-    ],
-};
-
-pub(crate) static FOLDER_TEST: MaterialIcon = MaterialIcon {
-    layers: &[
-        Layer {
-            color: 0x00BFA5,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
-        },
-        Layer {
-            color: 0xA7FFEB,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M8 6v1h1v6a2 2 0 0 0 4 0V7h1V6Zm2.5 7a.5.5 0 1 1 .5-.5.5.5 0 0 1-.5.5m1-2a.5.5 0 1 1 .5-.5.5.5 0 0 1-.5.5m.5-2h-2V7h2z"/></svg>"##,
-        },
-    ],
-};
-
-pub(crate) static FOLDER_DOCS: MaterialIcon = MaterialIcon {
-    layers: &[
-        Layer {
-            color: 0x0277BD,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
-        },
-        Layer {
-            color: 0xB3E5FC,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M12 5H8.5a.5.5 0 0 0-.5.5v8a.5.5 0 0 0 .5.5h6a.5.5 0 0 0 .5-.5V8Zm0 8H9v-1h3zm2-2H9v-1h5zm-2.414-2.586V6L14 8.414Z"/></svg>"##,
-        },
-    ],
-};
-
-pub(crate) static FOLDER_CONFIG: MaterialIcon = MaterialIcon {
-    layers: &[
-        Layer {
-            color: 0x00ACC1,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
-        },
-        Layer {
-            color: 0x80DEEA,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M11.5 12.075A1.6 1.6 0 0 1 9.882 10.5a1.62 1.62 0 1 1 1.62 1.575m3.437-1.138a4 4 0 0 0 .032-.438 4 4 0 0 0-.032-.45l.976-.733a.223.223 0 0 0 .056-.288l-.926-1.556a.23.23 0 0 0-.283-.1l-1.15.45a3.4 3.4 0 0 0-.783-.44l-.171-1.193A.23.23 0 0 0 12.425 6h-1.85a.23.23 0 0 0-.231.189l-.171 1.193a3.4 3.4 0 0 0-.781.44l-1.152-.45a.23.23 0 0 0-.282.1l-.926 1.556a.22.22 0 0 0 .056.288l.975.734a4 4 0 0 0-.032.45 4 4 0 0 0 .032.437l-.975.746a.22.22 0 0 0-.056.288l.925 1.558a.235.235 0 0 0 .283.099l1.152-.455a3.2 3.2 0 0 0 .781.446l.171 1.192a.23.23 0 0 0 .232.189h1.85a.23.23 0 0 0 .232-.189l.17-1.192a3.4 3.4 0 0 0 .783-.446l1.15.455a.24.24 0 0 0 .284-.1l.924-1.557a.223.223 0 0 0-.055-.288Z"/></svg>"##,
-        },
-    ],
-};
-
-pub(crate) static FOLDER_GIT: MaterialIcon = MaterialIcon {
-    layers: &[
-        Layer {
-            color: 0xFF7043,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
-        },
-        Layer {
-            color: 0xFFCCBC,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.297 9.295 2.892-2.897.846.85a.99.99 0 0 0 .465 1.116v2.772a1 1 0 0 0-.5.865 1.001 1.001 0 0 0 2.001 0 1 1 0 0 0-.5-.865V8.704l1.035 1.046a.6.6 0 0 0-.035.25 1.001 1.001 0 1 0 1.001-1.001.6.6 0 0 0-.25.035l-1.287-1.285a.99.99 0 0 0-.575-1.171 1.05 1.05 0 0 0-.64-.045l-.851-.846.396-.39a.987.987 0 0 1 1.41 0l3.998 3.998a.987.987 0 0 1 0 1.41l-3.998 3.998a.987.987 0 0 1-1.41 0l-3.998-3.998a.987.987 0 0 1 0-1.41"/></svg>"##,
-        },
-    ],
-};
-
-pub(crate) static FOLDER_GITHUB: MaterialIcon = MaterialIcon {
-    layers: &[
-        Layer {
-            color: 0x546E7A,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
-        },
-        Layer {
-            color: 0xECEFF1,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M11.5 5A4.516 4.516 0 0 0 7 9.532a4.54 4.54 0 0 0 3.079 4.305c.225.036.296-.105.296-.226v-.766c-1.246.272-1.512-.607-1.512-.607a1.2 1.2 0 0 0-.499-.667c-.41-.28.031-.272.031-.272a.95.95 0 0 1 .689.466.963.963 0 0 0 1.31.377.98.98 0 0 1 .283-.607c-1-.114-2.047-.504-2.047-2.23a1.76 1.76 0 0 1 .463-1.228 1.63 1.63 0 0 1 .045-1.196s.377-.123 1.237.462a4.3 4.3 0 0 1 2.25 0c.86-.585 1.239-.462 1.239-.462a1.63 1.63 0 0 1 .044 1.196 1.76 1.76 0 0 1 .464 1.228c0 1.731-1.053 2.112-2.057 2.225a1.1 1.1 0 0 1 .311.839v1.242c0 .122.072.266.301.226A4.54 4.54 0 0 0 11.501 5"/></svg>"##,
-        },
-    ],
-};
-
-pub(crate) static FOLDER_NODE: MaterialIcon = MaterialIcon {
-    layers: &[
-        Layer {
-            color: 0x8BC34A,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
-        },
-        Layer {
-            color: 0xDCEDC8,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M12.5 6 9 8.036v3.927L12.5 14l3.5-2.037V8.036Z"/></svg>"##,
-        },
-    ],
-};
-
-pub(crate) static FOLDER_SCRIPTS: MaterialIcon = MaterialIcon {
-    layers: &[
-        Layer {
-            color: 0x546E7A,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
-        },
-        Layer {
-            color: 0xCFD8DC,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M14 6h-3a2 2 0 0 0-2 2v4h1V8h4v4.947a1.04 1.04 0 0 1-.832 1.04A1 1 0 0 1 12 13H8a2 2 0 0 0 2 2h3a2 2 0 0 0 2-2V8h1a2 2 0 0 0-2-2"/></svg>"##,
-        },
-    ],
-};
-
-pub(crate) static FOLDER_IMAGES: MaterialIcon = MaterialIcon {
-    layers: &[
-        Layer {
-            color: 0x009688,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
-        },
-        Layer {
-            color: 0xB2DFDB,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M12 5H8.5a.5.5 0 0 0-.5.5v8a.5.5 0 0 0 .5.5h6a.5.5 0 0 0 .5-.5V8Zm-2 3a1 1 0 1 1-1 1 1.005 1.005 0 0 1 1-1m4 5H9l2-2 1 1 2-2zm-2.414-4.586V6L14 8.414Z"/></svg>"##,
-        },
-    ],
-};
-
-pub(crate) static FOLDER_DIST: MaterialIcon = MaterialIcon {
-    layers: &[
-        Layer {
-            color: 0xE57373,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
-        },
-        Layer {
-            color: 0xFFCDD2,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M15 7h-2V6l-1-1h-2L9 6v1H7a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1m-5 0V6h2v1z"/></svg>"##,
-        },
-    ],
-};
-
-pub(crate) static FOLDER_DOWNLOAD: MaterialIcon = MaterialIcon {
-    layers: &[
-        Layer {
-            color: 0x4CAF50,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
-        },
-        Layer {
-            color: 0xC8E6C9,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M13 5v3h2l-3.5 4L8 8h2V5Zm2 8v1H8v-1z"/></svg>"##,
-        },
-    ],
-};
-
-pub(crate) static FOLDER_HOME: MaterialIcon = MaterialIcon {
-    layers: &[
-        Layer {
-            color: 0xFF5252,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
-        },
-        Layer {
-            color: 0xFFCDD2,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m10 6-6 5h2v4h3v-3h2v3h3v-4h2z"/></svg>"##,
-        },
-    ],
-};
-
-pub(crate) static FOLDER_DESKTOP: MaterialIcon = MaterialIcon {
-    layers: &[
-        Layer {
-            color: 0x039BE5,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
-        },
-        Layer {
-            color: 0xB3E5FC,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M15 6H7a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1h3v1H9v1h4v-1h-1v-1h3a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1m0 6H7V7h8z"/></svg>"##,
-        },
-    ],
-};
-
-pub(crate) static FOLDER_PUBLIC: MaterialIcon = MaterialIcon {
-    layers: &[
-        Layer {
-            color: 0x039BE5,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
-        },
-        Layer {
-            color: 0xB3E5FC,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M11 5a5 5 0 1 0 5 5 5 5 0 0 0-5-5m3.459 3H12.98a8 8 0 0 0-.671-1.77A4.02 4.02 0 0 1 14.459 8M11 6a7 7 0 0 1 .945 2h-1.89A7 7 0 0 1 11 6m-1.309.23A8 8 0 0 0 9.02 8H7.541a4.02 4.02 0 0 1 2.15-1.77M7.131 11a3.85 3.85 0 0 1 0-2h1.704a7.8 7.8 0 0 0 0 2zm.41 1H9.02a8 8 0 0 0 .671 1.77A4.02 4.02 0 0 1 7.541 12M11 14a7 7 0 0 1-.945-2h1.89A7 7 0 0 1 11 14m1.155-3h-2.31a6.7 6.7 0 0 1 0-2h2.31a6.7 6.7 0 0 1 0 2m.154 2.77A8 8 0 0 0 12.98 12h1.479a4.02 4.02 0 0 1-2.15 1.77m2.56-2.77h-1.704a7.8 7.8 0 0 0 0-2h1.704a3.85 3.85 0 0 1 0 2"/></svg>"##,
-        },
-    ],
-};
-
-pub(crate) static FOLDER_PACKAGES: MaterialIcon = MaterialIcon {
-    layers: &[
-        Layer {
-            color: 0x1E88E5,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
-        },
-        Layer {
-            color: 0xBBDEFB,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M15.6 6.467 14.8 5.4A1 1 0 0 0 14 5h-4a1 1 0 0 0-.8.4l-.8 1.066a2 2 0 0 0-.4 1.2V13a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V7.667a2 2 0 0 0-.4-1.2M10 6h4l.75 1h-5.5zm3 5v2h-2v-2H9l3-3 3 3z"/></svg>"##,
-        },
-    ],
-};
-
-pub(crate) static FOLDER_TEMP: MaterialIcon = MaterialIcon {
-    layers: &[
-        Layer {
-            color: 0x0097A7,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
-        },
-        Layer {
-            color: 0xB2EBF2,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M12.688 12.39 10 10.24V7h1v2.76l2.313 1.85z"/><path fill="currentColor" d="M11 15a5 5 0 1 1 5-5 5.005 5.005 0 0 1-5 5m0-9a4 4 0 1 0 4 4 4.005 4.005 0 0 0-4-4"/></svg>"##,
-        },
-    ],
-};
-
-pub(crate) static FOLDER_TRASH: MaterialIcon = MaterialIcon {
-    layers: &[
-        Layer {
-            color: 0xF44336,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
-        },
-        Layer {
-            color: 0xFFCDD2,
-            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M10 5v1H7v1h1v6c0 .55.45 1 1 1h5c.55 0 1-.45 1-1V7h1V6h-3V5Zm0 3h1v4h-1zm2 0h1v4h-1z"/></svg>"##,
-        },
-    ],
-};
-
 pub(crate) static RUST: MaterialIcon = MaterialIcon {
     layers: &[Layer {
         color: 0xFF7043,
@@ -581,26 +347,229 @@ pub(crate) static AUDIO: MaterialIcon = MaterialIcon {
     }],
 };
 
+pub(crate) static FOLDER_SRC: MaterialIcon = MaterialIcon {
+    layers: &[
+        Layer {
+            color: 0x4CAF50,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
+        },
+        Layer {
+            color: 0xC8E6C9,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M9.225 15a.5.5 0 0 1-.12-.014.57.568 0 0 1-.414-.661l1.549-7.872a.566.565 0 0 1 .254-.372.53.53 0 0 1 .4-.067.57.57 0 0 1 .415.662l-1.552 7.872a.56.56 0 0 1-.253.371.53.53 0 0 1-.28.081m3.105-1h-.038a.54.54 0 0 1-.382-.206.583.582 0 0 1 .057-.774l2.664-2.483-2.653-2.312a.583.582 0 0 1-.08-.772.54.54 0 0 1 .377-.218.53.53 0 0 1 .406.129l3.126 2.727a.579.578 0 0 1 .002.862l-3.114 2.904a.536.535 0 0 1-.365.144zm-4.661 0a.536.535 0 0 1-.365-.146L4.186 10.95a.58.58 0 0 1-.005-.846l.01-.01 3.128-2.726a.516.515 0 0 1 .4-.13.54.54 0 0 1 .38.218.583.582 0 0 1-.08.773l-2.65 2.31 2.663 2.482a.579.578 0 0 1 .056.774.536.535 0 0 1-.381.206z"/></svg>"##,
+        },
+    ],
+};
+
+pub(crate) static FOLDER_TEST: MaterialIcon = MaterialIcon {
+    layers: &[
+        Layer {
+            color: 0x00BFA5,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
+        },
+        Layer {
+            color: 0xA7FFEB,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M8 6v1h1v6a2 2 0 0 0 4 0V7h1V6Zm2.5 7a.5.5 0 1 1 .5-.5.5.5 0 0 1-.5.5m1-2a.5.5 0 1 1 .5-.5.5.5 0 0 1-.5.5m.5-2h-2V7h2z"/></svg>"##,
+        },
+    ],
+};
+
+pub(crate) static FOLDER_DOCS: MaterialIcon = MaterialIcon {
+    layers: &[
+        Layer {
+            color: 0x0277BD,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
+        },
+        Layer {
+            color: 0xB3E5FC,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M12 5H8.5a.5.5 0 0 0-.5.5v8a.5.5 0 0 0 .5.5h6a.5.5 0 0 0 .5-.5V8Zm0 8H9v-1h3zm2-2H9v-1h5zm-2.414-2.586V6L14 8.414Z"/></svg>"##,
+        },
+    ],
+};
+
+pub(crate) static FOLDER_CONFIG: MaterialIcon = MaterialIcon {
+    layers: &[
+        Layer {
+            color: 0x00ACC1,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
+        },
+        Layer {
+            color: 0x80DEEA,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M11.5 12.075A1.6 1.6 0 0 1 9.882 10.5a1.62 1.62 0 1 1 1.62 1.575m3.437-1.138a4 4 0 0 0 .032-.438 4 4 0 0 0-.032-.45l.976-.733a.223.223 0 0 0 .056-.288l-.926-1.556a.23.23 0 0 0-.283-.1l-1.15.45a3.4 3.4 0 0 0-.783-.44l-.171-1.193A.23.23 0 0 0 12.425 6h-1.85a.23.23 0 0 0-.231.189l-.171 1.193a3.4 3.4 0 0 0-.781.44l-1.152-.45a.23.23 0 0 0-.282.1l-.926 1.556a.22.22 0 0 0 .056.288l.975.734a4 4 0 0 0-.032.45 4 4 0 0 0 .032.437l-.975.746a.22.22 0 0 0-.056.288l.925 1.558a.235.235 0 0 0 .283.099l1.152-.455a3.2 3.2 0 0 0 .781.446l.171 1.192a.23.23 0 0 0 .232.189h1.85a.23.23 0 0 0 .232-.189l.17-1.192a3.4 3.4 0 0 0 .783-.446l1.15.455a.24.24 0 0 0 .284-.1l.924-1.557a.223.223 0 0 0-.055-.288Z"/></svg>"##,
+        },
+    ],
+};
+
+pub(crate) static FOLDER_GIT: MaterialIcon = MaterialIcon {
+    layers: &[
+        Layer {
+            color: 0xFF7043,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
+        },
+        Layer {
+            color: 0xFFCCBC,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.297 9.295 2.892-2.897.846.85a.99.99 0 0 0 .465 1.116v2.772a1 1 0 0 0-.5.865 1.001 1.001 0 0 0 2.001 0 1 1 0 0 0-.5-.865V8.704l1.035 1.046a.6.6 0 0 0-.035.25 1.001 1.001 0 1 0 1.001-1.001.6.6 0 0 0-.25.035l-1.287-1.285a.99.99 0 0 0-.575-1.171 1.05 1.05 0 0 0-.64-.045l-.851-.846.396-.39a.987.987 0 0 1 1.41 0l3.998 3.998a.987.987 0 0 1 0 1.41l-3.998 3.998a.987.987 0 0 1-1.41 0l-3.998-3.998a.987.987 0 0 1 0-1.41"/></svg>"##,
+        },
+    ],
+};
+
+pub(crate) static FOLDER_GITHUB: MaterialIcon = MaterialIcon {
+    layers: &[
+        Layer {
+            color: 0x546E7A,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
+        },
+        Layer {
+            color: 0xECEFF1,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M11.5 5A4.516 4.516 0 0 0 7 9.532a4.54 4.54 0 0 0 3.079 4.305c.225.036.296-.105.296-.226v-.766c-1.246.272-1.512-.607-1.512-.607a1.2 1.2 0 0 0-.499-.667c-.41-.28.031-.272.031-.272a.95.95 0 0 1 .689.466.963.963 0 0 0 1.31.377.98.98 0 0 1 .283-.607c-1-.114-2.047-.504-2.047-2.23a1.76 1.76 0 0 1 .463-1.228 1.63 1.63 0 0 1 .045-1.196s.377-.123 1.237.462a4.3 4.3 0 0 1 2.25 0c.86-.585 1.239-.462 1.239-.462a1.63 1.63 0 0 1 .044 1.196 1.76 1.76 0 0 1 .464 1.228c0 1.731-1.053 2.112-2.057 2.225a1.1 1.1 0 0 1 .311.839v1.242c0 .122.072.266.301.226A4.54 4.54 0 0 0 11.501 5"/></svg>"##,
+        },
+    ],
+};
+
+pub(crate) static FOLDER_NODE: MaterialIcon = MaterialIcon {
+    layers: &[
+        Layer {
+            color: 0x8BC34A,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
+        },
+        Layer {
+            color: 0xDCEDC8,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M12.5 6 9 8.036v3.927L12.5 14l3.5-2.037V8.036Z"/></svg>"##,
+        },
+    ],
+};
+
+pub(crate) static FOLDER_SCRIPTS: MaterialIcon = MaterialIcon {
+    layers: &[
+        Layer {
+            color: 0x546E7A,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
+        },
+        Layer {
+            color: 0xCFD8DC,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M14 6h-3a2 2 0 0 0-2 2v4h1V8h4v4.947a1.04 1.04 0 0 1-.832 1.04A1 1 0 0 1 12 13H8a2 2 0 0 0 2 2h3a2 2 0 0 0 2-2V8h1a2 2 0 0 0-2-2"/></svg>"##,
+        },
+    ],
+};
+
+pub(crate) static FOLDER_IMAGES: MaterialIcon = MaterialIcon {
+    layers: &[
+        Layer {
+            color: 0x009688,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
+        },
+        Layer {
+            color: 0xB2DFDB,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M12 5H8.5a.5.5 0 0 0-.5.5v8a.5.5 0 0 0 .5.5h6a.5.5 0 0 0 .5-.5V8Zm-2 3a1 1 0 1 1-1 1 1.005 1.005 0 0 1 1-1m4 5H9l2-2 1 1 2-2zm-2.414-4.586V6L14 8.414Z"/></svg>"##,
+        },
+    ],
+};
+
+pub(crate) static FOLDER_DIST: MaterialIcon = MaterialIcon {
+    layers: &[
+        Layer {
+            color: 0xE57373,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
+        },
+        Layer {
+            color: 0xFFCDD2,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M15 7h-2V6l-1-1h-2L9 6v1H7a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1m-5 0V6h2v1z"/></svg>"##,
+        },
+    ],
+};
+
+pub(crate) static FOLDER_DOWNLOAD: MaterialIcon = MaterialIcon {
+    layers: &[
+        Layer {
+            color: 0x4CAF50,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
+        },
+        Layer {
+            color: 0xC8E6C9,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M13 5v3h2l-3.5 4L8 8h2V5Zm2 8v1H8v-1z"/></svg>"##,
+        },
+    ],
+};
+
+pub(crate) static FOLDER_HOME: MaterialIcon = MaterialIcon {
+    layers: &[
+        Layer {
+            color: 0xFF5252,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
+        },
+        Layer {
+            color: 0xFFCDD2,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m10 6-6 5h2v4h3v-3h2v3h3v-4h2z"/></svg>"##,
+        },
+    ],
+};
+
+pub(crate) static FOLDER_DESKTOP: MaterialIcon = MaterialIcon {
+    layers: &[
+        Layer {
+            color: 0x039BE5,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
+        },
+        Layer {
+            color: 0xB3E5FC,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M15 6H7a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1h3v1H9v1h4v-1h-1v-1h3a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1m0 6H7V7h8z"/></svg>"##,
+        },
+    ],
+};
+
+pub(crate) static FOLDER_PUBLIC: MaterialIcon = MaterialIcon {
+    layers: &[
+        Layer {
+            color: 0x039BE5,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
+        },
+        Layer {
+            color: 0xB3E5FC,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M11 5a5 5 0 1 0 5 5 5 5 0 0 0-5-5m3.459 3H12.98a8 8 0 0 0-.671-1.77A4.02 4.02 0 0 1 14.459 8M11 6a7 7 0 0 1 .945 2h-1.89A7 7 0 0 1 11 6m-1.309.23A8 8 0 0 0 9.02 8H7.541a4.02 4.02 0 0 1 2.15-1.77M7.131 11a3.85 3.85 0 0 1 0-2h1.704a7.8 7.8 0 0 0 0 2zm.41 1H9.02a8 8 0 0 0 .671 1.77A4.02 4.02 0 0 1 7.541 12M11 14a7 7 0 0 1-.945-2h1.89A7 7 0 0 1 11 14m1.155-3h-2.31a6.7 6.7 0 0 1 0-2h2.31a6.7 6.7 0 0 1 0 2m.154 2.77A8 8 0 0 0 12.98 12h1.479a4.02 4.02 0 0 1-2.15 1.77m2.56-2.77h-1.704a7.8 7.8 0 0 0 0-2h1.704a3.85 3.85 0 0 1 0 2"/></svg>"##,
+        },
+    ],
+};
+
+pub(crate) static FOLDER_PACKAGES: MaterialIcon = MaterialIcon {
+    layers: &[
+        Layer {
+            color: 0x1E88E5,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
+        },
+        Layer {
+            color: 0xBBDEFB,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M15.6 6.467 14.8 5.4A1 1 0 0 0 14 5h-4a1 1 0 0 0-.8.4l-.8 1.066a2 2 0 0 0-.4 1.2V13a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V7.667a2 2 0 0 0-.4-1.2M10 6h4l.75 1h-5.5zm3 5v2h-2v-2H9l3-3 3 3z"/></svg>"##,
+        },
+    ],
+};
+
+pub(crate) static FOLDER_TEMP: MaterialIcon = MaterialIcon {
+    layers: &[
+        Layer {
+            color: 0x0097A7,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
+        },
+        Layer {
+            color: 0xB2EBF2,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M12.688 12.39 10 10.24V7h1v2.76l2.313 1.85z"/><path fill="currentColor" d="M11 15a5 5 0 1 1 5-5 5.005 5.005 0 0 1-5 5m0-9a4 4 0 1 0 4 4 4.005 4.005 0 0 0-4-4"/></svg>"##,
+        },
+    ],
+};
+
+pub(crate) static FOLDER_TRASH: MaterialIcon = MaterialIcon {
+    layers: &[
+        Layer {
+            color: 0xF44336,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
+        },
+        Layer {
+            color: 0xFFCDD2,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M10 5v1H7v1h1v6c0 .55.45 1 1 1h5c.55 0 1-.45 1-1V7h1V6h-3V5Zm0 3h1v4h-1zm2 0h1v4h-1z"/></svg>"##,
+        },
+    ],
+};
+
 pub(crate) fn lookup(name: &str) -> Option<&'static MaterialIcon> {
     match name {
-        "folder-base" => Some(&FOLDER_BASE),
-        "folder-src" => Some(&FOLDER_SRC),
-        "folder-test" => Some(&FOLDER_TEST),
-        "folder-docs" => Some(&FOLDER_DOCS),
-        "folder-config" => Some(&FOLDER_CONFIG),
-        "folder-git" => Some(&FOLDER_GIT),
-        "folder-github" => Some(&FOLDER_GITHUB),
-        "folder-node" => Some(&FOLDER_NODE),
-        "folder-scripts" => Some(&FOLDER_SCRIPTS),
-        "folder-images" => Some(&FOLDER_IMAGES),
-        "folder-dist" => Some(&FOLDER_DIST),
-        "folder-download" => Some(&FOLDER_DOWNLOAD),
-        "folder-home" => Some(&FOLDER_HOME),
-        "folder-desktop" => Some(&FOLDER_DESKTOP),
-        "folder-public" => Some(&FOLDER_PUBLIC),
-        "folder-packages" => Some(&FOLDER_PACKAGES),
-        "folder-temp" => Some(&FOLDER_TEMP),
-        "folder-trash" => Some(&FOLDER_TRASH),
         "rust" => Some(&RUST),
         "lock" => Some(&LOCK),
         "markdown" => Some(&MARKDOWN),
@@ -646,6 +615,23 @@ pub(crate) fn lookup(name: &str) -> Option<&'static MaterialIcon> {
         "npm" => Some(&NPM),
         "video" => Some(&VIDEO),
         "audio" => Some(&AUDIO),
+        "folder-src" => Some(&FOLDER_SRC),
+        "folder-test" => Some(&FOLDER_TEST),
+        "folder-docs" => Some(&FOLDER_DOCS),
+        "folder-config" => Some(&FOLDER_CONFIG),
+        "folder-git" => Some(&FOLDER_GIT),
+        "folder-github" => Some(&FOLDER_GITHUB),
+        "folder-node" => Some(&FOLDER_NODE),
+        "folder-scripts" => Some(&FOLDER_SCRIPTS),
+        "folder-images" => Some(&FOLDER_IMAGES),
+        "folder-dist" => Some(&FOLDER_DIST),
+        "folder-download" => Some(&FOLDER_DOWNLOAD),
+        "folder-home" => Some(&FOLDER_HOME),
+        "folder-desktop" => Some(&FOLDER_DESKTOP),
+        "folder-public" => Some(&FOLDER_PUBLIC),
+        "folder-packages" => Some(&FOLDER_PACKAGES),
+        "folder-temp" => Some(&FOLDER_TEMP),
+        "folder-trash" => Some(&FOLDER_TRASH),
         _ => None,
     }
 }

@@ -93,7 +93,8 @@ $catalog = [ordered]@{
         Description = 'multi-tab layout and settings tab'
         Scenarios = @(
             'tabs',
-            'settings'
+            'settings',
+            'font-picker'
         )
     }
     update = [ordered]@{

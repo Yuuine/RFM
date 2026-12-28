@@ -1,5 +1,6 @@
-//! File/folder icon mapping for the remote list, backed by the selected
-//! Material Icon Theme set (MIT).
+//! File/folder icon mapping for the remote list: files use the selected
+//! Material Icon Theme set (MIT); all directories use the traditional yellow
+//! open-folder icon from Microsoft Fluent Emoji (MIT).
 //!
 //! GPUI renders an SVG as a single-tinted alpha mask, so the generated
 //! `assets::material_icons` data splits each flat-colour Material icon by
@@ -13,9 +14,10 @@ use gpui_kit::*;
 use crate::assets::material_icons;
 use crate::sftp::EntryKind;
 
-/// Folder icon name matched by common folder names (case-insensitive).
-pub(crate) fn folder_icon_name(name: &str) -> &'static str {
-    match name.to_ascii_lowercase().as_str() {
+/// Material folder icon for recognizable folder categories; `None` means the
+/// folder uses the traditional yellow open-folder icon.
+pub(crate) fn folder_icon_name(name: &str) -> Option<&'static str> {
+    Some(match name.to_ascii_lowercase().as_str() {
         ".git" => "folder-git",
         ".github" => "folder-github",
         "src" | "source" => "folder-src",
@@ -33,8 +35,8 @@ pub(crate) fn folder_icon_name(name: &str) -> &'static str {
         "package" | "packages" => "folder-packages",
         "temp" | "tmp" => "folder-temp",
         "trash" | ".trash" => "folder-trash",
-        _ => "folder-base",
-    }
+        _ => return None,
+    })
 }
 
 /// File icon name matched by exact filename first, then extension.
@@ -168,14 +170,6 @@ pub(crate) fn entry_type_label(kind: EntryKind, name: &str) -> &'static str {
     }
 }
 
-/// Picks the Material icon name for an entry.
-pub(crate) fn icon_name_for(kind: EntryKind, name: &str) -> &'static str {
-    match kind {
-        EntryKind::Directory => folder_icon_name(name),
-        EntryKind::File | EntryKind::Symlink | EntryKind::Other => file_icon_name(name),
-    }
-}
-
 /// Renders a Material icon as stacked single-tint layers matching the source
 /// SVG's original colours and paint order.
 pub(crate) fn material_icon(name: &str, size: f32) -> Div {
@@ -197,25 +191,59 @@ pub(crate) fn material_icon(name: &str, size: f32) -> Div {
     stack
 }
 
+const CLASSIC_FOLDER_BACK_SVG: &str = include_str!("../icons/classic-folder-back.svg");
+const CLASSIC_FOLDER_FRONT_SVG: &str = include_str!("../icons/classic-folder-front.svg");
+
+/// Renders the traditional yellow open-folder icon used for all directories.
+pub(crate) fn classic_folder_icon(size: f32) -> Div {
+    let back = Icon::default()
+        .data(CLASSIC_FOLDER_BACK_SVG.as_bytes())
+        .size(px(size))
+        .text_color(rgb(0xFFB02E));
+    let front = Icon::default()
+        .data(CLASSIC_FOLDER_FRONT_SVG.as_bytes())
+        .size(px(size))
+        .text_color(rgb(0xFCD53F));
+    div()
+        .relative()
+        .w(px(size))
+        .h(px(size))
+        .flex_shrink_0()
+        .child(back)
+        .child(div().absolute().top_0().left_0().child(front))
+}
+
 /// Renders the file/folder icon for a remote entry.
 pub(crate) fn entry_icon(kind: EntryKind, name: &str, size: f32) -> Div {
-    material_icon(icon_name_for(kind, name), size)
+    match kind {
+        EntryKind::Directory => match folder_icon_name(name) {
+            Some(icon) => material_icon(icon, size),
+            None => classic_folder_icon(size),
+        },
+        EntryKind::File | EntryKind::Symlink | EntryKind::Other => {
+            material_icon(file_icon_name(name), size)
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{file_icon_name, folder_icon_name};
     use crate::assets::material_icons;
-    use crate::sftp::EntryKind;
 
     #[test]
-    fn folder_names_map_to_material_folder_icons() {
-        assert_eq!(folder_icon_name("src"), "folder-src");
-        assert_eq!(folder_icon_name(".git"), "folder-git");
-        assert_eq!(folder_icon_name(".github"), "folder-github");
-        assert_eq!(folder_icon_name("node_modules"), "folder-node");
-        assert_eq!(folder_icon_name("Docs"), "folder-docs");
-        assert_eq!(folder_icon_name("something-else"), "folder-base");
+    fn folder_names_map_to_category_icons_with_classic_fallback() {
+        assert_eq!(folder_icon_name("src"), Some("folder-src"));
+        assert_eq!(folder_icon_name(".git"), Some("folder-git"));
+        assert_eq!(folder_icon_name(".github"), Some("folder-github"));
+        assert_eq!(folder_icon_name("node_modules"), Some("folder-node"));
+        assert_eq!(folder_icon_name("Docs"), Some("folder-docs"));
+        assert_eq!(folder_icon_name("data"), None);
+        assert_eq!(folder_icon_name("old_config"), None);
+        let source = include_str!("../icons/classic-folder-back.svg");
+        assert!(source.contains("fill=\"currentColor\""));
+        let front = include_str!("../icons/classic-folder-front.svg");
+        assert!(front.contains("fill=\"currentColor\""));
     }
 
     #[test]
@@ -244,7 +272,6 @@ mod tests {
     #[test]
     fn all_mapped_icons_exist_in_generated_data() {
         for folder in [
-            "folder-base",
             "folder-src",
             "folder-test",
             "folder-docs",
@@ -319,11 +346,6 @@ mod tests {
                 "{example} -> {name}"
             );
         }
-        // Directory kind uses folder mapping too.
-        assert_eq!(
-            super::icon_name_for(EntryKind::Directory, "src"),
-            "folder-src"
-        );
     }
 }
 

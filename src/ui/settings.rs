@@ -14,6 +14,7 @@ use crate::app::AppShell;
 use crate::assets::ExtraIcon;
 use crate::config::PermissionFormat;
 use crate::ui::components::{SegmentedOption, segmented_control, settings_icon_tile, surface_card};
+use crate::ui::font_picker::FontPickerKind;
 use crate::ui::font_scale::font_px;
 use crate::ui::palette::*;
 use crate::ui::recovery::display_path;
@@ -248,6 +249,94 @@ fn toggle_row(
             ),
         )
         .child(switch(switch_id, checked, focused))
+}
+
+/// Dropdown-like trigger showing the current font family and a chevron; opens
+/// the font picker modal when clicked.
+fn font_select_trigger(
+    view: &Entity<AppShell>,
+    id: &'static str,
+    kind: FontPickerKind,
+    family: String,
+) -> Stateful<Div> {
+    let view_click = view.clone();
+    h_flex()
+        .id(id)
+        .w(px(200.))
+        .h(px(32.))
+        .flex_shrink_0()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .px(px(10.))
+        .rounded(px(8.))
+        .bg(rgb(WHITE))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .occlude()
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(0xF2F7FC)))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_click(move |_, _, cx| {
+            view_click.update(cx, |this, cx| this.open_font_picker(kind, cx));
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(font_px(13.))
+                .text_color(rgb(TEXT))
+                .whitespace_nowrap()
+                .truncate()
+                .child(family),
+        )
+        .child(
+            Icon::new(ExtraIcon::ChevronDown)
+                .size(px(14.))
+                .flex_shrink_0()
+                .text_color(rgb(TEXT_SECONDARY)),
+        )
+}
+
+/// One settings row for choosing a font family (title, description and the
+/// picker trigger on the right).
+fn font_setting_row(
+    icon: ExtraIcon,
+    title: &'static str,
+    description: String,
+    trigger: Stateful<Div>,
+) -> Div {
+    h_flex()
+        .w_full()
+        .min_h(px(72.))
+        .py(px(14.))
+        .px(px(20.))
+        .items_center()
+        .child(settings_icon_tile(icon))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .ml(px(14.))
+                .mr(px(14.))
+                .child(
+                    div()
+                        .text_size(font_px(14.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .line_height(font_px(20.))
+                        .text_color(rgb(TEXT))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .mt(px(3.))
+                        .text_size(font_px(12.5))
+                        .line_height(font_px(17.))
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .child(description),
+                ),
+        )
+        .child(trigger)
 }
 
 impl AppShell {
@@ -543,6 +632,20 @@ impl AppShell {
                         });
                     },
                 );
+                let ui_family = self.fonts.ui_family.clone();
+                let ui_trigger = font_select_trigger(
+                    &view,
+                    "settings-ui-font-trigger",
+                    FontPickerKind::Ui,
+                    ui_family,
+                );
+                let mono_family = self.fonts.mono_family.clone();
+                let mono_trigger = font_select_trigger(
+                    &view,
+                    "settings-mono-font-trigger",
+                    FontPickerKind::Mono,
+                    mono_family,
+                );
                 v_flex().child(Self::settings_header("外观")).child(
                     surface_card("settings-card-appearance")
                         .mt(px(24.))
@@ -586,7 +689,21 @@ impl AppShell {
                                     ),
                                 )
                                 .child(font_control),
-                        ),
+                        )
+                        .child(div().mx(px(20.)).h(px(1.)).bg(rgb(DIVIDER)))
+                        .child(font_setting_row(
+                            ExtraIcon::Palette,
+                            "界面字体",
+                            "用于菜单、按钮和文件列表".to_string(),
+                            ui_trigger,
+                        ))
+                        .child(div().mx(px(20.)).h(px(1.)).bg(rgb(DIVIDER)))
+                        .child(font_setting_row(
+                            ExtraIcon::SlidersHorizontal,
+                            "等宽字体",
+                            "用于日志、路径和代码块".to_string(),
+                            mono_trigger,
+                        )),
                 )
             }
             SettingsSection::DataLogs => {

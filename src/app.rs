@@ -320,6 +320,10 @@ pub struct AppShell {
     pub(crate) settings_section: crate::ui::settings::SettingsSection,
     /// Content displayed in the 新功能 tab.
     pub(crate) whats_new_content: crate::ui::whats_new::WhatsNewContent,
+    /// Effective UI/monospace font families and installed preset flags.
+    pub(crate) fonts: crate::theme::FontState,
+    /// Open font picker dialog, if any.
+    pub(crate) font_picker: Option<crate::ui::font_picker::FontPickerKind>,
     /// In-app update state (global across tabs; shown in Settings → 关于与更新).
     pub(crate) update_state: crate::update::UpdateState,
     /// Whether the current executable belongs to the Inno Setup installation.
@@ -373,6 +377,12 @@ impl AppShell {
         } = services;
         crate::ui::font_scale::set_level(settings.settings().font_level);
         crate::theme::apply_font_scale(cx);
+        let fonts = crate::theme::resolve_fonts(
+            cx,
+            settings.settings().ui_font_family.as_deref(),
+            settings.settings().mono_font_family.as_deref(),
+        );
+        crate::theme::apply_font_families(cx, &fonts.ui_family, &fonts.mono_family);
         let root_focus = cx.focus_handle();
 
         // Engine and file-operation events (and toast expiry) are polled on a
@@ -429,6 +439,8 @@ impl AppShell {
             crash_view: None,
             settings_section: crate::ui::settings::SettingsSection::default(),
             whats_new_content: crate::ui::whats_new::WhatsNewContent::default(),
+            fonts,
+            font_picker: None,
             update_state: crate::update::UpdateState::Idle,
             update_install_mode: crate::update::install::detect_install_mode(),
             update_install_confirm: None,
@@ -1469,6 +1481,10 @@ impl AppShell {
         if self.cancel_active_conflict(cx) {
             return;
         }
+        if self.font_picker.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.log_console.filter_menu_open {
             self.log_console.filter_menu_open = false;
             cx.notify();
@@ -1697,6 +1713,12 @@ impl AppShell {
             AutomationScenario::Settings => {
                 self.apply_connected_scenario(window, cx);
                 self.open_settings_tab(window, cx);
+            }
+            AutomationScenario::FontPicker => {
+                self.apply_connected_scenario(window, cx);
+                self.open_settings_tab(window, cx);
+                self.settings_section = crate::ui::settings::SettingsSection::Appearance;
+                self.font_picker = Some(crate::ui::font_picker::FontPickerKind::Mono);
             }
             AutomationScenario::UpdateAvailable => {
                 self.apply_connected_scenario(window, cx);
@@ -1990,6 +2012,9 @@ impl Render for AppShell {
             overlays.push(layer);
         }
         if let Some(layer) = self.render_update_confirm(cx) {
+            overlays.push(layer);
+        }
+        if let Some(layer) = self.render_font_picker(cx) {
             overlays.push(layer);
         }
 

@@ -93,6 +93,12 @@ fn sanitize_window(window: Option<WindowGeometry>) -> Option<WindowGeometry> {
     window.and_then(WindowGeometry::sanitized)
 }
 
+fn sanitize_font_family(value: Option<String>) -> Option<String> {
+    value
+        .map(|family| family.trim().to_string())
+        .filter(|family| !family.is_empty())
+}
+
 fn sanitize_pinned_paths(paths: Vec<PinnedRemotePath>) -> Vec<PinnedRemotePath> {
     let mut seen = std::collections::BTreeSet::new();
     paths
@@ -365,6 +371,10 @@ pub struct Settings {
     pub show_whats_new: bool,
     /// UI font size level (1..=5, default 2 = baseline).
     pub font_level: u8,
+    /// Preferred UI font family (`None` = probed default).
+    pub ui_font_family: Option<String>,
+    /// Preferred monospace font family (`None` = probed default).
+    pub mono_font_family: Option<String>,
     /// Whether the remote list shows the 权限 column.
     pub show_permission_column: bool,
     /// How permission bits are formatted in the remote list.
@@ -406,6 +416,8 @@ impl Default for Settings {
             show_hidden: true,
             show_whats_new: true,
             font_level: DEFAULT_FONT_LEVEL,
+            ui_font_family: None,
+            mono_font_family: None,
             show_permission_column: true,
             permission_format: PermissionFormat::default(),
             pinned_paths: Vec::new(),
@@ -512,6 +524,8 @@ impl SettingsStore {
                 }
                 settings.last_profile_id = sanitize_last_profile_id(settings.last_profile_id);
                 settings.font_level = clamp_font_level(settings.font_level);
+                settings.ui_font_family = sanitize_font_family(settings.ui_font_family);
+                settings.mono_font_family = sanitize_font_family(settings.mono_font_family);
                 settings.pinned_paths = sanitize_pinned_paths(settings.pinned_paths);
                 settings.last_shown_version = settings
                     .last_shown_version
@@ -600,6 +614,8 @@ impl SettingsStore {
             next.window = None;
         }
         next.last_profile_id = sanitize_last_profile_id(next.last_profile_id);
+        next.ui_font_family = sanitize_font_family(next.ui_font_family);
+        next.mono_font_family = sanitize_font_family(next.mono_font_family);
         next.pinned_paths = sanitize_pinned_paths(next.pinned_paths);
         let bytes = serde_json::to_vec_pretty(&next)
             .map_err(|error| SettingsError::Serialize(error.to_string()))?;
@@ -732,6 +748,8 @@ mod tests {
         assert!(settings.show_hidden, "hidden files are shown by default");
         assert!(settings.show_whats_new, "whats-new notice is on by default");
         assert_eq!(settings.font_level, DEFAULT_FONT_LEVEL);
+        assert_eq!(settings.ui_font_family, None);
+        assert_eq!(settings.mono_font_family, None);
         assert!(settings.show_permission_column);
         assert_eq!(settings.permission_format, PermissionFormat::Rwx);
         assert!(settings.pinned_paths.is_empty());
@@ -757,6 +775,8 @@ mod tests {
                 settings.show_hidden = false;
                 settings.show_whats_new = false;
                 settings.font_level = 4;
+                settings.ui_font_family = Some("Noto Sans SC".to_string());
+                settings.mono_font_family = Some("JetBrains Mono".to_string());
                 settings.show_permission_column = false;
                 settings.permission_format = PermissionFormat::Numeric;
                 settings.pinned_paths = vec![PinnedRemotePath {
@@ -782,6 +802,14 @@ mod tests {
         assert!(!store.settings().show_hidden);
         assert!(!store.settings().show_whats_new);
         assert_eq!(store.settings().font_level, 4);
+        assert_eq!(
+            store.settings().ui_font_family.as_deref(),
+            Some("Noto Sans SC")
+        );
+        assert_eq!(
+            store.settings().mono_font_family.as_deref(),
+            Some("JetBrains Mono")
+        );
         assert!(!store.settings().show_permission_column);
         assert_eq!(
             store.settings().permission_format,
@@ -1123,5 +1151,18 @@ mod tests {
                 },
             ]
         );
+    }
+    #[test]
+    fn font_families_are_trimmed_and_blank_becomes_default() {
+        let dir = TempDir::new("fonts");
+        fs::write(
+            dir.path(),
+            br#"{"version":1,"ui_font_family":"  Segoe UI  ","mono_font_family":"   "}"#,
+        )
+        .unwrap();
+        let (store, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        assert_eq!(store.settings().ui_font_family.as_deref(), Some("Segoe UI"));
+        assert_eq!(store.settings().mono_font_family, None);
     }
 }
