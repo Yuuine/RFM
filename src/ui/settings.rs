@@ -12,6 +12,10 @@ use gpui_kit::*;
 
 use crate::app::AppShell;
 use crate::assets::ExtraIcon;
+use crate::config::PermissionFormat;
+use crate::ui::components::{SegmentedOption, segmented_control, settings_icon_tile, surface_card};
+use crate::ui::font_picker::FontPickerKind;
+use crate::ui::font_scale::font_px;
 use crate::ui::palette::*;
 use crate::ui::recovery::display_path;
 use crate::ui::widgets::*;
@@ -29,6 +33,29 @@ pub(crate) enum SettingsSection {
     /// Version, license and software update information.
     About,
 }
+
+/// Stable key persisted in saved tab snapshots for a settings category.
+pub(crate) fn settings_section_key(section: SettingsSection) -> &'static str {
+    match section {
+        SettingsSection::General => "general",
+        SettingsSection::Appearance => "appearance",
+        SettingsSection::DataLogs => "data_logs",
+        SettingsSection::About => "about",
+    }
+}
+
+/// Parses a persisted settings category key (unknown keys fall back to 常规).
+pub(crate) fn settings_section_from_key(key: &str) -> SettingsSection {
+    match key.trim() {
+        "appearance" => SettingsSection::Appearance,
+        "data_logs" => SettingsSection::DataLogs,
+        "about" => SettingsSection::About,
+        _ => SettingsSection::General,
+    }
+}
+
+/// Labels for the five UI font levels (1..=5).
+const FONT_LEVEL_LABELS: [&str; 5] = ["小", "中", "大", "超大", "最大"];
 
 /// Repository link shown on the About & Updates page.
 const REPOSITORY_URL: &str = "https://github.com/Yuuine/RFM";
@@ -83,33 +110,33 @@ fn about_info(view: &Entity<AppShell>) -> Div {
                 .ml(px(20.))
                 .child(
                     div()
-                        .text_size(px(26.))
+                        .text_size(font_px(26.))
                         .font_weight(FontWeight::BOLD)
-                        .line_height(px(34.))
+                        .line_height(font_px(34.))
                         .text_color(rgb(TEXT))
                         .child("RFM"),
                 )
                 .child(
                     div()
                         .mt(px(2.))
-                        .text_size(px(13.5))
-                        .line_height(px(18.))
+                        .text_size(font_px(13.5))
+                        .line_height(font_px(18.))
                         .text_color(rgb(TEXT_SECONDARY))
                         .child("Remote File Manager"),
                 )
                 .child(
                     div()
                         .mt(px(10.))
-                        .text_size(px(14.))
-                        .line_height(px(20.))
+                        .text_size(font_px(14.))
+                        .line_height(font_px(20.))
                         .text_color(rgb(TEXT_SECONDARY))
                         .child(format!("版本 {}", env!("CARGO_PKG_VERSION"))),
                 )
                 .child(
                     div()
                         .mt(px(4.))
-                        .text_size(px(14.))
-                        .line_height(px(20.))
+                        .text_size(font_px(14.))
+                        .line_height(font_px(20.))
                         .text_color(rgb(TEXT_SECONDARY))
                         .child("协议许可证：MIT OR Apache-2.0"),
                 )
@@ -170,9 +197,9 @@ fn whats_new_toggle_row(
         .child(
             v_flex().flex_1().min_w_0().mr(px(16.)).child(
                 div()
-                    .text_size(px(14.))
+                    .text_size(font_px(14.))
                     .font_weight(FontWeight::MEDIUM)
-                    .line_height(px(20.))
+                    .line_height(font_px(20.))
                     .text_color(rgb(TEXT))
                     .child("更新后显示新功能"),
             ),
@@ -191,19 +218,6 @@ fn open_folder(dir: &Path) {
     {
         let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
     }
-}
-
-/// Soft rounded icon tile used by settings rows.
-pub(crate) fn settings_icon_tile(icon: ExtraIcon) -> Div {
-    div()
-        .size(px(34.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_shrink_0()
-        .rounded(px(10.))
-        .bg(rgb(PRIMARY_SOFT))
-        .child(Icon::new(icon).size(px(17.)).text_color(rgb(PRIMARY)))
 }
 
 /// One clickable / focusable switch row: the whole row toggles on click,
@@ -247,14 +261,102 @@ fn toggle_row(
         .child(
             v_flex().flex_1().min_w_0().ml(px(14.)).mr(px(14.)).child(
                 div()
-                    .text_size(px(14.))
+                    .text_size(font_px(14.))
                     .font_weight(FontWeight::MEDIUM)
-                    .line_height(px(20.))
+                    .line_height(font_px(20.))
                     .text_color(rgb(TEXT))
                     .child(title),
             ),
         )
         .child(switch(switch_id, checked, focused))
+}
+
+/// Dropdown-like trigger showing the current font family and a chevron; opens
+/// the font picker modal when clicked.
+fn font_select_trigger(
+    view: &Entity<AppShell>,
+    id: &'static str,
+    kind: FontPickerKind,
+    family: String,
+) -> Stateful<Div> {
+    let view_click = view.clone();
+    h_flex()
+        .id(id)
+        .w(px(200.))
+        .h(px(32.))
+        .flex_shrink_0()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .px(px(10.))
+        .rounded(px(8.))
+        .bg(rgb(WHITE))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .occlude()
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(0xF2F7FC)))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_click(move |_, _, cx| {
+            view_click.update(cx, |this, cx| this.open_font_picker(kind, cx));
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(font_px(13.))
+                .text_color(rgb(TEXT))
+                .whitespace_nowrap()
+                .truncate()
+                .child(family),
+        )
+        .child(
+            Icon::new(ExtraIcon::ChevronDown)
+                .size(px(14.))
+                .flex_shrink_0()
+                .text_color(rgb(TEXT_SECONDARY)),
+        )
+}
+
+/// One settings row for choosing a font family (title, description and the
+/// picker trigger on the right).
+fn font_setting_row(
+    icon: ExtraIcon,
+    title: &'static str,
+    description: String,
+    trigger: Stateful<Div>,
+) -> Div {
+    h_flex()
+        .w_full()
+        .min_h(px(72.))
+        .py(px(14.))
+        .px(px(20.))
+        .items_center()
+        .child(settings_icon_tile(icon))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .ml(px(14.))
+                .mr(px(14.))
+                .child(
+                    div()
+                        .text_size(font_px(14.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .line_height(font_px(20.))
+                        .text_color(rgb(TEXT))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .mt(px(3.))
+                        .text_size(font_px(12.5))
+                        .line_height(font_px(17.))
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .child(description),
+                ),
+        )
+        .child(trigger)
 }
 
 impl AppShell {
@@ -266,6 +368,7 @@ impl AppShell {
     ) {
         if self.settings_section != section {
             self.settings_section = section;
+            self.schedule_tabs_save(cx);
             cx.notify();
         }
     }
@@ -273,9 +376,9 @@ impl AppShell {
     fn settings_header(title: &'static str) -> impl IntoElement {
         v_flex().child(
             div()
-                .text_size(px(28.))
+                .text_size(font_px(28.))
                 .font_weight(FontWeight::BOLD)
-                .line_height(px(38.))
+                .line_height(font_px(38.))
                 .text_color(rgb(TEXT))
                 .child(title),
         )
@@ -314,7 +417,7 @@ impl AppShell {
             )
             .child(
                 div()
-                    .text_size(px(13.5))
+                    .text_size(font_px(13.5))
                     .font_weight(if active {
                         FontWeight::MEDIUM
                     } else {
@@ -404,20 +507,22 @@ impl AppShell {
             ));
 
         // ---- right content --------------------------------------------------
-        let card = |id: &'static str| {
-            v_flex()
-                .id(id)
-                .w_full()
-                .rounded(px(14.))
-                .bg(rgb(WHITE))
-                .border_1()
-                .border_color(rgb(BORDER))
-                .overflow_hidden()
-        };
         let row_divider = div().mx(px(20.)).h(px(1.)).bg(rgb(DIVIDER));
 
         let content = match self.settings_section {
             SettingsSection::General => {
+                let remember_tabs = self.settings.settings().remember_tabs;
+                let remember_tabs_row = toggle_row(
+                    &view,
+                    window,
+                    "settings-row-remember-tabs",
+                    "remember-tabs",
+                    &self.settings_remember_tabs_focus,
+                    ExtraIcon::AppWindow,
+                    "记住打开的标签页",
+                    remember_tabs,
+                    |this, _window, cx| this.toggle_remember_tabs(cx),
+                );
                 let hidden_row = toggle_row(
                     &view,
                     window,
@@ -440,13 +545,84 @@ impl AppShell {
                     remember,
                     |this, window, cx| this.toggle_remember_window_geometry(window, cx),
                 );
-                v_flex().child(Self::settings_header("常规")).child(
-                    card("settings-card-general")
-                        .mt(px(24.))
-                        .child(hidden_row)
-                        .child(row_divider)
-                        .child(remember_row),
-                )
+                let show_permission = self.settings.settings().show_permission_column;
+                let permission_format = self.settings.settings().permission_format;
+                let permission_row = toggle_row(
+                    &view,
+                    window,
+                    "settings-row-show-permission",
+                    "show-permission",
+                    &self.settings_show_permission_focus,
+                    ExtraIcon::Lock,
+                    "显示权限列",
+                    show_permission,
+                    |this, _window, cx| this.toggle_show_permission_column(cx),
+                );
+                let mut general_card = surface_card("settings-card-general")
+                    .mt(px(24.))
+                    .child(hidden_row)
+                    .child(div().mx(px(20.)).h(px(1.)).bg(rgb(DIVIDER)))
+                    .child(remember_row)
+                    .child(div().mx(px(20.)).h(px(1.)).bg(rgb(DIVIDER)))
+                    .child(remember_tabs_row)
+                    .child(div().mx(px(20.)).h(px(1.)).bg(rgb(DIVIDER)))
+                    .child(permission_row);
+                let view_format = view.clone();
+                let format_control = segmented_control(
+                    &[
+                        SegmentedOption {
+                            id: "permission-format-rwx".to_string(),
+                            value: PermissionFormat::Rwx,
+                            label: "rwx".into(),
+                            width: 58.,
+                        },
+                        SegmentedOption {
+                            id: "permission-format-numeric".to_string(),
+                            value: PermissionFormat::Numeric,
+                            label: "数字".into(),
+                            width: 58.,
+                        },
+                    ],
+                    permission_format,
+                    show_permission,
+                    move |format, _window, cx| {
+                        view_format.update(cx, |this, cx| {
+                            this.set_permission_format(format, cx);
+                        });
+                    },
+                );
+                let mut format_label = h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .child(settings_icon_tile(ExtraIcon::SlidersHorizontal))
+                    .child(
+                        v_flex().flex_1().min_w_0().ml(px(14.)).mr(px(14.)).child(
+                            div()
+                                .text_size(font_px(14.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .line_height(font_px(20.))
+                                .text_color(rgb(TEXT))
+                                .child("权限格式"),
+                        ),
+                    );
+                if !show_permission {
+                    format_label = format_label.opacity(0.45);
+                }
+                let format_row = h_flex()
+                    .w_full()
+                    .min_h(px(64.))
+                    .py(px(12.))
+                    .px(px(20.))
+                    .items_center()
+                    .child(format_label)
+                    .child(format_control);
+                general_card = general_card
+                    .child(div().mx(px(20.)).h(px(1.)).bg(rgb(DIVIDER)))
+                    .child(format_row);
+                v_flex()
+                    .child(Self::settings_header("常规"))
+                    .child(general_card)
             }
             SettingsSection::Appearance => {
                 let fixed_theme = h_flex()
@@ -462,7 +638,7 @@ impl AppShell {
                     .border_color(rgb(BORDER))
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(font_px(13.))
                             .text_color(rgb(TEXT_SECONDARY))
                             .child("浅色"),
                     )
@@ -471,27 +647,98 @@ impl AppShell {
                             .size(px(12.))
                             .text_color(rgb(TEXT_DISABLED)),
                     );
+                let font_level = self.settings.settings().font_level;
+                let view_font = view.clone();
+                let font_options: Vec<SegmentedOption<u8>> = (1..=5u8)
+                    .map(|level| SegmentedOption {
+                        id: format!("font-level-{level}"),
+                        value: level,
+                        label: FONT_LEVEL_LABELS[(level - 1) as usize].into(),
+                        width: 44.,
+                    })
+                    .collect();
+                let font_control = segmented_control(
+                    &font_options,
+                    font_level,
+                    true,
+                    move |level, _window, cx| {
+                        view_font.update(cx, |this, cx| {
+                            this.set_font_level(level, cx);
+                        });
+                    },
+                );
+                let ui_family = self.fonts.ui_family.clone();
+                let ui_trigger = font_select_trigger(
+                    &view,
+                    "settings-ui-font-trigger",
+                    FontPickerKind::Ui,
+                    ui_family,
+                );
+                let mono_family = self.fonts.mono_family.clone();
+                let mono_trigger = font_select_trigger(
+                    &view,
+                    "settings-mono-font-trigger",
+                    FontPickerKind::Mono,
+                    mono_family,
+                );
                 v_flex().child(Self::settings_header("外观")).child(
-                    card("settings-card-appearance").mt(px(24.)).child(
-                        h_flex()
-                            .w_full()
-                            .min_h(px(72.))
-                            .py(px(14.))
-                            .px(px(20.))
-                            .items_center()
-                            .child(settings_icon_tile(ExtraIcon::Palette))
-                            .child(
-                                v_flex().flex_1().min_w_0().ml(px(14.)).mr(px(14.)).child(
-                                    div()
-                                        .text_size(px(14.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .line_height(px(20.))
-                                        .text_color(rgb(TEXT))
-                                        .child("主题"),
-                                ),
-                            )
-                            .child(fixed_theme),
-                    ),
+                    surface_card("settings-card-appearance")
+                        .mt(px(24.))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_h(px(72.))
+                                .py(px(14.))
+                                .px(px(20.))
+                                .items_center()
+                                .child(settings_icon_tile(ExtraIcon::Palette))
+                                .child(
+                                    v_flex().flex_1().min_w_0().ml(px(14.)).mr(px(14.)).child(
+                                        div()
+                                            .text_size(font_px(14.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .line_height(font_px(20.))
+                                            .text_color(rgb(TEXT))
+                                            .child("主题"),
+                                    ),
+                                )
+                                .child(fixed_theme),
+                        )
+                        .child(div().mx(px(20.)).h(px(1.)).bg(rgb(DIVIDER)))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_h(px(64.))
+                                .py(px(12.))
+                                .px(px(20.))
+                                .items_center()
+                                .child(settings_icon_tile(ExtraIcon::SlidersHorizontal))
+                                .child(
+                                    v_flex().flex_1().min_w_0().ml(px(14.)).mr(px(14.)).child(
+                                        div()
+                                            .text_size(font_px(14.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .line_height(font_px(20.))
+                                            .text_color(rgb(TEXT))
+                                            .child("字体大小"),
+                                    ),
+                                )
+                                .child(font_control),
+                        )
+                        .child(div().mx(px(20.)).h(px(1.)).bg(rgb(DIVIDER)))
+                        .child(font_setting_row(
+                            ExtraIcon::Palette,
+                            "界面字体",
+                            "用于菜单、按钮和文件列表".to_string(),
+                            ui_trigger,
+                        ))
+                        .child(div().mx(px(20.)).h(px(1.)).bg(rgb(DIVIDER)))
+                        .child(font_setting_row(
+                            ExtraIcon::SlidersHorizontal,
+                            "等宽字体",
+                            "用于日志、路径和代码块".to_string(),
+                            mono_trigger,
+                        )),
                 )
             }
             SettingsSection::DataLogs => {
@@ -514,9 +761,9 @@ impl AppShell {
                                 .mr(px(14.))
                                 .child(
                                     div()
-                                        .text_size(px(14.))
+                                        .text_size(font_px(14.))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .line_height(px(20.))
+                                        .line_height(font_px(20.))
                                         .text_color(rgb(TEXT))
                                         .child(label),
                                 )
@@ -525,8 +772,8 @@ impl AppShell {
                                         .mt(px(4.))
                                         .min_w_0()
                                         .font_family(mono.clone())
-                                        .text_size(px(12.5))
-                                        .line_height(px(18.))
+                                        .text_size(font_px(12.5))
+                                        .line_height(font_px(18.))
                                         .text_color(rgb(TEXT_SECONDARY))
                                         .whitespace_nowrap()
                                         .truncate()
@@ -537,14 +784,14 @@ impl AppShell {
                             btn(button_id, "打开", BtnKind::Secondary, 28., 16.)
                                 .w(px(64.))
                                 .flex_shrink_0()
-                                .text_size(px(13.))
+                                .text_size(font_px(13.))
                                 .on_click(move |_, _window, _cx| {
                                     open_folder(&dir);
                                 }),
                         )
                 };
                 v_flex().child(Self::settings_header("数据与日志")).child(
-                    card("settings-card-data")
+                    surface_card("settings-card-data")
                         .mt(px(24.))
                         .child(folder_row(
                             "配置文件夹",

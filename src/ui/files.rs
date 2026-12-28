@@ -10,7 +10,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::config::{ColumnWidths, SortColumn, SortPreference};
+use crate::config::{ColumnWidths, PermissionFormat, SortColumn, SortPreference};
 use crate::sftp::{EntryKind, FsEntry, FsError, is_hidden, normalize_remote, parent_remote};
 use crate::ui::state::format_local_minute;
 
@@ -240,6 +240,38 @@ impl RemoteBrowser {
             deleted_count: 0,
             next_request_id: 0,
         }
+    }
+
+    /// Applies a persisted location (path and history) before the restored
+    /// directory is listed. The caller starts the listing via `refresh_request`.
+    pub fn restore_location(&mut self, path: Option<&str>, back: &[String], forward: &[String]) {
+        let target = path
+            .filter(|path| path.trim().starts_with('/'))
+            .map(normalize_remote)
+            .unwrap_or_else(|| self.home_dir.clone());
+        self.path = target.clone();
+        self.back = back
+            .iter()
+            .filter(|entry| entry.trim().starts_with('/'))
+            .map(|entry| normalize_remote(entry))
+            .collect();
+        self.forward = forward
+            .iter()
+            .filter(|entry| entry.trim().starts_with('/'))
+            .map(|entry| normalize_remote(entry))
+            .collect();
+        self.reset_for_navigation(target);
+    }
+
+    /// Resets the location to `home` without pushing the failed path onto the
+    /// back history; used when a restored directory no longer exists.
+    pub fn reset_to_home(&mut self, home: &str) -> (RequestId, String) {
+        let home = normalize_remote(home);
+        self.home_dir = home.clone();
+        self.back.clear();
+        self.forward.clear();
+        self.reset_for_navigation(home.clone());
+        self.start_list(home, false)
     }
 
     /// Allocates the next request id.
@@ -885,12 +917,15 @@ pub fn format_entry_size(entry: &FsEntry) -> String {
     }
 }
 
-/// Formats permission bits as an `ls`-style 10-character rwx string using
-/// `entry.kind` for the type character.
-pub fn format_entry_mode(entry: &FsEntry) -> String {
+/// Formats permission bits as an `ls`-style 10-character rwx string or a
+/// four-digit octal value, depending on the selected display format.
+pub fn format_entry_mode(entry: &FsEntry, format: PermissionFormat) -> String {
     let Some(mode) = entry.mode else {
         return "—".to_string();
     };
+    if format == PermissionFormat::Numeric {
+        return format!("{:04o}", mode & 0o7777);
+    }
     let mut out = String::with_capacity(10);
     out.push(entry.kind.mode_char());
     let bits = [
@@ -1409,10 +1444,14 @@ mod tests {
 
         let mut f = entry("x", EntryKind::File, Some(10), Some(1_700_000_000));
         f.mode = Some(0o100_644);
-        assert_eq!(format_entry_mode(&f), "-rw-r--r--");
+        assert_eq!(format_entry_mode(&f, PermissionFormat::Rwx), "-rw-r--r--");
+        assert_eq!(format_entry_mode(&f, PermissionFormat::Numeric), "0644");
         assert_eq!(format_entry_size(&f), "10 B");
+        f.mode = Some(0o104_755);
+        assert_eq!(format_entry_mode(&f, PermissionFormat::Numeric), "4755");
         f.mode = None;
-        assert_eq!(format_entry_mode(&f), "—");
+        assert_eq!(format_entry_mode(&f, PermissionFormat::Rwx), "—");
+        assert_eq!(format_entry_mode(&f, PermissionFormat::Numeric), "—");
         assert_eq!(
             format_entry_size(&entry("d", EntryKind::Directory, None, None)),
             "—"
@@ -1420,7 +1459,10 @@ mod tests {
         let mut link = entry("latest", EntryKind::Symlink, None, None);
         link.mode = Some(0o120_777);
         link.symlink_target = Some("src".to_string());
-        assert_eq!(format_entry_mode(&link), "lrwxrwxrwx");
+        assert_eq!(
+            format_entry_mode(&link, PermissionFormat::Rwx),
+            "lrwxrwxrwx"
+        );
         assert_eq!(display_name(&link), "latest → src");
         assert_eq!(format_entry_modified(&link, 0), "—");
         assert_eq!(format_entry_modified(&f, 0), "2023-11-14 22:13");
@@ -1459,7 +1501,7 @@ mod tests {
         assert_eq!(row.size, Some(0));
         assert_eq!(format_entry_size(row), "0 B");
         assert_eq!(row.kind.label(), "文件");
-        assert_eq!(format_entry_mode(row), "—");
+        assert_eq!(format_entry_mode(row, PermissionFormat::Rwx), "—");
         assert_eq!(row.modified, None);
     }
 
@@ -1474,5 +1516,43 @@ mod tests {
         b.remove_entry("/home/user/新建文件夹");
         assert!(!b.deleting.contains("/home/user/新建文件夹"));
         assert_eq!(b.visible_len(), 1);
+    }
+    #[test]
+    fn restored_location_applies_path_and_history() {
+        let mut b = browser();
+        b.restore_location(
+            Some("/home/user/project/"),
+            &["/home/user".to_string(), "relative".to_string()],
+            &["/home/user/project/src".to_string()],
+        );
+        assert_eq!(b.path, "/home/user/project");
+        assert_eq!(b.back, vec!["/home/user"]);
+        assert_eq!(b.forward, vec!["/home/user/project/src"]);
+        assert!(b.can_back());
+        assert!(b.can_forward());
+    }
+
+    #[test]
+    fn restored_location_without_path_opens_home() {
+        let mut b = browser();
+        b.restore_location(None, &[], &[]);
+        assert_eq!(b.path, "/home/user");
+        assert!(!b.can_back());
+        assert!(!b.can_forward());
+    }
+
+    #[test]
+    fn reset_to_home_clears_history_and_lists_home() {
+        let mut b = browser();
+        b.restore_location(Some("/missing/dir"), &["/home/user".to_string()], &[]);
+        let (id, path) = b.reset_to_home("/home/user");
+        assert_eq!(path, "/home/user");
+        assert_eq!(b.path, "/home/user");
+        assert!(b.back.is_empty());
+        assert!(b.forward.is_empty());
+        assert!(matches!(
+            b.on_listed(id, &path, Vec::new()),
+            ListOutcome::Listed { probe: false }
+        ));
     }
 }

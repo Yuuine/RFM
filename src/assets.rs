@@ -3,6 +3,9 @@
 //! log-out, plug, x, funnel). Only these extra SVGs are embedded — not the full ~1800
 //! icon catalog — to keep the single exe light.
 
+#[path = "icons/material_icons.rs"]
+pub(crate) mod material_icons;
+
 use std::borrow::Cow;
 
 use gpui_kit::assets::icon_assets;

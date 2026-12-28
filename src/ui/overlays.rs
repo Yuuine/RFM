@@ -16,6 +16,7 @@ use gpui_kit::*;
 
 use crate::app::{AppShell, MenuAction, MenuKind};
 use crate::assets::{ExtraIcon, menu_new_file, menu_new_folder};
+use crate::ui::font_scale::font_px;
 use crate::ui::log_console::{DRAWER_BOTTOM_GAP, DRAWER_HEADER_HEIGHT};
 use crate::ui::palette::*;
 use crate::ui::remote::REMOTE_TOOLBAR_HEIGHT;
@@ -65,8 +66,8 @@ impl AppShell {
                 .child(
                     div()
                         .max_w(px(420.))
-                        .text_size(px(14.))
-                        .line_height(px(20.))
+                        .text_size(font_px(14.))
+                        .line_height(font_px(20.))
                         .text_color(rgb(TEXT))
                         .child(toast.message.clone()),
                 );
@@ -113,11 +114,20 @@ impl AppShell {
         let view = cx.entity();
 
         // 6 px padding top/bottom, 32 px per item, 9 px per separator.
+        let file_row_is_dir = match &menu.kind {
+            MenuKind::FileRow { path } => self
+                .active
+                .remote
+                .visible
+                .iter()
+                .any(|entry| entry.path == *path && entry.enter_path().is_some()),
+            _ => false,
+        };
         let (width, height) = match menu.kind {
             MenuKind::Pill => (200.0_f32, 85.0_f32),
             MenuKind::Profile(_) => (200.0, 149.0),
-            MenuKind::FileRow { .. } => (212.0, 181.0),
-            MenuKind::Blank => (220.0, 181.0),
+            MenuKind::FileRow { .. } => (240.0, if file_row_is_dir { 181.0 } else { 149.0 }),
+            MenuKind::Blank => (240.0, 222.0),
             MenuKind::ToolbarNew => (216.0, 74.0),
         };
         let toolbar_new = menu.kind == MenuKind::ToolbarNew;
@@ -227,8 +237,9 @@ impl AppShell {
                     .into_any_element(),
                 );
             }
-            MenuKind::FileRow { .. } => {
+            MenuKind::FileRow { path } => {
                 let selected = self.active.remote.selected_count();
+                let pinned = self.is_pinned_remote_path(path);
                 children.push(
                     menu_item_full(
                         &view,
@@ -242,20 +253,26 @@ impl AppShell {
                     )
                     .into_any_element(),
                 );
-                children.push(
-                    menu_item_full(
-                        &view,
-                        "file-download-default",
-                        MenuAction::DownloadToDownloads,
-                        "下载到「下载」文件夹",
-                        Icon::new(ExtraIcon::Download),
-                        false,
-                        selected >= 1,
-                        None,
-                    )
-                    .into_any_element(),
-                );
                 children.push(menu_separator().into_any_element());
+                if file_row_is_dir {
+                    children.push(
+                        menu_item_full(
+                            &view,
+                            "file-pin",
+                            MenuAction::TogglePinFolder,
+                            if pinned {
+                                "取消固定到快捷访问"
+                            } else {
+                                "固定到快捷访问"
+                            },
+                            Icon::new(IconName::Star),
+                            false,
+                            true,
+                            None,
+                        )
+                        .into_any_element(),
+                    );
+                }
                 children.push(
                     menu_item_full(
                         &view,
@@ -265,7 +282,7 @@ impl AppShell {
                         Icon::new(IconName::Copy),
                         false,
                         true,
-                        None,
+                        Some("Ctrl+Shift+C"),
                     )
                     .into_any_element(),
                 );
@@ -353,7 +370,7 @@ impl AppShell {
                         Icon::new(ExtraIcon::FolderUp),
                         false,
                         !self.active.remote_ui.file_dialog_pending,
-                        None,
+                        Some("Ctrl+Shift+U"),
                     )
                     .into_any_element(),
                 );
@@ -379,6 +396,25 @@ impl AppShell {
                         Icon::new(ExtraIcon::FilePlus),
                         false,
                         can_create,
+                        None,
+                    )
+                    .into_any_element(),
+                );
+                children.push(menu_separator().into_any_element());
+                let pinned_current = self.is_pinned_remote_path(&self.active.remote.path);
+                children.push(
+                    menu_item_full(
+                        &view,
+                        "blank-pin-folder",
+                        MenuAction::TogglePinFolder,
+                        if pinned_current {
+                            "取消固定当前文件夹"
+                        } else {
+                            "固定当前文件夹到快捷访问"
+                        },
+                        Icon::new(IconName::Star),
+                        false,
+                        true,
                         None,
                     )
                     .into_any_element(),
@@ -471,7 +507,7 @@ impl AppShell {
                     )
                     .child(
                         div()
-                            .text_size(px(16.))
+                            .text_size(font_px(16.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(TEXT))
                             .child("删除连接"),
@@ -497,8 +533,8 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(20.))
-                    .text_size(px(14.))
-                    .line_height(px(22.))
+                    .text_size(font_px(14.))
+                    .line_height(font_px(22.))
                     .text_color(rgb(TEXT))
                     .child(format!("确定要删除连接“{name}”吗？")),
             )
@@ -523,8 +559,8 @@ impl AppShell {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(13.))
-                            .line_height(px(18.))
+                            .text_size(font_px(13.))
+                            .line_height(font_px(18.))
                             .text_color(rgb(TEXT))
                             .child(
                                 "已保存的密码或口令也会从 Windows 凭据管理器中清除，此操作不可恢复。",
@@ -621,7 +657,7 @@ impl AppShell {
                     )
                     .child(
                         div()
-                            .text_size(px(16.))
+                            .text_size(font_px(16.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(TEXT))
                             .child("删除远程项目"),
@@ -661,7 +697,7 @@ impl AppShell {
                 .child(icon.size(px(15.)).text_color(rgb(color)))
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(font_px(13.))
                         .text_color(rgb(TEXT))
                         .whitespace_nowrap()
                         .child(entry.name.clone()),
@@ -669,7 +705,7 @@ impl AppShell {
             if !suffix.is_empty() {
                 row = row.child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(font_px(12.))
                         .text_color(rgb(TEXT_SECONDARY))
                         .whitespace_nowrap()
                         .child(suffix),
@@ -684,7 +720,7 @@ impl AppShell {
                     .flex()
                     .items_center()
                     .pl(px(21.))
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .child(format!("… 等 {} 项", count - visible_count))
                     .into_any_element(),
@@ -697,8 +733,8 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(20.))
-                    .text_size(px(14.))
-                    .line_height(px(22.))
+                    .text_size(font_px(14.))
+                    .line_height(font_px(22.))
                     .text_color(rgb(TEXT))
                     .child(format!("确定要删除以下 {count} 个项目吗？")),
             )
@@ -736,8 +772,8 @@ impl AppShell {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(13.))
-                            .line_height(px(18.))
+                            .text_size(font_px(13.))
+                            .line_height(font_px(18.))
                             .text_color(rgb(TEXT))
                             .child("文件夹及其中的全部内容将被递归删除，且不可恢复。"),
                     ),
@@ -842,7 +878,7 @@ impl AppShell {
             )
             .child(
                 div()
-                    .text_size(px(16.))
+                    .text_size(font_px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
                     .child("断开连接"),
@@ -854,8 +890,8 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(16.))
-                    .text_size(px(14.))
-                    .line_height(px(22.))
+                    .text_size(font_px(14.))
+                    .line_height(font_px(22.))
                     .text_color(rgb(TEXT))
                     .child(format!(
                         "有 {} 个传输正在进行，断开将停止它们，之后可手动重试（临时文件会保留）。",
@@ -883,8 +919,8 @@ impl AppShell {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(13.))
-                            .line_height(px(18.))
+                            .text_size(font_px(13.))
+                            .line_height(font_px(18.))
                             .text_color(rgb(TEXT))
                             .child("等待重连的任务也会停止并标记为失败。"),
                     ),
@@ -949,7 +985,7 @@ fn new_menu_item(
             div()
                 .flex_1()
                 .min_w(px(0.))
-                .text_size(px(13.))
+                .text_size(font_px(13.))
                 .text_color(rgb(color))
                 .whitespace_nowrap()
                 .child(label),
@@ -958,7 +994,7 @@ fn new_menu_item(
         row = row.child(
             div()
                 .ml(px(10.))
-                .text_size(px(12.))
+                .text_size(font_px(12.))
                 .text_color(rgb(if enabled { TEXT_MUTED } else { TEXT_DISABLED }))
                 .whitespace_nowrap()
                 .child(shortcut),
@@ -1028,7 +1064,7 @@ fn menu_item_full(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(14.))
+                .text_size(font_px(14.))
                 .text_color(rgb(color))
                 .whitespace_nowrap()
                 .child(label),
@@ -1037,7 +1073,7 @@ fn menu_item_full(
         row = row.child(
             div()
                 .ml(px(10.))
-                .text_size(px(12.))
+                .text_size(font_px(12.))
                 .text_color(rgb(if enabled { TEXT_MUTED } else { TEXT_DISABLED }))
                 .whitespace_nowrap()
                 .child(shortcut),

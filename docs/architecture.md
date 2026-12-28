@@ -17,9 +17,9 @@ RFM（Remote File Manager）是精简的 Windows SSH/SFTP 客户端：单窗口�
 - `src/sftp/`：远程目录与文件操作（ListDir / CreateFolder / CreateFile / Rename / Delete）
 - `src/transfer/`：每标签传输队列、上传下载 pipeline、`.rfmpart` 续传、冲突/重试、速度聚合
 - `src/update/`：应用内更新（`latest.json` 解析/版本比较、WinHTTP 下载、SHA-256 校验、Inno 安装版检测与 `runas` 启动安装器；绿色版跳转 Releases）
-- `src/ui/`：GPUI 视图与交互（`tabs` 多标签/标题栏、`remote` 远程视图、`files` 浏览状态、`home`、`connect_dialog`、`hostkey`、`log_console` 状态栏与抽屉、`settings` 设置标签、`whats_new` 新功能标签页、`overlays` 菜单/确认、`recovery`/`crash` 恢复与错误页）
+- `src/ui/`：GPUI 视图与交互（`tabs` 多标签/标题栏、`remote` 远程视图、`files` 浏览状态、`home`、`connect_dialog`、`hostkey`、`log_console` 状态栏与抽屉、`settings` 设置标签、`whats_new` 新功能标签页、`overlays` 菜单/确认、`recovery`/`crash` 恢复与错误页）；`src/ui/components/` 为内部组件层（`button`、`switch`、`modal`、`segmented`、`badge`、`icon_tile`、`card`），统一复用控件样式；`ui/widgets.rs` 只保留 `spinning_icon` / 图标 / checkbox / radio / dot 等底层原语并兼容 re-export 组件；颜色/尺寸走 `ui/palette.rs` token，新页面优先复用组件，不重复拼写控件样式。
 - `src/logging.rs`、`src/crash_guard.rs`：日志、轮转、panic 钩子、看守进程 `--crash-guard`
-- `src/assets.rs`、`src/icons/`、`assets/app-icon.*`、`build.rs`：内嵌图标资源
+- `src/assets.rs`、`src/icons/`、`src/ui/file_icons.rs`、`assets/app-icon.*`、`build.rs`：内嵌图标资源（工具栏 Tabler/Bootstrap 双色图标；远程文件与分类文件夹 Material Icon Theme 按颜色拆层还原多色；普通文件夹使用 Microsoft Fluent Emoji 传统黄色打开文件夹双层图标）
 - `themes/rfm-light.json`：RFM Light 主题与设计 token
 
 ## 线程与通信
@@ -30,10 +30,10 @@ RFM（Remote File Manager）是精简的 Windows SSH/SFTP 客户端：单窗口�
 - **短阻塞任务**：私钥解密用 `spawn_blocking`；`rfd` 对话框在独立后台线程执行，结果经 channel 回到发起标签。
 
 ## 数据与配置
-- 配置目录 `%APPDATA%\RemoteFileManager\`：`profiles.json`、`settings.json`、`known_hosts`；原子写、`version` 字段，损坏文件备份为 `.bak`/时间戳。启动只读预检，损坏文件经用户确认后才备份重建。
+- 配置目录 `%APPDATA%\RemoteFileManager\`：`profiles.json`、`settings.json`、`known_hosts`；原子写、`version` 字段，损坏文件备份为 `.bak`/时间戳。启动只读预检，损坏文件经用户确认后才备份重建。debug 构建默认改用 `RemoteFileManager-dev`（配置、日志、keyring 服务、更新临时目录均隔离），release 构建保持 `RemoteFileManager`；`--data-dir` / `RFM_DATA_DIR` 覆盖全部路径。
 - 凭据存入 Windows 凭据管理器，服务名 `RemoteFileManager`（密码与私钥口令）；`--memory-credentials` 使用内存实现。
 - 日志 `%LOCALAPPDATA%\RemoteFileManager\logs\app.log`：2 MiB × 3 份轮转；panic 写入 `[ERROR] [panic]` 与 `crash.json` 后以退出码 101 退出，由 `--crash-guard <pid>` 看守进程显示错误页。
-- `settings.json` 持久化：隐藏文件、排序、列宽、上次下载目录、底部抽屉高度与页签（开合不持久化）、窗口几何与 `remember_window_geometry`、`last_profile_id`、更新后显示新功能（`show_whats_new`）。
+- `settings.json` 持久化：隐藏文件、排序、列宽、上次下载目录、底部抽屉高度与页签（开合不持久化）、窗口几何与 `remember_window_geometry`、`last_profile_id`、更新后显示新功能（`show_whats_new`）、字体族（`ui_font_family`/`mono_font_family`，未安装时静默回退默认）、远程快捷访问（`pinned_paths`）、打开的标签页与激活标签（`remember_tabs` 默认开，关闭时清空 `tabs`；远程标签含上次目录与导航历史，不保存凭据）、界面字体档位（`font_level`，5 档「小/中/大/超大/最大」，默认 2 档即「中」；`ui/font_scale.rs` 将文字与行高统一按比例缩放并同步主题基础字号）、远程列表权限列显示开关（`show_permission_column`）与权限格式（`permission_format`: `rwx`/`numeric`，数字显示四位八进制如 `0755`）。
 
 ## 日志
 - 应用日志为原始事件行 `event=... key=value`；`AppLog::record` 同时写文件与 500 条内存缓冲（供界面日志页），`log` 仅写文件；错误只记 `kind/stage`，不记中文用户文案与凭据；`log` crate 桥接仅将 `russh`/`russh_sftp` 原始日志写入文件；`RFM_LOG=debug` 同时开启应用与第三方 DEBUG。
@@ -53,5 +53,5 @@ cargo audit --no-fetch
 - 发布产物为单个 `target/release/RFM.exe`；可执行文件使用 Windows GUI 子系统（不打开控制台窗口），`--version` / `--help` 等 CLI 输出在有父控制台或重定向时可用；`scripts/check-exe.ps1` 要求 PE subsystem 为 GUI、非系统 DLL 导入为 0、同目录 DLL 为 0。
 - 发布打包：`scripts/package-release.ps1` 生成 `dist/RFM.exe`（绿色版）与 `dist/RFM-Setup.exe`（`installer/RFM.iss`，Inno Setup，仅 Windows x64）；文件名固定以便 README 使用 `/releases/latest/download/` 链接跟随最新版本；版本号唯一来源为 `Cargo.toml`，`RFM.iss` 必须由打包脚本传入 `AppVersion`。
 - 版本发布：`release-plz.toml` 使用 `git_only = true`（不发布 crates.io，按 git tag 推导版本）与 `release_always = false`；推送到 `main` 后 `.github/workflows/release-plz.yml` 自动创建/更新 release PR（更新 `Cargo.toml`、`Cargo.lock`、`CHANGELOG.md`），合并该 PR 后由 release-plz 创建 `vX.Y.Z` tag 与 draft GitHub Release，同 workflow 的 Windows job 跑 fmt/clippy/模块测试/E2E/check-exe、打包并生成 `dist/latest.json`（版本、更新说明、两个产物的 size/SHA-256），上传 `RFM.exe`、`RFM-Setup.exe`、`latest.json` 后发布。token 优先 `RFM_RELEASE_PLZ_TOKEN`（PAT，兼容 `RELEASE_PLZ_TOKEN`），否则回退 `GITHUB_TOKEN`（需仓库允许 Actions 创建 PR）。
-- 应用内更新：设置页「关于与更新」检查 `https://github.com/Yuuine/RFM/releases/latest/download/latest.json`；安装版下载 `RFM-Setup.exe` 到 `%TEMP%\RemoteFileManager\updates\<version>`、校验大小/SHA-256，用户确认（有未结束传输时二次确认）后通过 `ShellExecuteExW("runas")` 以 `/SILENT /CLOSEAPPLICATIONS /NORESTART` 启动安装器并退出，安装器完成后以原用户重启 RFM；绿色版仅打开 Releases 页面。安装前把 manifest 的更新说明缓存到 `settings.json` 的 `pending_whats_new`；新版本首次启动在 `show_whats_new` 开启时打开「新功能」标签页一次（`last_shown_version` 记录已展示版本；也可在「关于与更新」点击「此版本新功能」手动打开）。
+- 应用内更新：设置页「关于与更新」检查 `https://github.com/Yuuine/RFM/releases/latest/download/latest.json`；安装版下载 `RFM-Setup.exe` 到 `%TEMP%\RemoteFileManager\updates\<version>`、校验大小/SHA-256，用户确认（有未结束传输时二次确认）后通过 `ShellExecuteExW("runas")` 以 `/SILENT /CLOSEAPPLICATIONS /NORESTART` 启动安装器并退出，安装器完成后以原用户重启 RFM；绿色版仅打开 Releases 页面。安装前把 manifest 的更新说明缓存到 `settings.json` 的 `pending_whats_new`；新版本首次启动在 `show_whats_new` 开启且更新说明非空时打开「新功能」标签页一次（空说明或手动更新无缓存不自动打开；`last_shown_version` 记录已展示版本；也可在「关于与更新」点击「此版本新功能」手动打开，空说明显示紧凑空状态与完整日志入口）。
 - 界面与图标设计以 Penpot 设计稿为准，仓库不维护设计文档与导出图。

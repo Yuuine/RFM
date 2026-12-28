@@ -19,7 +19,7 @@ use gpui_kit::*;
 
 use crate::app::{AppShell, MenuAction, MenuKind, OpenMenu};
 use crate::assets::{ExtraIcon, ToolbarGlyph, chevron_down, plus_circle};
-use crate::config::{ColumnWidths, DrawerPage, SettingsStore, SortColumn};
+use crate::config::{ColumnWidths, DrawerPage, PermissionFormat, SettingsStore, SortColumn};
 use crate::sftp::{
     EntryKind, FsCommand, FsEntry, FsError, FsErrorKind, expand_path_input, file_name_remote,
     join_remote, validate_entry_name,
@@ -30,6 +30,7 @@ use crate::ui::files::{
     RemoteBrowser, breadcrumbs, display_name, format_entry_mode, format_entry_modified,
     format_entry_size,
 };
+use crate::ui::font_scale::font_px;
 use crate::ui::home::click_position;
 use crate::ui::palette::*;
 use crate::ui::state::{RemoteSession, Screen, ToastKind, reconnect_banner_message};
@@ -41,10 +42,6 @@ const FILE_ROW_HEIGHT: f32 = 30.0;
 pub(crate) const REMOTE_TOOLBAR_HEIGHT: f32 = 52.0;
 /// Delay before the loading indicator appears, to avoid flicker.
 const LOADING_INDICATOR_DELAY: Duration = Duration::from_millis(100);
-/// Folder icon tint in the list (matches design 02's warm folder colour).
-const FOLDER_ICON: u32 = 0xF0A33A;
-/// File icon tint.
-const FILE_ICON: u32 = 0x8A97A8;
 /// Scrollbar overlay hit width (fits inside the list's 24 px right padding).
 const SCROLLBAR_WIDTH: f32 = 12.0;
 /// Scrollbar thumb width at rest / on hover / while dragging.
@@ -209,6 +206,21 @@ impl AppShell {
             settings.show_hidden,
             settings.column_widths,
         );
+        self.active.restore_fallback_home = None;
+        if let Some(location) = self.active.restored_remote.take()
+            && (location.path.is_some()
+                || !location.back.is_empty()
+                || !location.forward.is_empty())
+        {
+            self.active.remote.restore_location(
+                location.path.as_deref(),
+                &location.back,
+                &location.forward,
+            );
+            if self.active.remote.path != self.active.remote.home_dir {
+                self.active.restore_fallback_home = Some(self.active.remote.home_dir.clone());
+            }
+        }
         self.active.remote_ui.clear_inputs(window, cx);
         self.active.remote_ui.close_inline_input();
         self.active.remote_ui.scroll = UniformListScrollHandle::new();
@@ -232,6 +244,8 @@ impl AppShell {
     /// remote-view UI state.
     pub(crate) fn end_remote_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.active.fs.detach();
+        self.active.restored_remote = None;
+        self.active.restore_fallback_home = None;
         self.active.remote_delete = None;
         self.active.remote.pending_list = None;
         self.active.remote.loading = false;
@@ -499,6 +513,8 @@ impl AppShell {
                 ListOutcome::Ignored => {}
                 ListOutcome::Listed { probe } => {
                     self.active.remote_ui.mark_loading_finished();
+                    self.active.restore_fallback_home = None;
+                    self.schedule_tabs_save(cx);
                     if probe {
                         self.active.remote_ui.path_editing = false;
                         self.active.remote_ui.path_error = None;
@@ -538,6 +554,12 @@ impl AppShell {
                     self.active.remote_ui.mark_loading_finished();
                     self.active.remote_ui.close_inline_input();
                     self.active.remote.inline_edit = None;
+                    if let Some(home) = self.active.restore_fallback_home.take() {
+                        let (id, path) = self.active.remote.reset_to_home(&home);
+                        self.active.remote_ui.mark_loading_started();
+                        self.send_list_dir(id, path, cx);
+                    }
+                    self.schedule_tabs_save(cx);
                     cx.notify();
                 }
             },
@@ -1380,7 +1402,7 @@ impl AppShell {
         }
         let remote_dir = match &self.active.ui.screen {
             Screen::Remote(_) => self.active.remote.path.clone(),
-            Screen::Home | Screen::Settings | Screen::WhatsNew => return,
+            Screen::Home | Screen::RemotePending(_) | Screen::Settings | Screen::WhatsNew => return,
         };
         let dialog = rfd::FileDialog::new()
             .set_title("选择要上传的文件")
@@ -1409,7 +1431,7 @@ impl AppShell {
         }
         let remote_dir = match &self.active.ui.screen {
             Screen::Remote(_) => self.active.remote.path.clone(),
-            Screen::Home | Screen::Settings | Screen::WhatsNew => return,
+            Screen::Home | Screen::RemotePending(_) | Screen::Settings | Screen::WhatsNew => return,
         };
         let dialog = rfd::FileDialog::new()
             .set_title("选择要上传的文件夹")
@@ -1478,42 +1500,6 @@ impl AppShell {
                 }
             },
         );
-    }
-
-    pub(crate) fn download_to_downloads_folder(&mut self, cx: &mut Context<Self>) {
-        let paths: Vec<String> = self
-            .active
-            .remote
-            .selected_entries()
-            .into_iter()
-            .map(|entry| entry.path)
-            .collect();
-        if paths.is_empty() {
-            return;
-        }
-        let downloads = std::env::var_os("USERPROFILE")
-            .map(PathBuf::from)
-            .map(|home| home.join("Downloads"))
-            .filter(|path| path.is_dir());
-        match downloads {
-            Some(dir) => {
-                let dir_text = dir.display().to_string();
-                let _ = self
-                    .settings
-                    .update(|settings| settings.last_download_dir = Some(dir_text));
-                if matches!(self.active.ui.screen, Screen::Remote(_)) {
-                    self.active.transfer.enqueue_downloads(paths, dir);
-                }
-            }
-            None => {
-                self.toasts.push(
-                    ToastKind::Warning,
-                    "无法找到「下载」文件夹，请使用「下载到…」".to_string(),
-                    Instant::now(),
-                );
-            }
-        }
-        cx.notify();
     }
 
     pub(crate) fn copy_remote_path(&mut self, fallback_path: Option<&str>, cx: &mut Context<Self>) {
@@ -1701,6 +1687,14 @@ impl AppShell {
             }
             "n" if ctrl_shift => {
                 self.start_new_folder(window, cx);
+                true
+            }
+            "c" if ctrl_shift => {
+                self.copy_remote_path(None, cx);
+                true
+            }
+            "u" if ctrl_shift => {
+                self.on_remote_toolbar(RemoteToolbarAction::UploadFolder, window, cx);
                 true
             }
             "u" if ctrl => {
@@ -2127,6 +2121,7 @@ fn nav_button(
     id: &'static str,
     icon: IconName,
     enabled: bool,
+    tooltip: &'static str,
     action: NavAction,
 ) -> Stateful<Div> {
     let base = div()
@@ -2151,6 +2146,7 @@ fn nav_button(
                 });
             })
             .child(Icon::new(icon).size(px(16.)).text_color(rgb(TEXT)))
+            .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
     } else {
         base.child(Icon::new(icon).size(px(16.)).text_color(rgb(TEXT_DISABLED)))
     }
@@ -2177,7 +2173,7 @@ fn toolbar_new_button(view: Entity<AppShell>, enabled: bool, open: bool) -> Stat
         .child(
             div()
                 .ml(px(6.))
-                .text_size(px(13.))
+                .text_size(font_px(13.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(text_color))
                 .whitespace_nowrap()
@@ -2305,7 +2301,7 @@ fn state_button(
         .child(Icon::new(icon).size(px(14.)).text_color(rgb(fg)))
         .child(
             div()
-                .text_size(px(13.))
+                .text_size(font_px(13.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(fg))
                 .whitespace_nowrap()
@@ -2349,6 +2345,7 @@ impl AppShell {
                     "remote-nav-back",
                     IconName::ArrowLeft,
                     !reconnecting && self.active.remote.can_back(),
+                    "后退 (Alt+← / Backspace)",
                     NavAction::Back,
                 ))
                 .child(nav_button(
@@ -2356,6 +2353,7 @@ impl AppShell {
                     "remote-nav-forward",
                     IconName::ArrowRight,
                     !reconnecting && self.active.remote.can_forward(),
+                    "前进 (Alt+→)",
                     NavAction::Forward,
                 ))
                 .child(nav_button(
@@ -2363,6 +2361,7 @@ impl AppShell {
                     "remote-nav-up",
                     IconName::ArrowUp,
                     !reconnecting && self.active.remote.can_up(),
+                    "上一级 (Alt+↑)",
                     NavAction::Up,
                 ))
                 .child(nav_button(
@@ -2370,6 +2369,7 @@ impl AppShell {
                     "remote-nav-refresh",
                     IconName::RefreshCw,
                     !reconnecting,
+                    "刷新 (F5)",
                     NavAction::Refresh,
                 ));
 
@@ -2382,7 +2382,9 @@ impl AppShell {
                     .bg(rgb(WHITE))
                     .border_color(rgb(if error { DANGER } else { PRIMARY }))
                     .text_color(rgb(TEXT))
-                    .text_size(px(13.))
+                    .text_size(font_px(13.))
+                    // Avoid the 1.25rem default clipping YaHei UI underscores.
+                    .line_height(font_px(20.))
                     .prefix(
                         Icon::new(ExtraIcon::House)
                             .size(px(16.))
@@ -2455,7 +2457,7 @@ impl AppShell {
                         })
                         .child(
                             div()
-                                .text_size(px(13.5))
+                                .text_size(font_px(13.5))
                                 .text_color(rgb(if is_last { TEXT } else { TEXT_SECONDARY }))
                                 .whitespace_nowrap()
                                 .child(crumb.label.clone()),
@@ -2528,7 +2530,8 @@ impl AppShell {
                         .bg(rgb(WHITE))
                         .border_color(rgb(BORDER))
                         .text_color(rgb(TEXT))
-                        .text_size(px(13.))
+                        .text_size(font_px(13.))
+                        .line_height(font_px(20.))
                         .cleanable(true)
                         .prefix(
                             Icon::new(IconName::Search)
@@ -2568,7 +2571,7 @@ impl AppShell {
                 .child(dot(7., dot_color))
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(font_px(13.))
                         .text_color(rgb(TEXT))
                         .whitespace_nowrap()
                         .child(pill_label),
@@ -2598,6 +2601,77 @@ impl AppShell {
             );
         }
         bar
+    }
+
+    /// Placeholder page for a restored remote tab that has not connected yet.
+    pub(crate) fn render_pending_remote_page(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let Screen::RemotePending(pending) = &self.active.ui.screen else {
+            return div().id("pending-remote-empty");
+        };
+        let name = pending.display_name.clone();
+        let endpoint = pending.endpoint.clone();
+        let view = cx.entity();
+        let mono = cx.theme().mono_font_family.clone();
+        v_flex()
+            .id("pending-remote-page")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .bg(rgb(BAR_BG))
+            .items_center()
+            .justify_center()
+            .child(
+                v_flex().w(px(420.)).child(
+                    crate::ui::components::surface_card("pending-remote-card")
+                        .p(px(28.))
+                        .items_center()
+                        .child(crate::ui::components::icon_tile(
+                            ExtraIcon::Server,
+                            56.,
+                            28.,
+                            16.,
+                            PRIMARY_SOFT,
+                            PRIMARY,
+                        ))
+                        .child(
+                            div()
+                                .mt(px(16.))
+                                .text_size(font_px(17.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(TEXT))
+                                .whitespace_nowrap()
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .mt(px(4.))
+                                .font_family(mono)
+                                .text_size(font_px(12.5))
+                                .text_color(rgb(TEXT_SECONDARY))
+                                .whitespace_nowrap()
+                                .child(endpoint),
+                        )
+                        .child(
+                            div()
+                                .mt(px(14.))
+                                .text_size(font_px(13.))
+                                .line_height(font_px(19.))
+                                .text_color(rgb(TEXT_SECONDARY))
+                                .child(
+                                    "这个远程标签已从上次会话恢复。连接后可继续上次打开的目录。",
+                                ),
+                        )
+                        .child(
+                            btn("pending-remote-connect", "连接", BtnKind::Primary, 34., 24.)
+                                .mt(px(18.))
+                                .on_click(move |_, window, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.connect_pending_remote_tab(window, cx);
+                                    });
+                                }),
+                        ),
+                ),
+            )
     }
 
     /// Below the top bar: 208 px navigation column, white main area and the
@@ -2648,6 +2722,50 @@ impl AppShell {
         } else {
             self.active.remote.is_root()
         };
+        let pinned_paths: Vec<String> = self
+            .settings
+            .settings()
+            .pinned_paths
+            .iter()
+            .filter(|entry| entry.profile_id == session.profile_id.as_str())
+            .map(|entry| entry.path.clone())
+            .collect();
+        let mut sidebar_nav = v_flex()
+            .mt(px(6.))
+            .child(sidebar_row(
+                view.clone(),
+                "remote-nav-home",
+                Icon::new(ExtraIcon::House),
+                "主目录".into(),
+                home_selected,
+                home_target,
+            ))
+            .child(sidebar_row(
+                view.clone(),
+                "remote-nav-root",
+                Icon::new(IconName::HardDrive),
+                "根目录 /".into(),
+                root_selected,
+                "/".to_string(),
+            ));
+        if !pinned_paths.is_empty() {
+            sidebar_nav = sidebar_nav
+                .child(div().mx(px(16.)).my(px(10.)).h(px(1.)).bg(rgb(DIVIDER)))
+                .child(
+                    div()
+                        .pl(px(18.))
+                        .pb(px(4.))
+                        .text_size(font_px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("快捷访问"),
+                );
+            for (index, path) in pinned_paths.into_iter().enumerate() {
+                let selected = effective_path == path;
+                sidebar_nav =
+                    sidebar_nav.child(sidebar_pinned_row(view.clone(), index, path, selected));
+            }
+        }
         let sidebar = v_flex()
             .w(px(NAV_WIDTH))
             .h_full()
@@ -2657,20 +2775,11 @@ impl AppShell {
             .border_1()
             .border_color(rgb(BORDER))
             .overflow_hidden()
-            .pt(px(14.))
-            .child(
-                div()
-                    .pl(px(16.))
-                    .text_size(px(12.))
-                    .line_height(px(16.))
-                    .text_color(rgb(TEXT_SECONDARY))
-                    .child("远程"),
-            )
+            .pt(px(16.))
             .child(
                 h_flex()
                     .items_center()
                     .h(px(28.))
-                    .mt(px(8.))
                     .pl(px(18.))
                     .pr(px(12.))
                     .gap(px(8.))
@@ -2679,7 +2788,7 @@ impl AppShell {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(13.5))
+                            .text_size(font_px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(TEXT))
                             .whitespace_nowrap()
@@ -2689,33 +2798,14 @@ impl AppShell {
                     .when(reconnecting, |el| {
                         el.child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(font_px(11.))
                                 .text_color(rgb(WARNING))
                                 .whitespace_nowrap()
                                 .child("重连中…"),
                         )
                     }),
             )
-            .child(
-                v_flex()
-                    .mt(px(6.))
-                    .child(sidebar_row(
-                        view.clone(),
-                        "remote-nav-home",
-                        Icon::new(ExtraIcon::House),
-                        "主目录",
-                        home_selected,
-                        home_target,
-                    ))
-                    .child(sidebar_row(
-                        view.clone(),
-                        "remote-nav-root",
-                        Icon::new(IconName::HardDrive),
-                        "根目录 /",
-                        root_selected,
-                        "/".to_string(),
-                    )),
-            );
+            .child(sidebar_nav);
 
         // ---- main area ------------------------------------------------------
         let mut main = v_flex()
@@ -2752,7 +2842,7 @@ impl AppShell {
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(font_px(12.))
                             .text_color(rgb(DANGER))
                             .whitespace_nowrap()
                             .truncate()
@@ -2775,7 +2865,7 @@ impl AppShell {
                 div()
                     .px(px(16.))
                     .py(px(3.))
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .child(error),
             );
@@ -2856,7 +2946,7 @@ impl AppShell {
             })
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(retry_color))
                     .whitespace_nowrap()
@@ -2881,7 +2971,7 @@ impl AppShell {
             })
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(TEXT))
                     .whitespace_nowrap()
@@ -2911,7 +3001,7 @@ impl AppShell {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(13.))
+                        .text_size(font_px(13.))
                         .text_color(rgb(WARNING))
                         .whitespace_nowrap()
                         .truncate()
@@ -2968,7 +3058,7 @@ impl AppShell {
                         view.clone(),
                         "toolbar-upload-folder",
                         ToolbarGlyph::UploadFolder,
-                        "上传文件夹",
+                        "上传文件夹 (Ctrl+Shift+U)",
                         RemoteToolbarAction::UploadFolder,
                         !uploading && !reconnecting,
                         false,
@@ -3057,8 +3147,11 @@ impl AppShell {
                     cx.notify();
                 },
             ));
-        let columns = Column::ALL;
-        for (index, column) in columns.into_iter().enumerate() {
+        let show_permission = self.settings.settings().show_permission_column;
+        let columns = Column::ALL
+            .into_iter()
+            .filter(|column| *column != Column::Permission || show_permission);
+        for (index, column) in columns.enumerate() {
             let width = column.width(&widths).max(24.);
             let sort_col = column.sort_column();
             let active = sort_col == sort.column;
@@ -3095,7 +3188,7 @@ impl AppShell {
             };
             cell = cell.child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .font_weight(weight)
                     .text_color(rgb(color))
                     .whitespace_nowrap()
@@ -3104,7 +3197,7 @@ impl AppShell {
             if active {
                 cell = cell.child(
                     div()
-                        .text_size(px(8.))
+                        .text_size(font_px(8.))
                         .text_color(rgb(TEXT))
                         .child(if sort.ascending { "▲" } else { "▼" }),
                 );
@@ -3219,7 +3312,7 @@ impl AppShell {
                             ))
                             .child(
                                 div()
-                                    .text_size(px(13.))
+                                    .text_size(font_px(13.))
                                     .text_color(rgb(TEXT_SECONDARY))
                                     .child("正在加载…"),
                             ),
@@ -3267,6 +3360,8 @@ impl AppShell {
                         })
                     });
                 let widths = this.active.remote.column_widths;
+                let show_permission = this.settings.settings().show_permission_column;
+                let permission_format = this.settings.settings().permission_format;
                 rows.push(build_file_row(
                     row_view.clone(),
                     index,
@@ -3275,6 +3370,8 @@ impl AppShell {
                     deleting,
                     editing,
                     widths,
+                    show_permission,
+                    permission_format,
                     row_mono.clone(),
                     offset,
                 ));
@@ -3421,7 +3518,7 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(16.))
-                    .text_size(px(16.))
+                    .text_size(font_px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
                     .child("此文件夹为空"),
@@ -3429,7 +3526,7 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(6.))
-                    .text_size(px(13.))
+                    .text_size(font_px(13.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .child("此远程目录中还没有文件。"),
             )
@@ -3446,7 +3543,7 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(12.))
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(TEXT_MUTED))
                     .child("也可以把文件从资源管理器拖到窗口中"),
             )
@@ -3475,7 +3572,7 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(16.))
-                    .text_size(px(16.))
+                    .text_size(font_px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
                     .child(format!("没有匹配「{filter}」的项目")),
@@ -3483,7 +3580,7 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(6.))
-                    .text_size(px(13.))
+                    .text_size(font_px(13.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .child("试试其他关键词，或清除过滤条件查看全部项目。"),
             )
@@ -3505,7 +3602,7 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(12.))
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(TEXT_MUTED))
                     .child(match_count(&self.active.remote)),
             )
@@ -3587,7 +3684,7 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(16.))
-                    .text_size(px(16.))
+                    .text_size(font_px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
                     .child(title),
@@ -3595,7 +3692,7 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(6.))
-                    .text_size(px(13.))
+                    .text_size(font_px(13.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .child(subtitle),
             )
@@ -3609,7 +3706,7 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(12.))
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(TEXT_MUTED))
                     .child("错误码与原始信息已写入日志（不含凭据）"),
             )
@@ -3620,7 +3717,7 @@ fn sidebar_row(
     view: Entity<AppShell>,
     id: &'static str,
     icon: Icon,
-    label: &'static str,
+    label: SharedString,
     selected: bool,
     target: String,
 ) -> Stateful<Div> {
@@ -3649,7 +3746,7 @@ fn sidebar_row(
     )
     .child(
         div()
-            .text_size(px(13.5))
+            .text_size(font_px(13.5))
             .font_weight(if selected {
                 FontWeight::MEDIUM
             } else {
@@ -3663,6 +3760,97 @@ fn sidebar_row(
         let target = target.clone();
         view.update(cx, |this, cx| this.remote_navigate_to(&target, window, cx));
     })
+}
+
+fn sidebar_pinned_row(
+    view: Entity<AppShell>,
+    index: usize,
+    path: String,
+    selected: bool,
+) -> Stateful<Div> {
+    let view_open = view.clone();
+    let view_remove = view.clone();
+    let target = path.clone();
+    let remove_path = path.clone();
+    let tooltip_path = path.clone();
+    let label = if path == "/" {
+        "/".to_string()
+    } else {
+        path.rsplit('/')
+            .find(|part| !part.is_empty())
+            .unwrap_or(path.as_str())
+            .to_string()
+    };
+    h_flex()
+        .id(format!("remote-pin-{index}"))
+        .relative()
+        .mx(px(8.))
+        .h(px(36.))
+        .pl(px(12.))
+        .pr(px(4.))
+        .gap(px(10.))
+        .items_center()
+        .rounded(px(10.))
+        .occlude()
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(0xEAF2FB)))
+        .when(selected, |el| el.bg(rgb(PRIMARY_SOFT)))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .child(
+            Icon::new(ExtraIcon::Folder)
+                .size(px(16.))
+                .flex_shrink_0()
+                .text_color(rgb(if selected { PRIMARY } else { TEXT_SECONDARY })),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(font_px(13.5))
+                .font_weight(if selected {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(rgb(if selected { PRIMARY } else { TEXT }))
+                .whitespace_nowrap()
+                .truncate()
+                .child(label),
+        )
+        .child(
+            div()
+                .id(format!("remote-pin-remove-{index}"))
+                .size(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .rounded(px(7.))
+                .occlude()
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(DANGER_BG)))
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    view_remove.update(cx, |this, cx| {
+                        this.remove_pinned_remote_path(&remove_path, cx);
+                    });
+                })
+                .child(
+                    Icon::new(ExtraIcon::X)
+                        .size(px(12.))
+                        .text_color(rgb(TEXT_SECONDARY)),
+                ),
+        )
+        .on_click(move |_, window, cx| {
+            view_open.update(cx, |this, cx| {
+                this.remote_navigate_to(&target, window, cx);
+            });
+        })
+        .tooltip(move |window, cx| Tooltip::new(tooltip_path.clone()).build(window, cx))
 }
 
 struct InlineRowEdit {
@@ -3680,6 +3868,8 @@ fn build_file_row(
     deleting: bool,
     editing: Option<InlineRowEdit>,
     widths: ColumnWidths,
+    show_permission: bool,
+    permission_format: PermissionFormat,
     mono: SharedString,
     offset: i64,
 ) -> AnyElement {
@@ -3690,11 +3880,14 @@ fn build_file_row(
         .id(format!("file-row-{index}"))
         .w_full()
         .h(px(FILE_ROW_HEIGHT))
-        .px(px(8.));
+        .px(px(8.))
+        .items_center();
+    // Inset the row surface vertically so adjacent selected rows keep a
+    // visible gap (rounded pill look) instead of merging into one block.
     let mut inner = h_flex()
         .id(format!("file-row-inner-{index}"))
         .w_full()
-        .h_full()
+        .h(px(FILE_ROW_HEIGHT - 4.))
         .px(px(14.))
         .items_center()
         .rounded(px(8.))
@@ -3750,7 +3943,8 @@ fn build_file_row(
             .bg(rgb(WHITE))
             .border_color(rgb(if edit.error { DANGER } else { PRIMARY }))
             .text_color(rgb(TEXT))
-            .text_size(px(13.))
+            .text_size(font_px(13.))
+            .line_height(font_px(19.))
             .disabled(edit.pending);
         let input = Styled::h(input, px(24.));
         name_cell = name_cell.child(
@@ -3768,24 +3962,25 @@ fn build_file_row(
                 .child(input),
         );
     } else {
-        let (icon, icon_color) = match entry.kind {
-            EntryKind::Directory => (Icon::new(ExtraIcon::Folder), FOLDER_ICON),
-            EntryKind::File => (Icon::new(IconName::File), FILE_ICON),
-            EntryKind::Symlink => (Icon::new(ExtraIcon::Link), PRIMARY),
-            EntryKind::Other => (Icon::new(IconName::File), FILE_ICON),
+        let icon_el = match entry.kind {
+            EntryKind::Directory | EntryKind::File | EntryKind::Other => {
+                crate::ui::file_icons::entry_icon(entry.kind, &entry.name, 16.).into_any_element()
+            }
+            EntryKind::Symlink => Icon::new(ExtraIcon::Link)
+                .size(px(16.))
+                .text_color(rgb(PRIMARY))
+                .into_any_element(),
         };
-        name_cell = name_cell
-            .child(icon.size(px(16.)).text_color(rgb(icon_color)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(13.))
-                    .text_color(rgb(if deleting { TEXT_DISABLED } else { TEXT }))
-                    .whitespace_nowrap()
-                    .truncate()
-                    .child(display_name(&entry)),
-            );
+        name_cell = name_cell.child(icon_el).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(font_px(13.))
+                .text_color(rgb(if deleting { TEXT_DISABLED } else { TEXT }))
+                .whitespace_nowrap()
+                .truncate()
+                .child(display_name(&entry)),
+        );
         if deleting {
             name_cell = name_cell.child(spinning_icon(
                 format!("spinner-deleting-{index}"),
@@ -3809,7 +4004,7 @@ fn build_file_row(
             .child(
                 div()
                     .font_family(mono.clone())
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .whitespace_nowrap()
                     .child(format_entry_size(&entry)),
@@ -3825,33 +4020,35 @@ fn build_file_row(
             .px(px(8.))
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .whitespace_nowrap()
                     .child(format_entry_modified(&entry, offset)),
             ),
     );
     // ---- permissions ------------------------------------------------------
-    inner = inner.child(
-        h_flex()
-            .w(px(widths.permission.max(24.)))
-            .h_full()
-            .flex_shrink_0()
-            .items_center()
-            .px(px(8.))
-            .child(
-                div()
-                    .font_family(mono.clone())
-                    .text_size(px(12.))
-                    .text_color(rgb(if entry.kind == EntryKind::Symlink {
-                        PRIMARY
-                    } else {
-                        TEXT_SECONDARY
-                    }))
-                    .whitespace_nowrap()
-                    .child(format_entry_mode(&entry)),
-            ),
-    );
+    if show_permission {
+        inner = inner.child(
+            h_flex()
+                .w(px(widths.permission.max(24.)))
+                .h_full()
+                .flex_shrink_0()
+                .items_center()
+                .px(px(8.))
+                .child(
+                    div()
+                        .font_family(mono.clone())
+                        .text_size(font_px(12.))
+                        .text_color(rgb(if entry.kind == EntryKind::Symlink {
+                            PRIMARY
+                        } else {
+                            TEXT_SECONDARY
+                        }))
+                        .whitespace_nowrap()
+                        .child(format_entry_mode(&entry, permission_format)),
+                ),
+        );
+    }
     // ---- type -------------------------------------------------------------
     inner = inner.child(
         h_flex()
@@ -3862,10 +4059,13 @@ fn build_file_row(
             .px(px(8.))
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .whitespace_nowrap()
-                    .child(entry.kind.label()),
+                    .child(crate::ui::file_icons::entry_type_label(
+                        entry.kind,
+                        &entry.name,
+                    )),
             ),
     );
 

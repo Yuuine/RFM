@@ -15,9 +15,13 @@
 //! The controller (`AppShell` in `crate::app`) owns the state; the view
 //! modules implement `impl AppShell` blocks that render pieces of it.
 
+pub mod components;
 pub mod connect_dialog;
 pub mod crash;
+pub mod file_icons;
 pub mod files;
+pub mod font_picker;
+pub mod font_scale;
 pub mod home;
 pub mod hostkey;
 pub mod log_console;

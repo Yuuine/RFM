@@ -279,7 +279,8 @@ pub fn reconnect_remaining_secs(next_retry_at: Instant, now: Instant) -> u64 {
     secs.max(1)
 }
 
-/// Left side of the status bar while a tab is reconnecting.
+/// Reconnect attempt/countdown label (kept for state tests).
+#[cfg(test)]
 pub fn reconnect_status_label(
     display_name: &str,
     snapshot: &ReconnectSnapshot,
@@ -489,6 +490,18 @@ impl RemoteSession {
     }
 }
 
+/// Placeholder for a remote tab restored from the previous session that has
+/// not connected yet (clicking/activating it starts the normal connection).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingRemote {
+    /// Profile this tab reconnects to.
+    pub profile_id: ProfileId,
+    /// Profile display name used as the tab title.
+    pub display_name: String,
+    /// `host:port` shown on the placeholder card.
+    pub endpoint: String,
+}
+
 /// Main view shown below the top bar.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -496,6 +509,8 @@ pub enum Screen {
     Home,
     /// Remote-view shell of the connected session.
     Remote(RemoteSession),
+    /// Restored remote tab waiting for the user to connect.
+    RemotePending(PendingRemote),
     /// Application settings page (opened as its own tab).
     Settings,
     /// What's-new highlights page (opened as its own tab after an update).

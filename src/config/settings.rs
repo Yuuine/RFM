@@ -21,6 +21,17 @@ use crate::config::store::{ConfigProblem, StoreNotice, write_atomic};
 
 /// Current `settings.json` format version.
 pub const SETTINGS_FORMAT_VERSION: u32 = 1;
+/// Lowest supported UI font size level.
+pub const MIN_FONT_LEVEL: u8 = 1;
+/// Default UI font size level (second of five, on the smaller side).
+pub const DEFAULT_FONT_LEVEL: u8 = 2;
+/// Highest supported UI font size level.
+pub const MAX_FONT_LEVEL: u8 = 5;
+
+/// Clamps a persisted font level to the supported 1..=5 range.
+pub fn clamp_font_level(level: u8) -> u8 {
+    level.clamp(MIN_FONT_LEVEL, MAX_FONT_LEVEL)
+}
 
 /// Smallest allowed column width (px).
 pub const MIN_COLUMN_WIDTH: f32 = 48.0;
@@ -80,6 +91,142 @@ where
 
 fn sanitize_window(window: Option<WindowGeometry>) -> Option<WindowGeometry> {
     window.and_then(WindowGeometry::sanitized)
+}
+
+fn sanitize_font_family(value: Option<String>) -> Option<String> {
+    value
+        .map(|family| family.trim().to_string())
+        .filter(|family| !family.is_empty())
+}
+
+fn sanitize_saved_history(paths: Vec<String>, max: usize) -> Vec<String> {
+    let mut history: Vec<String> = Vec::new();
+    for raw in paths {
+        let mut path = raw.trim().to_string();
+        if !path.starts_with('/') {
+            continue;
+        }
+        if path.len() > 1 {
+            path = path.trim_end_matches('/').to_string();
+        }
+        if path.is_empty() || history.last() == Some(&path) {
+            continue;
+        }
+        history.push(path);
+    }
+    if history.len() > max {
+        history.drain(..history.len() - max);
+    }
+    history
+}
+
+fn sanitize_saved_tabs(tabs: Option<SavedTabs>) -> Option<SavedTabs> {
+    let tabs = tabs?;
+    let mut items = Vec::new();
+    let mut seen_settings = false;
+    let mut seen_whats_new = false;
+    let mut active = tabs.active;
+    for (index, tab) in tabs.items.into_iter().enumerate() {
+        if items.len() >= MAX_SAVED_TABS {
+            if index < tabs.active {
+                active = active.saturating_sub(1);
+            }
+            break;
+        }
+        match tab {
+            SavedTab::Home => items.push(SavedTab::Home),
+            SavedTab::Remote {
+                profile_id,
+                path,
+                back,
+                forward,
+            } => {
+                let profile_id = profile_id.trim().to_string();
+                if profile_id.is_empty() {
+                    if index < tabs.active {
+                        active = active.saturating_sub(1);
+                    }
+                    continue;
+                }
+                let mut path = path.trim().to_string();
+                if path.len() > 1 {
+                    path = path.trim_end_matches('/').to_string();
+                }
+                if !path.is_empty() && !path.starts_with('/') {
+                    path.clear();
+                }
+                items.push(SavedTab::Remote {
+                    profile_id,
+                    path,
+                    back: sanitize_saved_history(back, MAX_SAVED_HISTORY),
+                    forward: sanitize_saved_history(forward, MAX_SAVED_HISTORY),
+                });
+            }
+            SavedTab::Settings { section } => {
+                if seen_settings {
+                    if index < tabs.active {
+                        active = active.saturating_sub(1);
+                    }
+                    continue;
+                }
+                seen_settings = true;
+                let section = match section.trim() {
+                    "appearance" => "appearance",
+                    "data_logs" => "data_logs",
+                    "about" => "about",
+                    _ => "general",
+                };
+                items.push(SavedTab::Settings {
+                    section: section.to_string(),
+                });
+            }
+            SavedTab::WhatsNew {
+                version,
+                published_at,
+                notes,
+            } => {
+                if seen_whats_new {
+                    if index < tabs.active {
+                        active = active.saturating_sub(1);
+                    }
+                    continue;
+                }
+                seen_whats_new = true;
+                items.push(SavedTab::WhatsNew {
+                    version: version.trim().to_string(),
+                    published_at: published_at.trim().to_string(),
+                    notes,
+                });
+            }
+        }
+    }
+    if items.is_empty() {
+        return None;
+    }
+    let active = active.min(items.len() - 1);
+    Some(SavedTabs { active, items })
+}
+
+fn sanitize_pinned_paths(paths: Vec<PinnedRemotePath>) -> Vec<PinnedRemotePath> {
+    let mut seen = std::collections::BTreeSet::new();
+    paths
+        .into_iter()
+        .filter_map(|entry| {
+            let profile_id = entry.profile_id.trim().to_string();
+            let mut path = entry.path.trim().to_string();
+            if path.len() > 1 {
+                path = path.trim_end_matches('/').to_string();
+            }
+            if profile_id.is_empty() || !path.starts_with('/') {
+                return None;
+            }
+            if seen.insert((profile_id.clone(), path.clone())) {
+                Some(PinnedRemotePath { profile_id, path })
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 fn sanitize_last_profile_id(id: Option<String>) -> Option<String> {
@@ -161,8 +308,94 @@ impl Default for SortPreference {
 pub struct WhatsNewEntry {
     /// Version the notes belong to.
     pub version: String,
+    /// Publish timestamp from the update manifest (optional).
+    #[serde(default)]
+    pub published_at: String,
     /// Markdown-ish release notes from the update manifest.
     pub notes: String,
+}
+
+/// A remote directory pinned to the left sidebar's 快捷访问 section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PinnedRemotePath {
+    /// Profile that owns the remote directory.
+    pub profile_id: String,
+    /// Normalized absolute remote path.
+    pub path: String,
+}
+
+/// Maximum tabs restored from / saved to `settings.json`.
+pub const MAX_SAVED_TABS: usize = 12;
+/// Maximum length of each remote back/forward history stack.
+pub const MAX_SAVED_HISTORY: usize = 50;
+
+/// One persisted tab entry (order is the tab-bar order).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SavedTab {
+    /// Home / connection-list tab (may appear multiple times).
+    Home,
+    /// Remote profile tab with the last directory and navigation history.
+    Remote {
+        /// Owning profile id.
+        #[serde(default)]
+        profile_id: String,
+        /// Last absolute directory (`""` = open the profile home directory).
+        #[serde(default)]
+        path: String,
+        /// Back history stack (most recent last).
+        #[serde(default)]
+        back: Vec<String>,
+        /// Forward history stack (most recent last).
+        #[serde(default)]
+        forward: Vec<String>,
+    },
+    /// Settings tab; `section` is one of general/appearance/data_logs/about.
+    Settings {
+        #[serde(default)]
+        section: String,
+    },
+    /// What's-new tab with its content snapshot.
+    WhatsNew {
+        #[serde(default)]
+        version: String,
+        #[serde(default)]
+        published_at: String,
+        #[serde(default)]
+        notes: String,
+    },
+}
+
+/// Persisted tab list and active index.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedTabs {
+    /// Active tab index (clamped during sanitization).
+    pub active: usize,
+    /// Ordered tab list.
+    pub items: Vec<SavedTab>,
+}
+
+/// Display format of the remote-list permission column.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionFormat {
+    /// Symbolic `ls`-style mode, e.g. `drwxr-xr-x`.
+    #[default]
+    Rwx,
+    /// Four-digit octal mode (permission bits only), e.g. `0755`.
+    Numeric,
+}
+
+impl PermissionFormat {
+    /// Display label for the settings segmented control.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rwx => "rwx",
+            Self::Numeric => "数字",
+        }
+    }
 }
 
 /// Widths of the remote-list columns in logical pixels.
@@ -296,6 +529,20 @@ pub struct Settings {
     pub show_hidden: bool,
     /// Show what's-new highlights after an update (About & Updates toggle).
     pub show_whats_new: bool,
+    /// UI font size level (1..=5, default 2 = baseline).
+    pub font_level: u8,
+    /// Preferred UI font family (`None` = probed default).
+    pub ui_font_family: Option<String>,
+    /// Preferred monospace font family (`None` = probed default).
+    pub mono_font_family: Option<String>,
+    /// Whether the remote list shows the 权限 column.
+    pub show_permission_column: bool,
+    /// How permission bits are formatted in the remote list.
+    pub permission_format: PermissionFormat,
+    /// Remote directories pinned to the left sidebar 快捷访问 section.
+    pub pinned_paths: Vec<PinnedRemotePath>,
+    /// Saved open tabs and active tab (`None` = start with a fresh Home tab).
+    pub tabs: Option<SavedTabs>,
     /// Last app version whose what's-new page was shown (or silently
     /// recorded on first launch); used to detect version changes.
     pub last_shown_version: Option<String>,
@@ -317,6 +564,8 @@ pub struct Settings {
     /// Whether the main window restores its last position/size/maximized
     /// state on startup and keeps writing it to `window`.
     pub remember_window_geometry: bool,
+    /// Whether open tabs are restored on startup and kept in `tabs`.
+    pub remember_tabs: bool,
     /// Last main-window position/size/maximized state (`None` = default).
     pub window: Option<WindowGeometry>,
     /// Last successfully connected profile id; highlighted on the home list
@@ -330,6 +579,13 @@ impl Default for Settings {
             version: SETTINGS_FORMAT_VERSION,
             show_hidden: true,
             show_whats_new: true,
+            font_level: DEFAULT_FONT_LEVEL,
+            ui_font_family: None,
+            mono_font_family: None,
+            show_permission_column: true,
+            permission_format: PermissionFormat::default(),
+            pinned_paths: Vec::new(),
+            tabs: None,
             last_shown_version: None,
             pending_whats_new: None,
             sort: SortPreference::default(),
@@ -338,6 +594,7 @@ impl Default for Settings {
             bottom_drawer_height: DEFAULT_DRAWER_HEIGHT,
             bottom_drawer_page: DrawerPage::Transfer,
             remember_window_geometry: true,
+            remember_tabs: true,
             window: None,
             last_profile_id: None,
         }
@@ -432,6 +689,15 @@ impl SettingsStore {
                     settings.window = None;
                 }
                 settings.last_profile_id = sanitize_last_profile_id(settings.last_profile_id);
+                settings.font_level = clamp_font_level(settings.font_level);
+                settings.ui_font_family = sanitize_font_family(settings.ui_font_family);
+                settings.mono_font_family = sanitize_font_family(settings.mono_font_family);
+                settings.pinned_paths = sanitize_pinned_paths(settings.pinned_paths);
+                settings.tabs = if settings.remember_tabs {
+                    sanitize_saved_tabs(settings.tabs)
+                } else {
+                    None
+                };
                 settings.last_shown_version = settings
                     .last_shown_version
                     .take()
@@ -519,6 +785,14 @@ impl SettingsStore {
             next.window = None;
         }
         next.last_profile_id = sanitize_last_profile_id(next.last_profile_id);
+        next.ui_font_family = sanitize_font_family(next.ui_font_family);
+        next.mono_font_family = sanitize_font_family(next.mono_font_family);
+        next.pinned_paths = sanitize_pinned_paths(next.pinned_paths);
+        next.tabs = if next.remember_tabs {
+            sanitize_saved_tabs(next.tabs)
+        } else {
+            None
+        };
         let bytes = serde_json::to_vec_pretty(&next)
             .map_err(|error| SettingsError::Serialize(error.to_string()))?;
         write_atomic(&self.path, &bytes).map_err(|source| SettingsError::Io {
@@ -649,6 +923,14 @@ mod tests {
         assert_eq!(settings.version, SETTINGS_FORMAT_VERSION);
         assert!(settings.show_hidden, "hidden files are shown by default");
         assert!(settings.show_whats_new, "whats-new notice is on by default");
+        assert_eq!(settings.font_level, DEFAULT_FONT_LEVEL);
+        assert_eq!(settings.ui_font_family, None);
+        assert_eq!(settings.mono_font_family, None);
+        assert!(settings.show_permission_column);
+        assert_eq!(settings.permission_format, PermissionFormat::Rwx);
+        assert!(settings.pinned_paths.is_empty());
+        assert_eq!(settings.tabs, None);
+        assert!(settings.remember_tabs);
         assert_eq!(settings.last_shown_version, None);
         assert_eq!(settings.pending_whats_new, None);
         assert_eq!(settings.sort, SortPreference::default());
@@ -670,9 +952,19 @@ mod tests {
             .update(|settings| {
                 settings.show_hidden = false;
                 settings.show_whats_new = false;
+                settings.font_level = 4;
+                settings.ui_font_family = Some("Noto Sans SC".to_string());
+                settings.mono_font_family = Some("JetBrains Mono".to_string());
+                settings.show_permission_column = false;
+                settings.permission_format = PermissionFormat::Numeric;
+                settings.pinned_paths = vec![PinnedRemotePath {
+                    profile_id: "p1".to_string(),
+                    path: "/home/user/project".to_string(),
+                }];
                 settings.last_shown_version = Some("0.1.1".to_string());
                 settings.pending_whats_new = Some(super::WhatsNewEntry {
                     version: "0.2.0".to_string(),
+                    published_at: "2026-12-28T10:00:00Z".to_string(),
                     notes: "- 新功能".to_string(),
                 });
                 settings.sort = SortPreference {
@@ -687,6 +979,21 @@ mod tests {
         assert!(!store.settings().sort.ascending);
         assert!(!store.settings().show_hidden);
         assert!(!store.settings().show_whats_new);
+        assert_eq!(store.settings().font_level, 4);
+        assert_eq!(
+            store.settings().ui_font_family.as_deref(),
+            Some("Noto Sans SC")
+        );
+        assert_eq!(
+            store.settings().mono_font_family.as_deref(),
+            Some("JetBrains Mono")
+        );
+        assert!(!store.settings().show_permission_column);
+        assert_eq!(
+            store.settings().permission_format,
+            PermissionFormat::Numeric
+        );
+        assert_eq!(store.settings().pinned_paths.len(), 1);
         assert_eq!(
             store.settings().last_shown_version.as_deref(),
             Some("0.1.1")
@@ -762,13 +1069,14 @@ mod tests {
         let dir = TempDir::new("partial");
         fs::write(
             dir.path(),
-            br#"{"version":1,"show_hidden":false,"sort":{"column":"modified","ascending":false},"column_widths":{"name":-5,"size":10000,"modified":200,"permission":0,"kind":90}}"#,
+            br#"{"version":1,"show_hidden":false,"font_level":99,"sort":{"column":"modified","ascending":false},"column_widths":{"name":-5,"size":10000,"modified":200,"permission":0,"kind":90}}"#,
         )
         .unwrap();
         let (store, notice) = SettingsStore::open(dir.path(), fixed_clock());
         assert!(notice.is_none());
         let settings = store.settings();
         assert!(!settings.show_hidden);
+        assert_eq!(settings.font_level, MAX_FONT_LEVEL);
         assert_eq!(settings.sort.column, Some(SortColumn::Modified));
         assert!(!settings.sort.ascending);
         let d = ColumnWidths::default();
@@ -997,5 +1305,129 @@ mod tests {
             .sanitized()
             .is_none()
         );
+    }
+    #[test]
+    fn pinned_paths_are_normalized_and_deduplicated() {
+        let dir = TempDir::new("pins");
+        fs::write(
+            dir.path(),
+            br#"{"version":1,"pinned_paths":[{"profile_id":"p1","path":" /home/user/project/ "},{"profile_id":"p1","path":"/home/user/project"},{"profile_id":"","path":"/a"},{"profile_id":"p2","path":"relative"},{"profile_id":"p2","path":"/"}]}"#,
+        )
+        .unwrap();
+        let (store, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        assert_eq!(
+            store.settings().pinned_paths,
+            vec![
+                PinnedRemotePath {
+                    profile_id: "p1".to_string(),
+                    path: "/home/user/project".to_string(),
+                },
+                PinnedRemotePath {
+                    profile_id: "p2".to_string(),
+                    path: "/".to_string(),
+                },
+            ]
+        );
+    }
+    #[test]
+    fn font_families_are_trimmed_and_blank_becomes_default() {
+        let dir = TempDir::new("fonts");
+        fs::write(
+            dir.path(),
+            br#"{"version":1,"ui_font_family":"  Segoe UI  ","mono_font_family":"   "}"#,
+        )
+        .unwrap();
+        let (store, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        assert_eq!(store.settings().ui_font_family.as_deref(), Some("Segoe UI"));
+        assert_eq!(store.settings().mono_font_family, None);
+    }
+    #[test]
+    fn saved_tabs_roundtrip_and_sanitize() {
+        let dir = TempDir::new("tabs");
+        let tabs = SavedTabs {
+            active: 2,
+            items: vec![
+                SavedTab::Home,
+                SavedTab::Remote {
+                    profile_id: "p1".to_string(),
+                    path: "/home/user/project/".to_string(),
+                    back: vec!["/home/user".to_string(), "relative".to_string()],
+                    forward: Vec::new(),
+                },
+                SavedTab::Settings {
+                    section: "appearance".to_string(),
+                },
+                SavedTab::Remote {
+                    profile_id: String::new(),
+                    path: "/x".to_string(),
+                    back: Vec::new(),
+                    forward: Vec::new(),
+                },
+                SavedTab::Settings {
+                    section: "about".to_string(),
+                },
+                SavedTab::WhatsNew {
+                    version: "0.1.2".to_string(),
+                    published_at: "2026-12-28T10:00:00Z".to_string(),
+                    notes: "- note".to_string(),
+                },
+            ],
+        };
+        let (mut store, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        store.update(|settings| settings.tabs = Some(tabs)).unwrap();
+        let saved = store.settings().tabs.clone().unwrap();
+        assert_eq!(saved.active, 2);
+        assert_eq!(
+            saved.items,
+            vec![
+                SavedTab::Home,
+                SavedTab::Remote {
+                    profile_id: "p1".to_string(),
+                    path: "/home/user/project".to_string(),
+                    back: vec!["/home/user".to_string()],
+                    forward: Vec::new(),
+                },
+                SavedTab::Settings {
+                    section: "appearance".to_string(),
+                },
+                SavedTab::WhatsNew {
+                    version: "0.1.2".to_string(),
+                    published_at: "2026-12-28T10:00:00Z".to_string(),
+                    notes: "- note".to_string(),
+                },
+            ]
+        );
+        let (reopened, _) = SettingsStore::open(dir.path(), fixed_clock());
+        assert_eq!(reopened.settings().tabs, Some(saved));
+    }
+    #[test]
+    fn remember_tabs_off_clears_saved_tabs() {
+        let dir = TempDir::new("remember-tabs");
+        let (mut store, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        store
+            .update(|settings| {
+                settings.tabs = Some(SavedTabs {
+                    active: 0,
+                    items: vec![
+                        SavedTab::Home,
+                        SavedTab::Settings {
+                            section: "about".to_string(),
+                        },
+                    ],
+                });
+            })
+            .unwrap();
+        assert!(store.settings().tabs.is_some());
+        store
+            .update(|settings| settings.remember_tabs = false)
+            .unwrap();
+        assert_eq!(store.settings().tabs, None);
+        let (reopened, _) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(!reopened.settings().remember_tabs);
+        assert_eq!(reopened.settings().tabs, None);
     }
 }

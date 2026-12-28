@@ -24,6 +24,7 @@ use crate::app::AppShell;
 use crate::assets::ExtraIcon;
 use crate::ssh::HostKeyDecision;
 use crate::ssh::HostKeyPromptKind;
+use crate::ui::font_scale::font_px;
 use crate::ui::palette::*;
 use crate::ui::state::{UpdatePress, abbreviate_fingerprint};
 use crate::ui::widgets::*;
@@ -121,7 +122,7 @@ impl AppShell {
                     )
                     .child(
                         div()
-                            .text_size(px(16.))
+                            .text_size(font_px(16.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(TEXT))
                             .child("确认主机指纹"),
@@ -141,7 +142,7 @@ impl AppShell {
             .child(
                 div()
                     .font_family(mono.clone())
-                    .text_size(px(13.))
+                    .text_size(font_px(13.))
                     .text_color(rgb(TEXT))
                     .whitespace_nowrap()
                     .truncate()
@@ -154,16 +155,16 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(29.))
-                    .text_size(px(14.))
-                    .line_height(px(22.))
+                    .text_size(font_px(14.))
+                    .line_height(font_px(22.))
                     .text_color(rgb(TEXT))
                     .child(format!("首次连接到 {endpoint}，无法验证服务器身份。")),
             )
             .child(
                 div()
                     .mt(px(20.))
-                    .text_size(px(12.))
-                    .line_height(px(16.))
+                    .text_size(font_px(12.))
+                    .line_height(font_px(16.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .child("密钥指纹（SHA256）"),
             )
@@ -171,8 +172,8 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(18.))
-                    .text_size(px(14.))
-                    .line_height(px(22.))
+                    .text_size(font_px(14.))
+                    .line_height(font_px(22.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .child("请与服务器管理员核对指纹后再继续。"),
             )
@@ -274,7 +275,7 @@ impl AppShell {
                     )
                     .child(
                         div()
-                            .text_size(px(16.))
+                            .text_size(font_px(16.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(DANGER))
                             .child("主机指纹已变更"),
@@ -286,7 +287,7 @@ impl AppShell {
             div()
                 .w(px(69.))
                 .flex_shrink_0()
-                .text_size(px(13.))
+                .text_size(font_px(13.))
                 .text_color(rgb(color))
                 .child(text)
         };
@@ -295,7 +296,7 @@ impl AppShell {
                 .flex_1()
                 .min_w_0()
                 .font_family(mono.clone())
-                .text_size(px(13.))
+                .text_size(font_px(13.))
                 .text_color(rgb(color))
                 .whitespace_nowrap()
                 .truncate()
@@ -335,8 +336,8 @@ impl AppShell {
         let body = v_flex().w_full().px(px(24.)).child(
             div()
                 .mt(px(20.))
-                .text_size(px(14.))
-                .line_height(px(23.))
+                .text_size(font_px(14.))
+                .line_height(font_px(23.))
                 .text_color(rgb(TEXT))
                 .child(format!(
                     "{endpoint} 的主机密钥与已保存记录不一致。这可能意味着服务器重装了系统，也可能存在中间人攻击。"
@@ -356,7 +357,7 @@ impl AppShell {
                 )
                 .child(
                     div()
-                        .text_size(px(14.))
+                        .text_size(font_px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(DANGER))
                         .child("连接已中断。"),
@@ -365,8 +366,8 @@ impl AppShell {
         .child(
             div()
                 .mt(px(17.))
-                .text_size(px(12.))
-                .line_height(px(16.))
+                .text_size(font_px(12.))
+                .line_height(font_px(16.))
                 .text_color(rgb(TEXT_SECONDARY))
                 .child("如无法确认原因，请先断开连接并联系服务器管理员。"),
         )

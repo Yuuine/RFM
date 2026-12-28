@@ -15,6 +15,7 @@ use crate::app::{AppServices, AppShell, window_options_with_geometry as main_win
 use crate::config::ConfigProblem;
 use crate::launch::{AppPaths, AutomationScenario};
 use crate::theme::APP_NAME;
+use crate::ui::font_scale::font_px;
 use crate::ui::palette::*;
 use crate::ui::widgets::*;
 
@@ -197,7 +198,7 @@ fn path_group(problem: &ConfigProblem, mono: &SharedString) -> AnyElement {
                 div()
                     .w(px(48.))
                     .flex_shrink_0()
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .child(label),
             )
@@ -206,7 +207,7 @@ fn path_group(problem: &ConfigProblem, mono: &SharedString) -> AnyElement {
                     .min_w_0()
                     .flex_1()
                     .font_family(mono.clone())
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(TEXT))
                     .whitespace_nowrap()
                     .truncate()
@@ -238,7 +239,7 @@ impl Render for RecoveryView {
             )
             .child(
                 div()
-                    .text_size(px(16.))
+                    .text_size(font_px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
                     .child("配置文件无法读取"),
@@ -249,8 +250,8 @@ impl Render for RecoveryView {
 
         let description = div()
             .mt(px(14.))
-            .text_size(px(14.))
-            .line_height(px(22.))
+            .text_size(font_px(14.))
+            .line_height(font_px(22.))
             .text_color(rgb(TEXT))
             .child("读取连接列表或设置时出错，文件可能已损坏或被其他程序占用。可以先将现有文件备份，再以默认配置启动。");
 
@@ -301,8 +302,8 @@ impl Render for RecoveryView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(12.))
-                    .line_height(px(18.))
+                    .text_size(font_px(12.))
+                    .line_height(font_px(18.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .child("备份文件保存在同一目录，原文件不会被删除；如需排查可查看日志。"),
             );
@@ -331,7 +332,7 @@ impl Render for RecoveryView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(DANGER))
                     .child(error.clone()),
             );

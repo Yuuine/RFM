@@ -93,14 +93,16 @@ $catalog = [ordered]@{
         Description = 'multi-tab layout and settings tab'
         Scenarios = @(
             'tabs',
-            'settings'
+            'settings',
+            'font-picker'
         )
     }
     update = [ordered]@{
         Description = 'in-app update states'
         Scenarios = @(
             'update-available',
-            'whats-new'
+            'whats-new',
+            'whats-new-empty'
         )
     }
     stability = [ordered]@{

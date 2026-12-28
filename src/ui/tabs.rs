@@ -8,7 +8,7 @@
 //! their slot. Only one tab's slot is active at a time and its `TabEntry` has
 //! `slot: None`.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::tooltip::Tooltip;
@@ -18,12 +18,14 @@ use gpui_kit::*;
 
 use crate::app::{AppShell, DeleteConfirm, OpenMenu};
 use crate::assets::ExtraIcon;
-use crate::config::{ProfileId, SettingsStore};
+use crate::config::{MAX_SAVED_TABS, ProfileId, SavedTab, SavedTabs, SettingsStore};
+use crate::logging::AppLog;
 use crate::sftp::FsService;
-use crate::ssh::{ConnectionState, SshService};
+use crate::ssh::{ConnectionState, SshService, SshServiceConfig};
 use crate::transfer::{TransferService, TransferSnapshot};
 use crate::ui::connect_dialog::ConnectDialog;
 use crate::ui::files::RemoteBrowser;
+use crate::ui::font_scale::font_px;
 use crate::ui::palette::*;
 use crate::ui::remote::{RemoteDeleteConfirm, RemoteUi};
 use crate::ui::state::{ConnectionUi, Screen, ToastKind};
@@ -83,6 +85,8 @@ pub(crate) enum TabIndicator {
     Home,
     /// Connected remote session (green dot).
     Connected,
+    /// Restored remote tab waiting to connect (grey dot).
+    Pending,
     /// Connecting / waiting for host key / authenticating / disconnecting
     /// (amber dot).
     Busy,
@@ -110,6 +114,7 @@ pub(crate) fn tab_indicator(ui: &ConnectionUi) -> TabIndicator {
     } else {
         match &ui.screen {
             Screen::Remote(_) => TabIndicator::Connected,
+            Screen::RemotePending(_) => TabIndicator::Pending,
             Screen::Settings => TabIndicator::Settings,
             Screen::WhatsNew => TabIndicator::WhatsNew,
             Screen::Home => TabIndicator::Home,
@@ -122,6 +127,7 @@ pub(crate) fn tab_indicator(ui: &ConnectionUi) -> TabIndicator {
 pub(crate) fn tab_title(ui: &ConnectionUi) -> String {
     match &ui.screen {
         Screen::Remote(session) => session.display_name.clone(),
+        Screen::RemotePending(pending) => pending.display_name.clone(),
         Screen::Settings => "设置".to_string(),
         Screen::WhatsNew => "新功能".to_string(),
         Screen::Home => ui
@@ -160,6 +166,7 @@ pub(crate) fn tab_tooltip_lines(ui: &ConnectionUi, remote: &RemoteBrowser) -> Ve
             ],
             None => Vec::new(),
         },
+        Screen::RemotePending(pending) => vec![pending.endpoint.clone(), "待连接".to_string()],
         Screen::Settings | Screen::WhatsNew => Vec::new(),
     }
 }
@@ -171,7 +178,7 @@ pub(crate) fn tab_tooltip_lines(ui: &ConnectionUi, remote: &RemoteBrowser) -> Ve
 pub(crate) fn followed_profile(ui: &ConnectionUi) -> Option<ProfileId> {
     match &ui.screen {
         Screen::Remote(session) => Some(session.profile_id.clone()),
-        Screen::Home | Screen::Settings | Screen::WhatsNew => None,
+        Screen::Home | Screen::RemotePending(_) | Screen::Settings | Screen::WhatsNew => None,
     }
 }
 
@@ -216,6 +223,17 @@ pub(crate) fn shortcut_index(len: usize, digit: u8) -> Option<usize> {
     }
 }
 
+/// Saved remote directory state restored after a tab connects.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RestoredRemoteLocation {
+    /// Last directory (`None` = open the profile home directory).
+    pub path: Option<String>,
+    /// Back navigation history (most recent last).
+    pub back: Vec<String>,
+    /// Forward navigation history (most recent last).
+    pub forward: Vec<String>,
+}
+
 /// Per-tab state: connection services, models and transient UI.
 pub(crate) struct TabSlot {
     pub(crate) id: TabId,
@@ -251,6 +269,11 @@ pub(crate) struct TabSlot {
     /// Confirmation shown before disconnecting a tab with active transfers.
     pub(crate) disconnect_confirm: Option<crate::app::DisconnectConfirm>,
     pub(crate) disconnect_focus_pending: bool,
+    /// Saved directory/history to apply when this restored tab connects.
+    pub(crate) restored_remote: Option<RestoredRemoteLocation>,
+    /// When a restored directory fails its first listing, fall back once to
+    /// this profile home directory (and clear the restored history).
+    pub(crate) restore_fallback_home: Option<String>,
 }
 
 impl TabSlot {
@@ -315,7 +338,28 @@ impl TabSlot {
             reconnect_target: None,
             disconnect_confirm: None,
             disconnect_focus_pending: false,
+            restored_remote: None,
+            restore_fallback_home: None,
         }
+    }
+
+    /// Allocates services and creates a tab slot (used by new tabs and by
+    /// startup restoration).
+    pub(crate) fn create(
+        id: TabId,
+        window: &mut Window,
+        cx: &mut Context<AppShell>,
+        settings: &SettingsStore,
+        ssh_config: &SshServiceConfig,
+        log: &AppLog,
+    ) -> Result<Self, String> {
+        let ssh = SshService::new(ssh_config.clone())
+            .map_err(|error| format!("无法新建标签页：{}", error.user_message()))?;
+        let fs = FsService::new(Some(log.clone()))
+            .map_err(|error| format!("无法新建标签页：{}", error.user_message()))?;
+        let transfer = TransferService::new(Some(log.clone()))
+            .map_err(|message| format!("无法新建标签页：{message}"))?;
+        Ok(Self::new(id, window, cx, settings, ssh, fs, transfer))
     }
 }
 
@@ -364,6 +408,7 @@ impl AppShell {
         self.active.ui.screen = Screen::Settings;
         self.settings_section = crate::ui::settings::SettingsSection::General;
         window.focus(&self.root_focus, cx);
+        self.schedule_tabs_save(cx);
         cx.notify();
     }
 
@@ -377,44 +422,16 @@ impl AppShell {
             cx.notify();
             return None;
         }
-        let ssh = match SshService::new(self.ssh_config.clone()) {
-            Ok(ssh) => ssh,
-            Err(error) => {
-                self.toasts.push(
-                    ToastKind::Error,
-                    format!("无法新建标签页：{}", error.user_message()),
-                    Instant::now(),
-                );
-                cx.notify();
-                return None;
-            }
-        };
-        let fs = match FsService::new(Some(self.log.clone())) {
-            Ok(fs) => fs,
-            Err(error) => {
-                self.toasts.push(
-                    ToastKind::Error,
-                    format!("无法新建标签页：{}", error.user_message()),
-                    Instant::now(),
-                );
-                cx.notify();
-                return None;
-            }
-        };
-        let transfer = match TransferService::new(Some(self.log.clone())) {
-            Ok(transfer) => transfer,
-            Err(message) => {
-                self.toasts.push(
-                    ToastKind::Error,
-                    format!("无法新建标签页：{message}"),
-                    Instant::now(),
-                );
-                cx.notify();
-                return None;
-            }
-        };
         let id = self.next_tab_id();
-        let slot = TabSlot::new(id, window, cx, &self.settings, ssh, fs, transfer);
+        let slot =
+            match TabSlot::create(id, window, cx, &self.settings, &self.ssh_config, &self.log) {
+                Ok(slot) => slot,
+                Err(message) => {
+                    self.toasts.push(ToastKind::Error, message, Instant::now());
+                    cx.notify();
+                    return None;
+                }
+            };
         self.tabs.push(TabEntry {
             id,
             slot: Some(slot),
@@ -440,6 +457,134 @@ impl AppShell {
             self.active.follow_connecting = self.active.ui.pending.is_some();
         }
         Some(id)
+    }
+
+    /// Starts the connection for a restored remote placeholder tab.
+    pub(crate) fn connect_pending_remote_tab(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Screen::RemotePending(pending) = &self.active.ui.screen else {
+            return;
+        };
+        if self.active.ui.pending.is_some() {
+            return;
+        }
+        let profile_id = pending.profile_id.clone();
+        self.active.follow_connecting = true;
+        self.connect_profile(profile_id, window, cx);
+        if self.active.ui.pending.is_none() {
+            self.active.follow_connecting = false;
+        }
+    }
+
+    /// Captures the current tab list and active index for persistence.
+    pub(crate) fn capture_saved_tabs(&self) -> SavedTabs {
+        let mut items = Vec::new();
+        let mut active = 0usize;
+        for entry in &self.tabs {
+            if entry.id == self.active_tab {
+                active = items.len();
+                items.push(self.capture_tab_slot(&self.active));
+            } else if let Some(slot) = entry.slot.as_ref() {
+                items.push(self.capture_tab_slot(slot));
+            }
+        }
+        if items.is_empty() {
+            items.push(SavedTab::Home);
+        }
+        if items.len() > MAX_SAVED_TABS {
+            items.truncate(MAX_SAVED_TABS);
+            active = active.min(items.len() - 1);
+        }
+        SavedTabs { active, items }
+    }
+
+    fn capture_tab_slot(&self, slot: &TabSlot) -> SavedTab {
+        match &slot.ui.screen {
+            Screen::Remote(session) => SavedTab::Remote {
+                profile_id: session.profile_id.as_str().to_string(),
+                path: slot.remote.path.clone(),
+                back: slot.remote.back.clone(),
+                forward: slot.remote.forward.clone(),
+            },
+            Screen::RemotePending(pending) => {
+                let (path, back, forward) = slot
+                    .restored_remote
+                    .as_ref()
+                    .map(|location| {
+                        (
+                            location.path.clone().unwrap_or_default(),
+                            location.back.clone(),
+                            location.forward.clone(),
+                        )
+                    })
+                    .unwrap_or_default();
+                SavedTab::Remote {
+                    profile_id: pending.profile_id.as_str().to_string(),
+                    path,
+                    back,
+                    forward,
+                }
+            }
+            Screen::Home => match &slot.ui.pending {
+                Some(pending) => SavedTab::Remote {
+                    profile_id: pending.profile_id.as_str().to_string(),
+                    path: String::new(),
+                    back: Vec::new(),
+                    forward: Vec::new(),
+                },
+                None => SavedTab::Home,
+            },
+            Screen::Settings => SavedTab::Settings {
+                section: crate::ui::settings::settings_section_key(self.settings_section)
+                    .to_string(),
+            },
+            Screen::WhatsNew => SavedTab::WhatsNew {
+                version: self.whats_new_content.version.clone(),
+                published_at: self.whats_new_content.published_at.clone(),
+                notes: self.whats_new_content.notes.clone(),
+            },
+        }
+    }
+
+    /// Coalesces rapid tab/path changes into one settings write.
+    pub(crate) fn schedule_tabs_save(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.settings().remember_tabs {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.flush_saved_tabs();
+                cx.notify();
+            });
+        });
+        self.tabs_save_task = Some(task);
+    }
+
+    /// Writes the current tab snapshot immediately when it changed.
+    pub(crate) fn flush_saved_tabs(&mut self) {
+        if !self.settings.settings().remember_tabs {
+            return;
+        }
+        let snapshot = self.capture_saved_tabs();
+        if self.settings.settings().tabs.as_ref() == Some(&snapshot) {
+            return;
+        }
+        let _ = self
+            .settings
+            .update(|settings| settings.tabs = Some(snapshot));
+    }
+
+    /// Clears persisted tabs (closing the last tab exits with a fresh Home tab
+    /// on the next launch).
+    pub(crate) fn clear_saved_tabs(&mut self) {
+        self.tabs_save_task = None;
+        let _ = self.settings.update(|settings| settings.tabs = None);
     }
 
     /// Discards transient UI of the active tab before switching away: closes
@@ -496,6 +641,10 @@ impl AppShell {
         self.tabs[active_index].slot = Some(target);
         self.active_tab = id;
         window.focus(&self.root_focus, cx);
+        if matches!(self.active.ui.screen, Screen::RemotePending(_)) {
+            self.connect_pending_remote_tab(window, cx);
+        }
+        self.schedule_tabs_save(cx);
         cx.notify();
     }
 
@@ -514,6 +663,8 @@ impl AppShell {
         };
         if self.tabs.len() == 1 {
             self.remember_window_geometry_now(window);
+            self.skip_tabs_flush_on_drop = true;
+            self.clear_saved_tabs();
             self.disconnect_all();
             window.remove_window();
             return;
@@ -544,6 +695,10 @@ impl AppShell {
             self.tabs.remove(index);
             self.active_tab = new_active_id;
             window.focus(&self.root_focus, cx);
+            if matches!(self.active.ui.screen, Screen::RemotePending(_)) {
+                self.connect_pending_remote_tab(window, cx);
+            }
+            self.schedule_tabs_save(cx);
             cx.notify();
         } else {
             if let Some(slot) = self.tabs[index].slot.take() {
@@ -551,6 +706,7 @@ impl AppShell {
                 drop(slot);
             }
             self.tabs.remove(index);
+            self.schedule_tabs_save(cx);
             cx.notify();
         }
     }
@@ -871,6 +1027,7 @@ fn tab_element(
             .text_color(rgb(TEXT_SECONDARY))
             .into_any_element(),
         TabIndicator::Connected => dot(7., SUCCESS).into_any_element(),
+        TabIndicator::Pending => dot(7., TEXT_DISABLED).into_any_element(),
         TabIndicator::Busy => dot(7., WARNING).into_any_element(),
         TabIndicator::Settings => Icon::new(ExtraIcon::Settings)
             .size(px(14.))
@@ -907,8 +1064,8 @@ fn tab_element(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(13.))
-                .line_height(px(16.))
+                .text_size(font_px(13.))
+                .line_height(font_px(16.))
                 .font_weight(if active {
                     FontWeight::MEDIUM
                 } else {
@@ -979,7 +1136,7 @@ fn tab_element(
             Tooltip::element(move |_, _| {
                 v_flex().gap(px(2.)).children(lines.iter().map(|line| {
                     div()
-                        .text_size(px(12.))
+                        .text_size(font_px(12.))
                         .whitespace_nowrap()
                         .child(line.clone())
                 }))
@@ -1142,5 +1299,24 @@ mod tests {
             tab_tooltip_lines(&ui, &browser).last().map(String::as_str),
             Some("正在断开…")
         );
+    }
+    #[test]
+    fn pending_remote_tab_shows_profile_title_and_pending_state() {
+        use crate::ui::state::{PendingRemote, Screen};
+        let profile = demo_profile();
+        let mut ui = ConnectionUi::new();
+        ui.screen = Screen::RemotePending(PendingRemote {
+            profile_id: profile.id.clone(),
+            display_name: profile.display_name(),
+            endpoint: profile.endpoint(),
+        });
+        let browser = demo_browser();
+        assert_eq!(tab_title(&ui), "linux-lab");
+        assert_eq!(tab_indicator(&ui), TabIndicator::Pending);
+        assert_eq!(
+            tab_tooltip_lines(&ui, &browser),
+            vec!["192.0.2.10:22".to_string(), "待连接".to_string()]
+        );
+        assert_eq!(followed_profile(&ui), None);
     }
 }

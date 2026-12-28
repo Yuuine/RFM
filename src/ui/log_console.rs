@@ -23,11 +23,10 @@ use crate::config::{
 use crate::logging::{LOG_BUFFER_CAPACITY, LogEntry, LogLevel};
 use crate::ssh::ConnectionState;
 use crate::ui::files::selection_summary;
+use crate::ui::font_scale::font_px;
 use crate::ui::palette::*;
 use crate::ui::remote::match_count;
-use crate::ui::state::{
-    RemoteSession, Screen, ToastKind, format_local_clock, local_offset_secs, reconnect_status_label,
-};
+use crate::ui::state::{Screen, ToastKind, format_local_clock, local_offset_secs};
 use crate::ui::transfer::{has_active_transfer, total_transfer_speed, transfer_summary};
 use crate::ui::widgets::dot;
 
@@ -630,8 +629,8 @@ impl AppShell {
             .gap(px(8.));
 
         match &self.active.ui.screen {
-            Screen::Remote(session) => {
-                bar = bar.children(self.status_bar_remote_left(session, &mono));
+            Screen::Remote(_) => {
+                bar = bar.children(self.status_bar_remote_left(&mono));
             }
             Screen::Home => {
                 if self.active.follow_connecting && self.active.ui.pending.is_some() {
@@ -644,7 +643,7 @@ impl AppShell {
                         .unwrap_or("正在连接…");
                     bar = bar.child(dot(7., WARNING)).child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(font_px(12.))
                             .text_color(rgb(TEXT_SECONDARY))
                             .whitespace_nowrap()
                             .child(label),
@@ -652,12 +651,21 @@ impl AppShell {
                 } else {
                     bar = bar.child(dot(7., TEXT_DISABLED)).child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(font_px(12.))
                             .text_color(rgb(TEXT_SECONDARY))
                             .whitespace_nowrap()
                             .child("未连接"),
                     );
                 }
+            }
+            Screen::RemotePending(_) => {
+                bar = bar.child(dot(7., TEXT_DISABLED)).child(
+                    div()
+                        .text_size(font_px(12.))
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .whitespace_nowrap()
+                        .child("待连接"),
+                );
             }
             Screen::Settings => {
                 bar = bar
@@ -668,7 +676,7 @@ impl AppShell {
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(font_px(12.))
                             .text_color(rgb(TEXT_SECONDARY))
                             .whitespace_nowrap()
                             .child("设置"),
@@ -683,7 +691,7 @@ impl AppShell {
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(font_px(12.))
                             .text_color(rgb(TEXT_SECONDARY))
                             .whitespace_nowrap()
                             .child("新功能"),
@@ -721,29 +729,13 @@ impl AppShell {
         bar.child(div().flex_1()).child(right)
     }
 
-    fn status_bar_remote_left(
-        &self,
-        session: &RemoteSession,
-        mono: &SharedString,
-    ) -> Vec<AnyElement> {
-        let disconnecting = self.active.ui.state == ConnectionState::Disconnecting;
-        let reconnect = self.active.ui.reconnect.as_ref();
-        let (dot_color, status_text, status_color) = if let Some(snapshot) = reconnect {
-            (
-                WARNING,
-                reconnect_status_label(&session.display_name, snapshot, Instant::now()),
-                WARNING,
-            )
+    fn status_bar_remote_left(&self, mono: &SharedString) -> Vec<AnyElement> {
+        let icon_color = if self.active.ui.reconnect.is_some() {
+            WARNING
+        } else if self.active.ui.state == ConnectionState::Disconnecting {
+            TEXT_DISABLED
         } else {
-            (
-                if disconnecting {
-                    TEXT_DISABLED
-                } else {
-                    SUCCESS
-                },
-                format!("已连接 {}", session.display_name),
-                TEXT,
-            )
+            SUCCESS
         };
         let total = self.active.remote.total_len();
         let selected = selection_summary(&self.active.remote);
@@ -753,25 +745,21 @@ impl AppShell {
             .has_filter()
             .then(|| match_count(&self.active.remote));
         let mut items: Vec<AnyElement> = vec![
-            dot(7., dot_color).into_any_element(),
-            div()
-                .text_size(px(12.))
-                .text_color(rgb(status_color))
-                .whitespace_nowrap()
-                .child(status_text)
+            Icon::new(ExtraIcon::Plug)
+                .size(px(14.))
+                .text_color(rgb(icon_color))
                 .into_any_element(),
             div()
-                .ml(px(8.))
                 .min_w_0()
                 .font_family(mono.clone())
-                .text_size(px(12.))
+                .text_size(font_px(12.))
                 .text_color(rgb(TEXT_SECONDARY))
                 .whitespace_nowrap()
                 .truncate()
                 .child(self.active.remote.path.clone())
                 .into_any_element(),
             div()
-                .text_size(px(12.))
+                .text_size(font_px(12.))
                 .text_color(rgb(TEXT_SECONDARY))
                 .whitespace_nowrap()
                 .child(format!("· {total} 项"))
@@ -780,7 +768,7 @@ impl AppShell {
         if !selected.is_empty() {
             items.push(
                 div()
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .whitespace_nowrap()
                     .child(format!("· {selected}"))
@@ -790,7 +778,7 @@ impl AppShell {
         if let Some(text) = filter_text {
             items.push(
                 div()
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .whitespace_nowrap()
                     .child(format!("· {text}"))
@@ -903,7 +891,7 @@ impl AppShell {
                     .justify_center()
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(font_px(12.))
                             .text_color(rgb(TEXT_MUTED))
                             .child(empty_text),
                     )
@@ -1080,7 +1068,7 @@ impl AppShell {
                 .h(px(22.))
                 .px(px(14.))
                 .items_center()
-                .text_size(px(11.))
+                .text_size(font_px(11.))
                 .text_color(rgb(TEXT_MUTED))
                 .child("按模块筛选")
                 .into_any_element(),
@@ -1113,7 +1101,7 @@ impl AppShell {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(13.))
+                        .text_size(font_px(13.))
                         .text_color(rgb(TEXT))
                         .whitespace_nowrap()
                         .child(option.label()),
@@ -1282,7 +1270,7 @@ fn speed_slot(show: bool, positive: bool, text: String) -> AnyElement {
         .when(show, |el| {
             el.child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(font_px(12.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(if positive { PRIMARY } else { TEXT_MUTED }))
                     .whitespace_nowrap()
@@ -1304,7 +1292,7 @@ fn summary_slot(summary: Option<(String, bool)>) -> AnyElement {
             el.child(
                 div()
                     .w_full()
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(if danger { DANGER } else { TEXT_SECONDARY }))
                     .whitespace_nowrap()
                     .truncate()
@@ -1360,7 +1348,7 @@ fn drawer_slot_button(
         .justify_center()
         .rounded(px(9.))
         .border_1()
-        .text_size(px(12.))
+        .text_size(font_px(12.))
         .child(label);
     if enabled {
         el = el
@@ -1407,7 +1395,7 @@ fn log_filter_button(
         .border_1()
         .border_color(rgb(border))
         .bg(rgb(bg))
-        .text_size(px(12.))
+        .text_size(font_px(12.))
         .text_color(rgb(fg))
         .occlude()
         .cursor_pointer()
@@ -1448,7 +1436,7 @@ fn log_only_errors_button(
         .justify_center()
         .rounded(px(9.))
         .border_1()
-        .text_size(px(12.))
+        .text_size(font_px(12.))
         .occlude()
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -1521,7 +1509,7 @@ fn log_toggle_button(open: bool, view: Entity<AppShell>) -> AnyElement {
         .rounded(px(7.))
         .occlude()
         .cursor_pointer()
-        .text_size(px(12.))
+        .text_size(font_px(12.))
         .text_color(rgb(TEXT_SECONDARY))
         .hover(|s| s.bg(rgb(0xE8F1FA)))
         .active(|s| s.bg(rgb(0xDCE9F7)))
@@ -1535,7 +1523,12 @@ fn log_toggle_button(open: bool, view: Entity<AppShell>) -> AnyElement {
                 }
             });
         })
-        .child(div().line_height(px(16.)).whitespace_nowrap().child("日志"))
+        .child(
+            div()
+                .line_height(font_px(16.))
+                .whitespace_nowrap()
+                .child("日志"),
+        )
         .child(
             Icon::new(if open {
                 IconName::ChevronDown
@@ -1607,7 +1600,7 @@ fn drawer_page_switch(
             .justify_center()
             .occlude()
             .cursor_pointer()
-            .text_size(px(12.))
+            .text_size(font_px(12.))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, window, cx| {
                 target_view.update(cx, |this, cx| this.open_drawer(target, window, cx));
@@ -1665,7 +1658,7 @@ fn build_log_row(entry: &LogEntry, offset_secs: i64, mono: SharedString) -> AnyE
                 .w(px(64.))
                 .flex_shrink_0()
                 .font_family(mono)
-                .text_size(px(12.))
+                .text_size(font_px(12.))
                 .text_color(rgb(TEXT_MUTED))
                 .whitespace_nowrap()
                 .child(format_local_clock(entry.time_secs, offset_secs)),
@@ -1674,7 +1667,7 @@ fn build_log_row(entry: &LogEntry, offset_secs: i64, mono: SharedString) -> AnyE
             div()
                 .w(px(44.))
                 .flex_shrink_0()
-                .text_size(px(12.))
+                .text_size(font_px(12.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(level_color(entry.level)))
                 .whitespace_nowrap()
@@ -1684,7 +1677,7 @@ fn build_log_row(entry: &LogEntry, offset_secs: i64, mono: SharedString) -> AnyE
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(12.))
+                .text_size(font_px(12.))
                 .text_color(rgb(TEXT))
                 .whitespace_nowrap()
                 .truncate()

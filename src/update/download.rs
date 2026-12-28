@@ -13,7 +13,7 @@ use super::{Fetcher, UpdateError, UpdateErrorKind};
 /// Default directory for downloaded updates under the user's temp folder.
 pub fn updates_root_dir() -> PathBuf {
     std::env::temp_dir()
-        .join("RemoteFileManager")
+        .join(crate::config::app_dir_name())
         .join("updates")
 }
 

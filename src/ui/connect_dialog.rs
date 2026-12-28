@@ -32,6 +32,7 @@ use crate::app::AppShell;
 use crate::assets::ExtraIcon;
 use crate::config::{AuthMethodKind, ProfileDraft, ProfileId, SecretInput, ValidationErrors};
 use crate::ssh::ConnectCredential;
+use crate::ui::font_scale::font_px;
 use crate::ui::palette::*;
 use crate::ui::state::{ConnectSource, ToastKind, resolve_dialog_credential};
 use crate::ui::widgets::*;
@@ -716,7 +717,7 @@ impl AppShell {
             .h(px(44.))
             .child(
                 div()
-                    .text_size(px(16.))
+                    .text_size(font_px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
                     .child(title),
@@ -769,8 +770,8 @@ impl AppShell {
             .h(px(36.))
             .flex()
             .items_center()
-            .text_size(px(14.))
-            .line_height(px(20.))
+            .text_size(font_px(14.))
+            .line_height(font_px(20.))
             .text_color(rgb(TEXT))
             .child("主机");
         let host_row = h_flex().items_start().w_full().child(host_label).child(
@@ -989,8 +990,8 @@ impl AppShell {
                 div()
                     .mt(px(21.))
                     .pl(px(92.))
-                    .text_size(px(12.))
-                    .line_height(px(16.))
+                    .text_size(font_px(12.))
+                    .line_height(font_px(16.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .child("支持 RSA / ECDSA / Ed25519（OpenSSH 格式，可带口令）"),
             );
@@ -1019,8 +1020,8 @@ impl AppShell {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(13.))
-                            .line_height(px(18.))
+                            .text_size(font_px(13.))
+                            .line_height(font_px(18.))
                             .text_color(rgb(DANGER))
                             .child(message.clone()),
                     ),
@@ -1062,7 +1063,7 @@ impl AppShell {
                     ))
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(font_px(13.))
                             .text_color(rgb(TEXT_SECONDARY))
                             .child(label),
                     )
@@ -1107,8 +1108,8 @@ fn field_label(text: &'static str) -> Div {
     div()
         .w(px(92.))
         .flex_shrink_0()
-        .text_size(px(14.))
-        .line_height(px(20.))
+        .text_size(font_px(14.))
+        .line_height(font_px(20.))
         .text_color(rgb(TEXT))
         .child(text)
 }
@@ -1126,8 +1127,8 @@ fn dialog_input_row(label: &'static str, control: impl IntoElement) -> Div {
 fn input_error(message: &str) -> Div {
     div()
         .mt(px(4.))
-        .text_size(px(12.))
-        .line_height(px(16.))
+        .text_size(font_px(12.))
+        .line_height(font_px(16.))
         .text_color(rgb(DANGER))
         .child(message.to_string())
 }
@@ -1137,8 +1138,8 @@ fn error_line(message: &str) -> Div {
     div()
         .pl(px(92.))
         .mt(px(4.))
-        .text_size(px(12.))
-        .line_height(px(16.))
+        .text_size(font_px(12.))
+        .line_height(font_px(16.))
         .text_color(rgb(DANGER))
         .child(message.to_string())
 }
@@ -1169,7 +1170,11 @@ fn dialog_input_el(
         .bg(rgb(WHITE))
         .border_color(rgb(if error { DANGER } else { INPUT_BORDER }))
         .text_color(rgb(TEXT))
-        .text_size(px(14.))
+        .text_size(font_px(14.))
+        // gpui-component's Input defaults to a 1.25rem line box; Microsoft
+        // YaHei UI's line metrics/underscore extend past it and get clipped at
+        // certain fractional window heights. Give the single-line box ~1.57em.
+        .line_height(font_px(22.))
         .disabled(disabled);
     let mut input = Styled::h(input, px(36.));
     if let Some(suffix) = suffix {
