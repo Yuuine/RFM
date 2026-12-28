@@ -38,10 +38,11 @@ jobs:
           command: release-pr
         env:
           # A PAT/GitHub App token (Contents + Pull requests read/write) lets
-          # the release PR trigger CI. Without it GITHUB_TOKEN is used, which
-          # requires "Allow GitHub Actions to create and approve pull requests"
-          # in repository settings.
-          GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
+          # the release PR trigger CI. The repository secret is
+          # RFM_RELEASE_PLZ_TOKEN; RELEASE_PLZ_TOKEN is accepted as a fallback.
+          # Without either, GITHUB_TOKEN is used, which requires "Allow GitHub
+          # Actions to create and approve pull requests" in repository settings.
+          GITHUB_TOKEN: ${{ secrets.RFM_RELEASE_PLZ_TOKEN || secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
 
   # After the release PR is merged, create the vX.Y.Z tag and a draft GitHub
   # Release (changelog body). The draft is published by the package job below.
@@ -73,7 +74,7 @@ jobs:
         with:
           command: release
         env:
-          GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.RFM_RELEASE_PLZ_TOKEN || secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
 
   # Build the Windows packages only when release-plz actually released a new
   # version, then upload the fixed-name assets and publish the draft release.
@@ -160,7 +161,7 @@ jobs:
       - name: Upload assets and publish GitHub Release
         shell: pwsh
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.RFM_RELEASE_PLZ_TOKEN || secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           if (-not $env:RELEASE_TAG) { throw 'RELEASE_TAG is empty' }
           gh release upload $env:RELEASE_TAG dist/RFM.exe dist/RFM-Setup.exe dist/latest.json --clobber
