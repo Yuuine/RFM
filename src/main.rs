@@ -37,6 +37,7 @@ mod theme;
 #[allow(dead_code)]
 mod transfer;
 mod ui;
+mod update;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -68,7 +69,8 @@ Options:
                               hostkey-unknown, hostkey-changed, connected,
                               toasts, remote-*, new-menu, settings, log-console,
                               tabs, transfer-panel, transfer-conflict, reconnecting,
-                              reconnect-failed, startup-recovery, crash-error)
+                              reconnect-failed, startup-recovery, crash-error,
+                              update-available, whats-new)
   -V, --version               Print the version and exit
   -h, --help                  Print this help and exit";
 

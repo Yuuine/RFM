@@ -43,7 +43,7 @@
     <tr>
       <td align="center"><a href="https://github.com/Yuuine/RFM/releases/latest"><img src="https://img.shields.io/github/v/release/Yuuine/RFM?style=flat-square&amp;label=latest" alt="最新版本"></a></td>
       <td align="center"><a href="https://github.com/Yuuine/RFM/releases/latest/download/RFM.exe"><img src="https://img.shields.io/badge/Download-RFM.exe-2ea44f?style=flat-square" alt="下载 RFM.exe"></a></td>
-      <td align="center"><a href="https://github.com/Yuuine/RFM/releases/latest/download/RFM-Setup.exe"><img src="https://img.shields.io/badge/Download-RFM--Setup.exe-Inno%20Setup-0078d4?style=flat-square" alt="下载 RFM-Setup.exe"></a></td>
+      <td align="center"><a href="https://github.com/Yuuine/RFM/releases/latest/download/RFM-Setup.exe"><img src="https://img.shields.io/badge/Download-RFM--Setup.exe-0078d4?style=flat-square" alt="下载 RFM-Setup.exe"></a></td>
     </tr>
   </tbody>
 </table>

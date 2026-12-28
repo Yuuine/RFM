@@ -466,13 +466,17 @@ impl RemoteBrowser {
         self.rebuild_visible();
     }
 
-    /// Clicks a column header: switches sort column or flips direction.
+    /// Clicks a column header: cycles unselected -> ascending -> descending -> unselected.
     pub fn toggle_sort(&mut self, column: SortColumn) -> SortPreference {
-        if self.sort.column == column {
-            self.sort.ascending = !self.sort.ascending;
+        if self.sort.column == Some(column) {
+            if self.sort.ascending {
+                self.sort.ascending = false;
+            } else {
+                self.sort = SortPreference::default();
+            }
         } else {
             self.sort = SortPreference {
-                column,
+                column: Some(column),
                 ascending: true,
             };
         }
@@ -698,42 +702,35 @@ impl RemoteBrowser {
     }
 }
 
-/// Sorts entries in place: non-hidden entries first, then hidden dot-entries;
-/// within each group folders (and symlinks to folders) come first, followed by
-/// the chosen column in the chosen direction, then name ascending as a stable
-/// tie-breaker. Keeping hidden entries last means toggling "显示隐藏文件" only
-/// appends or removes them at the bottom without moving ordinary rows.
+/// Sorts entries in place using the Windows default grouping: folders (and
+/// symlinks to folders) first, then the chosen column in the chosen direction
+/// (or name ascending when no column is selected), with name ascending as a
+/// stable tie-breaker. Hidden dot-entries are sorted together with all other
+/// entries instead of being forced to the bottom.
 pub fn sort_entries(entries: &mut [FsEntry], sort: SortPreference) {
+    let column = sort.column.unwrap_or(SortColumn::Name);
+    let ascending = sort.column.is_none() || sort.ascending;
     entries.sort_by(|a, b| {
-        let hidden_a = is_hidden(&a.name);
-        let hidden_b = is_hidden(&b.name);
         let folder_a = is_folder_like(a);
         let folder_b = is_folder_like(b);
-        hidden_a
-            .cmp(&hidden_b)
-            .then_with(|| folder_b.cmp(&folder_a))
-            .then_with(|| match sort.column {
-                SortColumn::Name => {
-                    if sort.ascending {
-                        compare_names(a, b)
-                    } else {
-                        compare_names(b, a)
-                    }
-                }
+        folder_b
+            .cmp(&folder_a)
+            .then_with(|| match column {
+                SortColumn::Name => directional(compare_names(a, b), ascending),
                 SortColumn::Size => directional(
                     compare_u64(a.size.unwrap_or(0), b.size.unwrap_or(0)),
-                    sort.ascending,
+                    ascending,
                 ),
                 SortColumn::Modified => directional(
                     compare_u64(a.modified.unwrap_or(0), b.modified.unwrap_or(0)),
-                    sort.ascending,
+                    ascending,
                 ),
                 SortColumn::Permission => directional(
                     compare_u64(
                         u64::from(a.mode.unwrap_or(0)),
                         u64::from(b.mode.unwrap_or(0)),
                     ),
-                    sort.ascending,
+                    ascending,
                 ),
             })
             .then_with(|| compare_names(a, b))
@@ -753,11 +750,30 @@ fn is_folder_like(entry: &FsEntry) -> bool {
 }
 
 fn compare_names(a: &FsEntry, b: &FsEntry) -> std::cmp::Ordering {
-    a.name
-        .to_lowercase()
-        .cmp(&b.name.to_lowercase())
+    compare_display_names(&a.name, &b.name)
         .then_with(|| a.name.cmp(&b.name))
         .then_with(|| a.path.cmp(&b.path))
+}
+
+#[cfg(windows)]
+fn compare_display_names(a: &str, b: &str) -> std::cmp::Ordering {
+    // Windows Explorer uses StrCmpLogicalW (natural numeric, case-insensitive
+    // ordering) for its default file-list sorting.
+    let a_wide: Vec<u16> = a.encode_utf16().chain(std::iter::once(0)).collect();
+    let b_wide: Vec<u16> = b.encode_utf16().chain(std::iter::once(0)).collect();
+    let ordering = unsafe { StrCmpLogicalW(a_wide.as_ptr(), b_wide.as_ptr()) };
+    ordering.cmp(&0)
+}
+
+#[cfg(not(windows))]
+fn compare_display_names(a: &str, b: &str) -> std::cmp::Ordering {
+    a.to_lowercase().cmp(&b.to_lowercase())
+}
+
+#[cfg(windows)]
+#[link(name = "shlwapi")]
+unsafe extern "system" {
+    fn StrCmpLogicalW(first: *const u16, second: *const u16) -> i32;
 }
 
 fn compare_u64(a: u64, b: u64) -> std::cmp::Ordering {
@@ -1131,7 +1147,7 @@ mod tests {
     }
 
     #[test]
-    fn hidden_filter_and_folder_first_sorting() {
+    fn hidden_filter_and_windows_default_sorting() {
         let mut b = browser();
         let entries = vec![
             entry("b.txt", EntryKind::File, Some(20), Some(100)),
@@ -1141,8 +1157,8 @@ mod tests {
         ];
         listed(&mut b, entries);
         let names: Vec<&str> = b.visible.iter().map(|e| e.name.as_str()).collect();
-        // Ordinary entries first, hidden dot-entries last.
-        assert_eq!(names, vec!["adir", "a.txt", "b.txt", ".hidden"]);
+        // Hidden dot-entries use the normal Windows ordering, not a separate group.
+        assert_eq!(names, vec!["adir", ".hidden", "a.txt", "b.txt"]);
 
         b.set_show_hidden(false);
         let names: Vec<&str> = b.visible.iter().map(|e| e.name.as_str()).collect();
@@ -1155,38 +1171,78 @@ mod tests {
 
         b.set_filter("");
         b.set_show_hidden(true);
-        b.toggle_sort(SortColumn::Size);
+        let sort = b.toggle_sort(SortColumn::Size);
+        assert_eq!(sort.column, Some(SortColumn::Size));
+        assert!(sort.ascending);
         let names: Vec<&str> = b.visible.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, vec!["adir", "a.txt", "b.txt", ".hidden"]);
-        b.toggle_sort(SortColumn::Size);
-        assert!(!b.sort.ascending);
+        assert_eq!(names, vec!["adir", ".hidden", "a.txt", "b.txt"]);
+
+        let sort = b.toggle_sort(SortColumn::Size);
+        assert_eq!(sort.column, Some(SortColumn::Size));
+        assert!(!sort.ascending);
         let names: Vec<&str> = b.visible.iter().map(|e| e.name.as_str()).collect();
-        // Folders stay first within the ordinary group and in descending order;
-        // hidden entries remain last.
+        // Folders stay first in descending order; files sort by size descending.
         assert_eq!(names, vec!["adir", "b.txt", "a.txt", ".hidden"]);
+
+        let sort = b.toggle_sort(SortColumn::Size);
+        assert_eq!(sort, SortPreference::default());
+        assert!(sort.column.is_none());
+        let names: Vec<&str> = b.visible.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["adir", ".hidden", "a.txt", "b.txt"]);
     }
 
     #[test]
-    fn hidden_entries_stay_after_ordinary_folders_and_files() {
+    fn sort_column_cycles_through_three_states() {
+        let mut b = browser();
+        assert_eq!(b.sort, SortPreference::default());
+
+        // Unselected -> ascending -> descending -> unselected.
+        let sort = b.toggle_sort(SortColumn::Modified);
+        assert_eq!(sort.column, Some(SortColumn::Modified));
+        assert!(sort.ascending);
+        let sort = b.toggle_sort(SortColumn::Modified);
+        assert_eq!(sort.column, Some(SortColumn::Modified));
+        assert!(!sort.ascending);
+        let sort = b.toggle_sort(SortColumn::Modified);
+        assert_eq!(sort, SortPreference::default());
+
+        // Switching to another column starts ascending.
+        b.toggle_sort(SortColumn::Permission);
+        b.toggle_sort(SortColumn::Permission);
+        let sort = b.toggle_sort(SortColumn::Name);
+        assert_eq!(sort.column, Some(SortColumn::Name));
+        assert!(sort.ascending);
+    }
+
+    #[test]
+    fn default_sort_uses_windows_natural_ordering_for_all_entries() {
         let mut entries = vec![
-            entry(".hdir", EntryKind::Directory, None, None),
-            entry("hfile", EntryKind::File, Some(20), None),
+            entry("file10", EntryKind::File, Some(100), None),
+            entry("file2", EntryKind::File, Some(20), None),
+            entry("File1", EntryKind::File, Some(10), None),
+            entry(".hidden", EntryKind::File, Some(1), None),
             entry("zdir", EntryKind::Directory, None, None),
-            entry("afile", EntryKind::File, Some(10), None),
+            entry(".hdir", EntryKind::Directory, None, None),
         ];
         sort_entries(&mut entries, SortPreference::default());
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, vec!["zdir", "afile", "hfile", ".hdir"]);
+        assert_eq!(
+            names,
+            vec![".hdir", "zdir", ".hidden", "File1", "file2", "file10"]
+        );
 
         sort_entries(
             &mut entries,
             SortPreference {
-                column: SortColumn::Size,
+                column: Some(SortColumn::Size),
                 ascending: false,
             },
         );
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, vec!["zdir", "hfile", "afile", ".hdir"]);
+        assert_eq!(
+            names,
+            vec![".hdir", "zdir", "file10", "file2", "File1", ".hidden"]
+        );
     }
 
     #[test]
@@ -1200,7 +1256,7 @@ mod tests {
         sort_entries(
             &mut entries,
             SortPreference {
-                column: SortColumn::Size,
+                column: Some(SortColumn::Size),
                 ascending: false,
             },
         );
@@ -1210,7 +1266,7 @@ mod tests {
         sort_entries(
             &mut entries,
             SortPreference {
-                column: SortColumn::Modified,
+                column: Some(SortColumn::Modified),
                 ascending: false,
             },
         );

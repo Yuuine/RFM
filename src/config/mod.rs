@@ -36,7 +36,7 @@ pub use profile::{
 pub use settings::{
     ColumnWidths, DEFAULT_DRAWER_HEIGHT, DrawerPage, MAX_DRAWER_HEIGHT, MAX_WINDOW_SIZE,
     MIN_DRAWER_HEIGHT, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, SETTINGS_FORMAT_VERSION, Settings,
-    SettingsError, SettingsStore, SortColumn, SortPreference, WindowGeometry,
+    SettingsError, SettingsStore, SortColumn, SortPreference, WhatsNewEntry, WindowGeometry,
 };
 #[allow(unused_imports)] // re-exported for the UI layer (M1b); unused until then
 pub use store::{

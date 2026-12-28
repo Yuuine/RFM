@@ -88,6 +88,8 @@ pub(crate) enum TabIndicator {
     Busy,
     /// Settings tab (gear icon).
     Settings,
+    /// What's-new tab (info icon).
+    WhatsNew,
 }
 
 /// Tab indicator derived from a tab's connection UI state.
@@ -109,6 +111,7 @@ pub(crate) fn tab_indicator(ui: &ConnectionUi) -> TabIndicator {
         match &ui.screen {
             Screen::Remote(_) => TabIndicator::Connected,
             Screen::Settings => TabIndicator::Settings,
+            Screen::WhatsNew => TabIndicator::WhatsNew,
             Screen::Home => TabIndicator::Home,
         }
     }
@@ -120,6 +123,7 @@ pub(crate) fn tab_title(ui: &ConnectionUi) -> String {
     match &ui.screen {
         Screen::Remote(session) => session.display_name.clone(),
         Screen::Settings => "设置".to_string(),
+        Screen::WhatsNew => "新功能".to_string(),
         Screen::Home => ui
             .pending
             .as_ref()
@@ -156,7 +160,7 @@ pub(crate) fn tab_tooltip_lines(ui: &ConnectionUi, remote: &RemoteBrowser) -> Ve
             ],
             None => Vec::new(),
         },
-        Screen::Settings => Vec::new(),
+        Screen::Settings | Screen::WhatsNew => Vec::new(),
     }
 }
 
@@ -167,7 +171,7 @@ pub(crate) fn tab_tooltip_lines(ui: &ConnectionUi, remote: &RemoteBrowser) -> Ve
 pub(crate) fn followed_profile(ui: &ConnectionUi) -> Option<ProfileId> {
     match &ui.screen {
         Screen::Remote(session) => Some(session.profile_id.clone()),
-        Screen::Home | Screen::Settings => None,
+        Screen::Home | Screen::Settings | Screen::WhatsNew => None,
     }
 }
 
@@ -869,6 +873,10 @@ fn tab_element(
         TabIndicator::Connected => dot(7., SUCCESS).into_any_element(),
         TabIndicator::Busy => dot(7., WARNING).into_any_element(),
         TabIndicator::Settings => Icon::new(ExtraIcon::Settings)
+            .size(px(14.))
+            .text_color(rgb(TEXT_SECONDARY))
+            .into_any_element(),
+        TabIndicator::WhatsNew => Icon::new(ExtraIcon::Info)
             .size(px(14.))
             .text_color(rgb(TEXT_SECONDARY))
             .into_any_element(),

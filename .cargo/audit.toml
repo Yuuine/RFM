@@ -1,0 +1,8 @@
+# cargo-audit configuration (project root .cargo/audit.toml).
+[advisories]
+# RUSTSEC-2026-0724: zbus 5.19.0 / 6.8.0 unknown D-Bus header handling.
+# zbus is only pulled in by Linux-only transitive dependencies
+# (keyring secret-service and gpui_platform_linux/ashpd) and is not compiled
+# into the Windows RFM.exe. Revisit when those Linux dependencies allow
+# zbus >= 6.9.0.
+ignore = ["RUSTSEC-2026-0724"]

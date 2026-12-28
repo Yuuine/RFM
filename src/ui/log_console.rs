@@ -674,6 +674,21 @@ impl AppShell {
                             .child("设置"),
                     );
             }
+            Screen::WhatsNew => {
+                bar = bar
+                    .child(
+                        Icon::new(ExtraIcon::Info)
+                            .size(px(14.))
+                            .text_color(rgb(TEXT_SECONDARY)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(TEXT_SECONDARY))
+                            .whitespace_nowrap()
+                            .child("新功能"),
+                    );
+            }
         }
 
         let tasks = self.active.transfer_snapshot.tasks.clone();

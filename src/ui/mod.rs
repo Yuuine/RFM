@@ -29,4 +29,6 @@ pub mod settings;
 pub mod state;
 pub mod tabs;
 pub mod transfer;
+pub mod update;
+pub mod whats_new;
 pub mod widgets;

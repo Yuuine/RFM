@@ -14,6 +14,7 @@
     remote      connected remote view states (empty/error/filter/menus/rename)
     transfer    log drawer, transfer drawer and transfer conflict dialog
     shell       multi-tab layout and settings tab
+    update      in-app update available state in Settings
     stability   reconnect banners, startup recovery window and crash error page
 
   UI checks launch `--automation-scenario <name> --exit-after-ms <ms>` in an
@@ -93,6 +94,13 @@ $catalog = [ordered]@{
         Scenarios = @(
             'tabs',
             'settings'
+        )
+    }
+    update = [ordered]@{
+        Description = 'in-app update states'
+        Scenarios = @(
+            'update-available',
+            'whats-new'
         )
     }
     stability = [ordered]@{
