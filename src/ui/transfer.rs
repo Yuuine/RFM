@@ -13,6 +13,7 @@ use crate::transfer::{
     ConflictChoice, TransferDirection, TransferStatus, TransferTask, format_bytes, format_eta,
     format_speed,
 };
+use crate::ui::font_scale::font_px;
 use crate::ui::palette::*;
 use crate::ui::state::{Screen, ToastKind, format_local_minute, local_offset_secs};
 use crate::ui::widgets::{BtnKind, btn, checkbox, modal_layer};
@@ -251,7 +252,7 @@ fn action_button(
         .items_center()
         .justify_center()
         .rounded(px(4.))
-        .text_size(px(12.))
+        .text_size(font_px(12.))
         .child(label);
     if enabled {
         el = el
@@ -282,7 +283,7 @@ impl AppShell {
                 .justify_center()
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(font_px(12.))
                         .text_color(rgb(TEXT_MUTED))
                         .child("暂无传输任务"),
                 )
@@ -296,7 +297,7 @@ impl AppShell {
             .px(px(16.))
             .border_b_1()
             .border_color(rgb(DIVIDER))
-            .text_size(px(12.))
+            .text_size(font_px(12.))
             .text_color(rgb(TEXT_SECONDARY))
             .child(div().flex_1().min_w(px(180.)).child("名称"))
             .child(div().w(px(170.)).flex_shrink_0().child("目标"))
@@ -392,13 +393,13 @@ impl AppShell {
                 .gap(px(2.))
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(font_px(11.))
                         .text_color(rgb(TEXT_MUTED))
                         .child(label),
                 )
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(font_px(13.))
                         .text_color(rgb(if muted { TEXT_SECONDARY } else { TEXT }))
                         .child(value),
                 )
@@ -420,7 +421,7 @@ impl AppShell {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(18.))
+                            .text_size(font_px(18.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(TEXT))
                             .child("文件已存在"),
@@ -456,7 +457,7 @@ impl AppShell {
             )
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(font_px(13.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .child(format!("目标位置已存在同名项目：{}", prompt.name)),
             )
@@ -474,14 +475,14 @@ impl AppShell {
                             .child(
                                 div()
                                     .w(px(180.))
-                                    .text_size(px(11.))
+                                    .text_size(font_px(11.))
                                     .text_color(rgb(TEXT_MUTED))
                                     .child("此文件"),
                             )
                             .child(
                                 div()
                                     .flex_1()
-                                    .text_size(px(11.))
+                                    .text_size(font_px(11.))
                                     .text_color(rgb(TEXT_MUTED))
                                     .child("目标已有"),
                             ),
@@ -530,7 +531,7 @@ impl AppShell {
                     .bg(rgb(WARNING_BG))
                     .px(px(12.))
                     .py(px(8.))
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(WARNING))
                     .child("类型不同：用文件替换文件夹将递归删除目标文件夹"),
             );
@@ -638,7 +639,7 @@ impl AppShell {
                                 DANGER
                             })),
                         )
-                        .child(div().text_size(px(13.)).text_color(rgb(TEXT)).child(
+                        .child(div().text_size(font_px(13.)).text_color(rgb(TEXT)).child(
                             if connected {
                                 format!("释放以上传到 {target}")
                             } else {
@@ -810,7 +811,7 @@ fn build_root_row(task: &TransferTask, view: &Entity<AppShell>, expanded: bool) 
     name_cell = name_cell
         .child(
             div()
-                .text_size(px(13.))
+                .text_size(font_px(13.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(color))
                 .child(arrow),
@@ -821,7 +822,7 @@ fn build_root_row(task: &TransferTask, view: &Entity<AppShell>, expanded: bool) 
                 .gap(px(1.))
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(font_px(13.))
                         .text_color(rgb(TEXT))
                         .whitespace_nowrap()
                         .truncate()
@@ -829,7 +830,7 @@ fn build_root_row(task: &TransferTask, view: &Entity<AppShell>, expanded: bool) 
                 )
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(font_px(11.))
                         .text_color(rgb(TEXT_MUTED))
                         .whitespace_nowrap()
                         .truncate()
@@ -844,13 +845,16 @@ fn build_root_row(task: &TransferTask, view: &Entity<AppShell>, expanded: bool) 
             .flex_shrink_0()
             .gap(px(8.))
             .items_center()
-            .child(div().text_size(px(12.)).text_color(rgb(TEXT_MUTED)).child(
-                if status == TransferStatus::Preparing {
-                    "准备中…"
-                } else {
-                    "—"
-                },
-            ))
+            .child(
+                div()
+                    .text_size(font_px(12.))
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(if status == TransferStatus::Preparing {
+                        "准备中…"
+                    } else {
+                        "—"
+                    }),
+            )
     } else {
         h_flex()
             .w(px(170.))
@@ -860,7 +864,7 @@ fn build_root_row(task: &TransferTask, view: &Entity<AppShell>, expanded: bool) 
             .child(progress_bar(percent, color))
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .child(format!("{percent}%")),
             )
@@ -983,7 +987,7 @@ fn build_root_row(task: &TransferTask, view: &Entity<AppShell>, expanded: bool) 
             div()
                 .w(px(170.))
                 .flex_shrink_0()
-                .text_size(px(12.))
+                .text_size(font_px(12.))
                 .text_color(rgb(TEXT_SECONDARY))
                 .whitespace_nowrap()
                 .truncate()
@@ -994,7 +998,7 @@ fn build_root_row(task: &TransferTask, view: &Entity<AppShell>, expanded: bool) 
             div()
                 .w(px(90.))
                 .flex_shrink_0()
-                .text_size(px(12.))
+                .text_size(font_px(12.))
                 .text_color(rgb(if status == TransferStatus::Running {
                     TEXT
                 } else {
@@ -1007,7 +1011,7 @@ fn build_root_row(task: &TransferTask, view: &Entity<AppShell>, expanded: bool) 
             div()
                 .w(px(84.))
                 .flex_shrink_0()
-                .text_size(px(12.))
+                .text_size(font_px(12.))
                 .text_color(rgb(if status == TransferStatus::Running {
                     TEXT_SECONDARY
                 } else {
@@ -1020,7 +1024,7 @@ fn build_root_row(task: &TransferTask, view: &Entity<AppShell>, expanded: bool) 
             div()
                 .w(px(160.))
                 .flex_shrink_0()
-                .text_size(px(12.))
+                .text_size(font_px(12.))
                 .text_color(rgb(color))
                 .whitespace_nowrap()
                 .truncate()
@@ -1145,7 +1149,7 @@ fn build_item_row(
                         .gap(px(1.))
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(font_px(12.))
                                 .text_color(rgb(TEXT))
                                 .whitespace_nowrap()
                                 .truncate()
@@ -1153,7 +1157,7 @@ fn build_item_row(
                         )
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(font_px(11.))
                                 .text_color(rgb(TEXT_MUTED))
                                 .whitespace_nowrap()
                                 .truncate()
@@ -1169,7 +1173,7 @@ fn build_item_row(
             div()
                 .w(px(170.))
                 .flex_shrink_0()
-                .text_size(px(12.))
+                .text_size(font_px(12.))
                 .text_color(rgb(TEXT_SECONDARY))
                 .whitespace_nowrap()
                 .truncate()
@@ -1184,7 +1188,7 @@ fn build_item_row(
                 .child(progress_bar(percent, color))
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(font_px(12.))
                         .text_color(rgb(TEXT_SECONDARY))
                         .child(format!("{percent}%")),
                 ),
@@ -1193,7 +1197,7 @@ fn build_item_row(
             div()
                 .w(px(90.))
                 .flex_shrink_0()
-                .text_size(px(12.))
+                .text_size(font_px(12.))
                 .text_color(rgb(TEXT_MUTED))
                 .whitespace_nowrap()
                 .child(speed_text),
@@ -1202,7 +1206,7 @@ fn build_item_row(
             div()
                 .w(px(84.))
                 .flex_shrink_0()
-                .text_size(px(12.))
+                .text_size(font_px(12.))
                 .text_color(rgb(TEXT_MUTED))
                 .whitespace_nowrap()
                 .child(eta_text),
@@ -1211,7 +1215,7 @@ fn build_item_row(
             div()
                 .w(px(160.))
                 .flex_shrink_0()
-                .text_size(px(12.))
+                .text_size(font_px(12.))
                 .text_color(rgb(color))
                 .whitespace_nowrap()
                 .truncate()

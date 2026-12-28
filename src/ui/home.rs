@@ -18,6 +18,7 @@ use crate::app::AppShell;
 use crate::assets::ExtraIcon;
 use crate::config::Profile;
 use crate::ui::connect_dialog::DialogMode;
+use crate::ui::font_scale::font_px;
 use crate::ui::palette::*;
 use crate::ui::state::{PendingConnect, format_last_used, local_offset_secs};
 use crate::ui::widgets::*;
@@ -52,7 +53,7 @@ impl AppShell {
                     ))
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(font_px(13.))
                             .text_color(rgb(TEXT_SECONDARY))
                             .child(format!("正在连接 {name}…")),
                     ),
@@ -112,9 +113,9 @@ impl AppShell {
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(28.))
+                                .text_size(font_px(28.))
                                 .font_weight(FontWeight::BOLD)
-                                .line_height(px(36.))
+                                .line_height(font_px(36.))
                                 .text_color(rgb(TEXT))
                                 .child("连接"),
                         )
@@ -156,7 +157,7 @@ fn empty_state(view: &Entity<AppShell>) -> Div {
         .child(
             div()
                 .mt(px(18.))
-                .text_size(px(18.))
+                .text_size(font_px(18.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(TEXT))
                 .child("还没有保存的连接"),
@@ -164,7 +165,7 @@ fn empty_state(view: &Entity<AppShell>) -> Div {
         .child(
             div()
                 .mt(px(8.))
-                .text_size(px(13.))
+                .text_size(font_px(13.))
                 .text_color(rgb(TEXT_SECONDARY))
                 .child("新建一个 SFTP 连接，开始管理远程 Linux 文件。"),
         )
@@ -203,7 +204,7 @@ fn new_connection_button(view: Entity<AppShell>, primary: bool) -> Stateful<Div>
     base.w(px(86.))
         .child(
             div()
-                .text_size(px(13.))
+                .text_size(font_px(13.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(text_color))
                 .child("新建连接"),
@@ -267,9 +268,9 @@ fn profile_card(
         .justify_center()
         .child(
             div()
-                .text_size(px(15.))
+                .text_size(font_px(15.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .line_height(px(21.))
+                .line_height(font_px(21.))
                 .text_color(rgb(TEXT))
                 .whitespace_nowrap()
                 .truncate()
@@ -278,8 +279,8 @@ fn profile_card(
         .child(
             div()
                 .mt(px(2.))
-                .text_size(px(12.))
-                .line_height(px(16.))
+                .text_size(font_px(12.))
+                .line_height(font_px(16.))
                 .text_color(rgb(TEXT_SECONDARY))
                 .whitespace_nowrap()
                 .truncate()
@@ -288,8 +289,8 @@ fn profile_card(
         .child(
             div()
                 .mt(px(4.))
-                .text_size(px(11.5))
-                .line_height(px(16.))
+                .text_size(font_px(11.5))
+                .line_height(font_px(16.))
                 .text_color(rgb(TEXT_MUTED))
                 .whitespace_nowrap()
                 .child(last_used),
@@ -312,7 +313,7 @@ fn profile_card(
             .cursor_pointer()
             .bg(rgb(PRIMARY))
             .text_color(rgb(WHITE))
-            .text_size(px(13.))
+            .text_size(font_px(13.))
             .font_weight(FontWeight::MEDIUM)
             .hover(|s| s.bg(rgb(PRIMARY_HOVER)))
             .active(|s| s.bg(rgb(PRIMARY_ACTIVE)))
@@ -339,7 +340,7 @@ fn profile_card(
             .border_1()
             .border_color(rgb(BORDER))
             .text_color(rgb(TEXT_DISABLED))
-            .text_size(px(13.))
+            .text_size(font_px(13.))
             .font_weight(FontWeight::MEDIUM)
             .child(connect_label)
     };

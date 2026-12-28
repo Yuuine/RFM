@@ -21,6 +21,17 @@ use crate::config::store::{ConfigProblem, StoreNotice, write_atomic};
 
 /// Current `settings.json` format version.
 pub const SETTINGS_FORMAT_VERSION: u32 = 1;
+/// Lowest supported UI font size level.
+pub const MIN_FONT_LEVEL: u8 = 1;
+/// Default UI font size level (second of five, on the smaller side).
+pub const DEFAULT_FONT_LEVEL: u8 = 2;
+/// Highest supported UI font size level.
+pub const MAX_FONT_LEVEL: u8 = 5;
+
+/// Clamps a persisted font level to the supported 1..=5 range.
+pub fn clamp_font_level(level: u8) -> u8 {
+    level.clamp(MIN_FONT_LEVEL, MAX_FONT_LEVEL)
+}
 
 /// Smallest allowed column width (px).
 pub const MIN_COLUMN_WIDTH: f32 = 48.0;
@@ -296,6 +307,8 @@ pub struct Settings {
     pub show_hidden: bool,
     /// Show what's-new highlights after an update (About & Updates toggle).
     pub show_whats_new: bool,
+    /// UI font size level (1..=5, default 2 = baseline).
+    pub font_level: u8,
     /// Last app version whose what's-new page was shown (or silently
     /// recorded on first launch); used to detect version changes.
     pub last_shown_version: Option<String>,
@@ -330,6 +343,7 @@ impl Default for Settings {
             version: SETTINGS_FORMAT_VERSION,
             show_hidden: true,
             show_whats_new: true,
+            font_level: DEFAULT_FONT_LEVEL,
             last_shown_version: None,
             pending_whats_new: None,
             sort: SortPreference::default(),
@@ -432,6 +446,7 @@ impl SettingsStore {
                     settings.window = None;
                 }
                 settings.last_profile_id = sanitize_last_profile_id(settings.last_profile_id);
+                settings.font_level = clamp_font_level(settings.font_level);
                 settings.last_shown_version = settings
                     .last_shown_version
                     .take()
@@ -649,6 +664,7 @@ mod tests {
         assert_eq!(settings.version, SETTINGS_FORMAT_VERSION);
         assert!(settings.show_hidden, "hidden files are shown by default");
         assert!(settings.show_whats_new, "whats-new notice is on by default");
+        assert_eq!(settings.font_level, DEFAULT_FONT_LEVEL);
         assert_eq!(settings.last_shown_version, None);
         assert_eq!(settings.pending_whats_new, None);
         assert_eq!(settings.sort, SortPreference::default());
@@ -670,6 +686,7 @@ mod tests {
             .update(|settings| {
                 settings.show_hidden = false;
                 settings.show_whats_new = false;
+                settings.font_level = 4;
                 settings.last_shown_version = Some("0.1.1".to_string());
                 settings.pending_whats_new = Some(super::WhatsNewEntry {
                     version: "0.2.0".to_string(),
@@ -687,6 +704,7 @@ mod tests {
         assert!(!store.settings().sort.ascending);
         assert!(!store.settings().show_hidden);
         assert!(!store.settings().show_whats_new);
+        assert_eq!(store.settings().font_level, 4);
         assert_eq!(
             store.settings().last_shown_version.as_deref(),
             Some("0.1.1")
@@ -762,13 +780,14 @@ mod tests {
         let dir = TempDir::new("partial");
         fs::write(
             dir.path(),
-            br#"{"version":1,"show_hidden":false,"sort":{"column":"modified","ascending":false},"column_widths":{"name":-5,"size":10000,"modified":200,"permission":0,"kind":90}}"#,
+            br#"{"version":1,"show_hidden":false,"font_level":99,"sort":{"column":"modified","ascending":false},"column_widths":{"name":-5,"size":10000,"modified":200,"permission":0,"kind":90}}"#,
         )
         .unwrap();
         let (store, notice) = SettingsStore::open(dir.path(), fixed_clock());
         assert!(notice.is_none());
         let settings = store.settings();
         assert!(!settings.show_hidden);
+        assert_eq!(settings.font_level, MAX_FONT_LEVEL);
         assert_eq!(settings.sort.column, Some(SortColumn::Modified));
         assert!(!settings.sort.ascending);
         let d = ColumnWidths::default();

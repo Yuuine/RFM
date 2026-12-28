@@ -136,6 +136,16 @@ pub fn preseed_theme(cx: &mut App, choice: &FontChoice) -> bool {
     true
 }
 
+/// Applies the current app-level font scale to the gpui-kit base font sizes.
+pub fn apply_font_scale(cx: &mut App) {
+    let ui_size = crate::ui::font_scale::font_px(14.);
+    let mono_size = crate::ui::font_scale::font_px(12.);
+    Theme::update(cx, move |theme| {
+        theme.font_size = ui_size;
+        theme.mono_font_size = mono_size;
+    });
+}
+
 /// Registers and applies the embedded `RFM Light` theme with the probed fonts.
 /// Must be called after `gpui_kit::init(cx)` (which creates `ThemeRegistry`).
 pub fn apply_rfm_theme(cx: &mut App, choice: &FontChoice) -> ThemeInfo {

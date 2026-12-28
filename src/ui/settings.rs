@@ -12,6 +12,7 @@ use gpui_kit::*;
 
 use crate::app::AppShell;
 use crate::assets::ExtraIcon;
+use crate::ui::font_scale::font_px;
 use crate::ui::palette::*;
 use crate::ui::recovery::display_path;
 use crate::ui::widgets::*;
@@ -29,6 +30,9 @@ pub(crate) enum SettingsSection {
     /// Version, license and software update information.
     About,
 }
+
+/// Labels for the five UI font levels (1..=5).
+const FONT_LEVEL_LABELS: [&str; 5] = ["小", "中", "大", "超大", "最大"];
 
 /// Repository link shown on the About & Updates page.
 const REPOSITORY_URL: &str = "https://github.com/Yuuine/RFM";
@@ -83,33 +87,33 @@ fn about_info(view: &Entity<AppShell>) -> Div {
                 .ml(px(20.))
                 .child(
                     div()
-                        .text_size(px(26.))
+                        .text_size(font_px(26.))
                         .font_weight(FontWeight::BOLD)
-                        .line_height(px(34.))
+                        .line_height(font_px(34.))
                         .text_color(rgb(TEXT))
                         .child("RFM"),
                 )
                 .child(
                     div()
                         .mt(px(2.))
-                        .text_size(px(13.5))
-                        .line_height(px(18.))
+                        .text_size(font_px(13.5))
+                        .line_height(font_px(18.))
                         .text_color(rgb(TEXT_SECONDARY))
                         .child("Remote File Manager"),
                 )
                 .child(
                     div()
                         .mt(px(10.))
-                        .text_size(px(14.))
-                        .line_height(px(20.))
+                        .text_size(font_px(14.))
+                        .line_height(font_px(20.))
                         .text_color(rgb(TEXT_SECONDARY))
                         .child(format!("版本 {}", env!("CARGO_PKG_VERSION"))),
                 )
                 .child(
                     div()
                         .mt(px(4.))
-                        .text_size(px(14.))
-                        .line_height(px(20.))
+                        .text_size(font_px(14.))
+                        .line_height(font_px(20.))
                         .text_color(rgb(TEXT_SECONDARY))
                         .child("协议许可证：MIT OR Apache-2.0"),
                 )
@@ -170,9 +174,9 @@ fn whats_new_toggle_row(
         .child(
             v_flex().flex_1().min_w_0().mr(px(16.)).child(
                 div()
-                    .text_size(px(14.))
+                    .text_size(font_px(14.))
                     .font_weight(FontWeight::MEDIUM)
-                    .line_height(px(20.))
+                    .line_height(font_px(20.))
                     .text_color(rgb(TEXT))
                     .child("更新后显示新功能"),
             ),
@@ -247,9 +251,9 @@ fn toggle_row(
         .child(
             v_flex().flex_1().min_w_0().ml(px(14.)).mr(px(14.)).child(
                 div()
-                    .text_size(px(14.))
+                    .text_size(font_px(14.))
                     .font_weight(FontWeight::MEDIUM)
-                    .line_height(px(20.))
+                    .line_height(font_px(20.))
                     .text_color(rgb(TEXT))
                     .child(title),
             ),
@@ -273,9 +277,9 @@ impl AppShell {
     fn settings_header(title: &'static str) -> impl IntoElement {
         v_flex().child(
             div()
-                .text_size(px(28.))
+                .text_size(font_px(28.))
                 .font_weight(FontWeight::BOLD)
-                .line_height(px(38.))
+                .line_height(font_px(38.))
                 .text_color(rgb(TEXT))
                 .child(title),
         )
@@ -314,7 +318,7 @@ impl AppShell {
             )
             .child(
                 div()
-                    .text_size(px(13.5))
+                    .text_size(font_px(13.5))
                     .font_weight(if active {
                         FontWeight::MEDIUM
                     } else {
@@ -462,7 +466,7 @@ impl AppShell {
                     .border_color(rgb(BORDER))
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(font_px(13.))
                             .text_color(rgb(TEXT_SECONDARY))
                             .child("浅色"),
                     )
@@ -471,27 +475,94 @@ impl AppShell {
                             .size(px(12.))
                             .text_color(rgb(TEXT_DISABLED)),
                     );
+                let font_level = self.settings.settings().font_level;
+                let mut font_control = h_flex()
+                    .items_center()
+                    .gap(px(3.))
+                    .p(px(3.))
+                    .rounded(px(10.))
+                    .bg(rgb(SECONDARY_BG))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .flex_shrink_0();
+                for level in 1..=5u8 {
+                    let view_level = view.clone();
+                    let active = font_level == level;
+                    let mut item = h_flex()
+                        .id(format!("font-level-{level}"))
+                        .w(px(44.))
+                        .h(px(26.))
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(7.))
+                        .occlude()
+                        .cursor_pointer()
+                        .text_size(font_px(12.5))
+                        .font_weight(if active {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(rgb(if active { PRIMARY } else { TEXT_SECONDARY }))
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(move |_, _, cx| {
+                            view_level.update(cx, |this, cx| this.set_font_level(level, cx));
+                        })
+                        .child(FONT_LEVEL_LABELS[(level - 1) as usize]);
+                    if active {
+                        item = item
+                            .bg(rgb(WHITE))
+                            .border_1()
+                            .border_color(rgb(PRIMARY_BORDER));
+                    } else {
+                        item = item.hover(|s| s.bg(rgb(0xEAF2FB)));
+                    }
+                    font_control = font_control.child(item);
+                }
                 v_flex().child(Self::settings_header("外观")).child(
-                    card("settings-card-appearance").mt(px(24.)).child(
-                        h_flex()
-                            .w_full()
-                            .min_h(px(72.))
-                            .py(px(14.))
-                            .px(px(20.))
-                            .items_center()
-                            .child(settings_icon_tile(ExtraIcon::Palette))
-                            .child(
-                                v_flex().flex_1().min_w_0().ml(px(14.)).mr(px(14.)).child(
-                                    div()
-                                        .text_size(px(14.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .line_height(px(20.))
-                                        .text_color(rgb(TEXT))
-                                        .child("主题"),
-                                ),
-                            )
-                            .child(fixed_theme),
-                    ),
+                    card("settings-card-appearance")
+                        .mt(px(24.))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_h(px(72.))
+                                .py(px(14.))
+                                .px(px(20.))
+                                .items_center()
+                                .child(settings_icon_tile(ExtraIcon::Palette))
+                                .child(
+                                    v_flex().flex_1().min_w_0().ml(px(14.)).mr(px(14.)).child(
+                                        div()
+                                            .text_size(font_px(14.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .line_height(font_px(20.))
+                                            .text_color(rgb(TEXT))
+                                            .child("主题"),
+                                    ),
+                                )
+                                .child(fixed_theme),
+                        )
+                        .child(div().mx(px(20.)).h(px(1.)).bg(rgb(DIVIDER)))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_h(px(64.))
+                                .py(px(12.))
+                                .px(px(20.))
+                                .items_center()
+                                .child(settings_icon_tile(ExtraIcon::SlidersHorizontal))
+                                .child(
+                                    v_flex().flex_1().min_w_0().ml(px(14.)).mr(px(14.)).child(
+                                        div()
+                                            .text_size(font_px(14.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .line_height(font_px(20.))
+                                            .text_color(rgb(TEXT))
+                                            .child("字体大小"),
+                                    ),
+                                )
+                                .child(font_control),
+                        ),
                 )
             }
             SettingsSection::DataLogs => {
@@ -514,9 +585,9 @@ impl AppShell {
                                 .mr(px(14.))
                                 .child(
                                     div()
-                                        .text_size(px(14.))
+                                        .text_size(font_px(14.))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .line_height(px(20.))
+                                        .line_height(font_px(20.))
                                         .text_color(rgb(TEXT))
                                         .child(label),
                                 )
@@ -525,8 +596,8 @@ impl AppShell {
                                         .mt(px(4.))
                                         .min_w_0()
                                         .font_family(mono.clone())
-                                        .text_size(px(12.5))
-                                        .line_height(px(18.))
+                                        .text_size(font_px(12.5))
+                                        .line_height(font_px(18.))
                                         .text_color(rgb(TEXT_SECONDARY))
                                         .whitespace_nowrap()
                                         .truncate()
@@ -537,7 +608,7 @@ impl AppShell {
                             btn(button_id, "打开", BtnKind::Secondary, 28., 16.)
                                 .w(px(64.))
                                 .flex_shrink_0()
-                                .text_size(px(13.))
+                                .text_size(font_px(13.))
                                 .on_click(move |_, _window, _cx| {
                                     open_folder(&dir);
                                 }),

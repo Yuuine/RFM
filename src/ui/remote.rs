@@ -30,6 +30,7 @@ use crate::ui::files::{
     RemoteBrowser, breadcrumbs, display_name, format_entry_mode, format_entry_modified,
     format_entry_size,
 };
+use crate::ui::font_scale::font_px;
 use crate::ui::home::click_position;
 use crate::ui::palette::*;
 use crate::ui::state::{RemoteSession, Screen, ToastKind, reconnect_banner_message};
@@ -2173,7 +2174,7 @@ fn toolbar_new_button(view: Entity<AppShell>, enabled: bool, open: bool) -> Stat
         .child(
             div()
                 .ml(px(6.))
-                .text_size(px(13.))
+                .text_size(font_px(13.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(text_color))
                 .whitespace_nowrap()
@@ -2301,7 +2302,7 @@ fn state_button(
         .child(Icon::new(icon).size(px(14.)).text_color(rgb(fg)))
         .child(
             div()
-                .text_size(px(13.))
+                .text_size(font_px(13.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(fg))
                 .whitespace_nowrap()
@@ -2378,7 +2379,7 @@ impl AppShell {
                     .bg(rgb(WHITE))
                     .border_color(rgb(if error { DANGER } else { PRIMARY }))
                     .text_color(rgb(TEXT))
-                    .text_size(px(13.))
+                    .text_size(font_px(13.))
                     .prefix(
                         Icon::new(ExtraIcon::House)
                             .size(px(16.))
@@ -2451,7 +2452,7 @@ impl AppShell {
                         })
                         .child(
                             div()
-                                .text_size(px(13.5))
+                                .text_size(font_px(13.5))
                                 .text_color(rgb(if is_last { TEXT } else { TEXT_SECONDARY }))
                                 .whitespace_nowrap()
                                 .child(crumb.label.clone()),
@@ -2524,7 +2525,7 @@ impl AppShell {
                         .bg(rgb(WHITE))
                         .border_color(rgb(BORDER))
                         .text_color(rgb(TEXT))
-                        .text_size(px(13.))
+                        .text_size(font_px(13.))
                         .cleanable(true)
                         .prefix(
                             Icon::new(IconName::Search)
@@ -2564,7 +2565,7 @@ impl AppShell {
                 .child(dot(7., dot_color))
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(font_px(13.))
                         .text_color(rgb(TEXT))
                         .whitespace_nowrap()
                         .child(pill_label),
@@ -2666,7 +2667,7 @@ impl AppShell {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(13.5))
+                            .text_size(font_px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(TEXT))
                             .whitespace_nowrap()
@@ -2676,7 +2677,7 @@ impl AppShell {
                     .when(reconnecting, |el| {
                         el.child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(font_px(11.))
                                 .text_color(rgb(WARNING))
                                 .whitespace_nowrap()
                                 .child("重连中…"),
@@ -2739,7 +2740,7 @@ impl AppShell {
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(font_px(12.))
                             .text_color(rgb(DANGER))
                             .whitespace_nowrap()
                             .truncate()
@@ -2762,7 +2763,7 @@ impl AppShell {
                 div()
                     .px(px(16.))
                     .py(px(3.))
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .child(error),
             );
@@ -2843,7 +2844,7 @@ impl AppShell {
             })
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(retry_color))
                     .whitespace_nowrap()
@@ -2868,7 +2869,7 @@ impl AppShell {
             })
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(TEXT))
                     .whitespace_nowrap()
@@ -2898,7 +2899,7 @@ impl AppShell {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(13.))
+                        .text_size(font_px(13.))
                         .text_color(rgb(WARNING))
                         .whitespace_nowrap()
                         .truncate()
@@ -3082,7 +3083,7 @@ impl AppShell {
             };
             cell = cell.child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .font_weight(weight)
                     .text_color(rgb(color))
                     .whitespace_nowrap()
@@ -3091,7 +3092,7 @@ impl AppShell {
             if active {
                 cell = cell.child(
                     div()
-                        .text_size(px(8.))
+                        .text_size(font_px(8.))
                         .text_color(rgb(TEXT))
                         .child(if sort.ascending { "▲" } else { "▼" }),
                 );
@@ -3206,7 +3207,7 @@ impl AppShell {
                             ))
                             .child(
                                 div()
-                                    .text_size(px(13.))
+                                    .text_size(font_px(13.))
                                     .text_color(rgb(TEXT_SECONDARY))
                                     .child("正在加载…"),
                             ),
@@ -3408,7 +3409,7 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(16.))
-                    .text_size(px(16.))
+                    .text_size(font_px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
                     .child("此文件夹为空"),
@@ -3416,7 +3417,7 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(6.))
-                    .text_size(px(13.))
+                    .text_size(font_px(13.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .child("此远程目录中还没有文件。"),
             )
@@ -3433,7 +3434,7 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(12.))
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(TEXT_MUTED))
                     .child("也可以把文件从资源管理器拖到窗口中"),
             )
@@ -3462,7 +3463,7 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(16.))
-                    .text_size(px(16.))
+                    .text_size(font_px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
                     .child(format!("没有匹配「{filter}」的项目")),
@@ -3470,7 +3471,7 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(6.))
-                    .text_size(px(13.))
+                    .text_size(font_px(13.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .child("试试其他关键词，或清除过滤条件查看全部项目。"),
             )
@@ -3492,7 +3493,7 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(12.))
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(TEXT_MUTED))
                     .child(match_count(&self.active.remote)),
             )
@@ -3574,7 +3575,7 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(16.))
-                    .text_size(px(16.))
+                    .text_size(font_px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
                     .child(title),
@@ -3582,7 +3583,7 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(6.))
-                    .text_size(px(13.))
+                    .text_size(font_px(13.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .child(subtitle),
             )
@@ -3596,7 +3597,7 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(12.))
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(TEXT_MUTED))
                     .child("错误码与原始信息已写入日志（不含凭据）"),
             )
@@ -3636,7 +3637,7 @@ fn sidebar_row(
     )
     .child(
         div()
-            .text_size(px(13.5))
+            .text_size(font_px(13.5))
             .font_weight(if selected {
                 FontWeight::MEDIUM
             } else {
@@ -3740,7 +3741,7 @@ fn build_file_row(
             .bg(rgb(WHITE))
             .border_color(rgb(if edit.error { DANGER } else { PRIMARY }))
             .text_color(rgb(TEXT))
-            .text_size(px(13.))
+            .text_size(font_px(13.))
             .disabled(edit.pending);
         let input = Styled::h(input, px(24.));
         name_cell = name_cell.child(
@@ -3771,7 +3772,7 @@ fn build_file_row(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(13.))
+                .text_size(font_px(13.))
                 .text_color(rgb(if deleting { TEXT_DISABLED } else { TEXT }))
                 .whitespace_nowrap()
                 .truncate()
@@ -3800,7 +3801,7 @@ fn build_file_row(
             .child(
                 div()
                     .font_family(mono.clone())
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .whitespace_nowrap()
                     .child(format_entry_size(&entry)),
@@ -3816,7 +3817,7 @@ fn build_file_row(
             .px(px(8.))
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .whitespace_nowrap()
                     .child(format_entry_modified(&entry, offset)),
@@ -3833,7 +3834,7 @@ fn build_file_row(
             .child(
                 div()
                     .font_family(mono.clone())
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(if entry.kind == EntryKind::Symlink {
                         PRIMARY
                     } else {
@@ -3853,7 +3854,7 @@ fn build_file_row(
             .px(px(8.))
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .whitespace_nowrap()
                     .child(crate::ui::file_icons::entry_type_label(

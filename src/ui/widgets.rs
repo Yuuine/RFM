@@ -9,6 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::palette::*;
+use crate::ui::font_scale::font_px;
 
 /// Visual variant of a text button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,7 +45,7 @@ pub fn btn(
         .occlude()
         .whitespace_nowrap()
         .cursor_pointer()
-        .text_size(px(13.))
+        .text_size(font_px(13.))
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .child(label);
     match kind {
@@ -99,7 +100,7 @@ pub fn yang_btn(
         .occlude()
         .whitespace_nowrap()
         .cursor_pointer()
-        .text_size(px(13.))
+        .text_size(font_px(13.))
         .font_weight(FontWeight::MEDIUM)
         .bg(rgb(WHITE))
         .border_1()
@@ -141,7 +142,7 @@ pub fn btn_disabled(
         .border_1()
         .border_color(rgb(BORDER))
         .text_color(rgb(TEXT_DISABLED))
-        .text_size(px(14.))
+        .text_size(font_px(14.))
         .child(label.into())
 }
 
@@ -318,7 +319,7 @@ pub fn checkbox(id: impl Into<ElementId>, label: &'static str, checked: bool) ->
         .child(box_el)
         .child(
             div()
-                .text_size(px(13.))
+                .text_size(font_px(13.))
                 .text_color(rgb(TEXT))
                 .whitespace_nowrap()
                 .child(label),
@@ -353,7 +354,7 @@ pub fn radio(id: impl Into<ElementId>, label: &'static str, selected: bool) -> S
         .child(circle)
         .child(
             div()
-                .text_size(px(14.))
+                .text_size(font_px(14.))
                 .text_color(rgb(TEXT))
                 .whitespace_nowrap()
                 .child(label),

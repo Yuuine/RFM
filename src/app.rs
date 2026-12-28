@@ -369,6 +369,8 @@ impl AppShell {
             store_notice,
             settings_notice,
         } = services;
+        crate::ui::font_scale::set_level(settings.settings().font_level);
+        crate::theme::apply_font_scale(cx);
         let root_focus = cx.focus_handle();
 
         // Engine and file-operation events (and toast expiry) are polled on a
@@ -594,6 +596,25 @@ impl AppShell {
                 Instant::now(),
             );
         }
+        cx.notify();
+    }
+
+    /// Changes the persisted UI font level (1..=5) and applies it live.
+    pub(crate) fn set_font_level(&mut self, level: u8, cx: &mut Context<Self>) {
+        let level = crate::config::clamp_font_level(level);
+        if self.settings.settings().font_level == level {
+            return;
+        }
+        if let Err(error) = self.settings.update(|settings| settings.font_level = level) {
+            self.toasts.push(
+                ToastKind::Warning,
+                format!("无法保存设置：{}", error.user_message()),
+                Instant::now(),
+            );
+            return;
+        }
+        crate::ui::font_scale::set_level(level);
+        crate::theme::apply_font_scale(cx);
         cx.notify();
     }
 

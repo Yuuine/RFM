@@ -6,6 +6,7 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::app::AppShell;
+use crate::ui::font_scale::font_px;
 
 /// Full release history (GitHub Releases list) linked from the page footer.
 const FULL_CHANGELOG_URL: &str = "https://github.com/Yuuine/RFM/releases";
@@ -178,9 +179,9 @@ impl AppShell {
                     .child(
                         v_flex().flex_1().min_w_0().child(
                             div()
-                                .text_size(px(28.))
+                                .text_size(font_px(28.))
                                 .font_weight(FontWeight::BOLD)
-                                .line_height(px(38.))
+                                .line_height(font_px(38.))
                                 .text_color(rgb(TEXT))
                                 .child(format!("v{} 更新说明", content.version)),
                         ),
@@ -211,9 +212,9 @@ impl AppShell {
                             .items_center()
                             .occlude()
                             .cursor_pointer()
-                            .text_size(px(13.))
+                            .text_size(font_px(13.))
                             .font_weight(FontWeight::MEDIUM)
-                            .line_height(px(20.))
+                            .line_height(font_px(20.))
                             .text_color(rgb(PRIMARY))
                             .hover(|s| s.text_color(rgb(PRIMARY_HOVER)))
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
@@ -694,8 +695,8 @@ fn render_inline(
         styled = styled.with_font_family_overrides(mono_ranges);
     }
     let container = div()
-        .text_size(px(size))
-        .line_height(px(line_height))
+        .text_size(font_px(size))
+        .line_height(font_px(line_height))
         .text_color(rgb(color));
     if link_ranges.is_empty() {
         container.child(styled).into_any_element()
@@ -719,8 +720,8 @@ fn render_markdown(notes: &str, mono: &SharedString) -> AnyElement {
     let blocks = parse_markdown(notes);
     if blocks.is_empty() {
         return div()
-            .text_size(px(14.))
-            .line_height(px(22.))
+            .text_size(font_px(14.))
+            .line_height(font_px(22.))
             .text_color(rgb(TEXT_SECONDARY))
             .child("此版本未附带更新说明。")
             .into_any_element();
@@ -799,8 +800,8 @@ fn render_markdown(notes: &str, mono: &SharedString) -> AnyElement {
                             div()
                                 .w(px(22.))
                                 .flex_shrink_0()
-                                .text_size(px(14.))
-                                .line_height(px(22.))
+                                .text_size(font_px(14.))
+                                .line_height(font_px(22.))
                                 .text_color(rgb(TEXT_SECONDARY))
                                 .child(marker),
                         )
@@ -850,8 +851,8 @@ fn render_markdown(notes: &str, mono: &SharedString) -> AnyElement {
                 if !lang.is_empty() {
                     code_box = code_box.child(
                         div()
-                            .text_size(px(11.5))
-                            .line_height(px(16.))
+                            .text_size(font_px(11.5))
+                            .line_height(font_px(16.))
                             .text_color(rgb(TEXT_MUTED))
                             .child(lang),
                     );
@@ -859,8 +860,8 @@ fn render_markdown(notes: &str, mono: &SharedString) -> AnyElement {
                 code_box = code_box.child(
                     div()
                         .font_family(mono.clone())
-                        .text_size(px(12.5))
-                        .line_height(px(19.))
+                        .text_size(font_px(12.5))
+                        .line_height(font_px(19.))
                         .text_color(rgb(TEXT))
                         .child(text),
                 );

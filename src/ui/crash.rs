@@ -13,6 +13,7 @@ use gpui_kit::*;
 
 use crate::crash_guard::{CrashReport, open_log_directory, restart_main_process};
 use crate::theme::APP_NAME;
+use crate::ui::font_scale::font_px;
 use crate::ui::palette::*;
 use crate::ui::recovery::abbreviate_path;
 use crate::ui::state::{ToastKind, ToastQueue, format_local_datetime, local_offset_secs};
@@ -142,7 +143,7 @@ fn toast_layer(toasts: &ToastQueue) -> AnyElement {
             .child(Icon::new(icon).size(px(18.)).text_color(rgb(color)))
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(font_px(13.))
                     .text_color(rgb(TEXT))
                     .child(toast.message.clone()),
             )
@@ -186,7 +187,7 @@ impl Render for CrashView {
             .child(app_icon_logo(28.))
             .child(
                 div()
-                    .text_size(px(18.))
+                    .text_size(font_px(18.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
                     .child(APP_NAME),
@@ -215,15 +216,15 @@ impl Render for CrashView {
                     .gap(px(4.))
                     .child(
                         div()
-                            .text_size(px(20.))
+                            .text_size(font_px(20.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(TEXT))
                             .child("程序遇到意外错误"),
                     )
                     .child(
                         div()
-                            .text_size(px(13.))
-                            .line_height(px(19.))
+                            .text_size(font_px(13.))
+                            .line_height(font_px(19.))
                             .text_color(rgb(TEXT_SECONDARY))
                             .child("很抱歉，程序需要重新启动。进行中的传输已停止，需要重新发起。"),
                     ),
@@ -237,7 +238,7 @@ impl Render for CrashView {
                     div()
                         .w(px(64.))
                         .flex_shrink_0()
-                        .text_size(px(12.))
+                        .text_size(font_px(12.))
                         .text_color(rgb(TEXT_SECONDARY))
                         .child(label),
                 )
@@ -245,7 +246,7 @@ impl Render for CrashView {
                     let value = div()
                         .min_w_0()
                         .flex_1()
-                        .text_size(px(13.))
+                        .text_size(font_px(13.))
                         .text_color(rgb(TEXT))
                         .whitespace_nowrap()
                         .truncate()
@@ -274,8 +275,8 @@ impl Render for CrashView {
 
         let hint = div()
             .mt(px(14.))
-            .text_size(px(12.))
-            .line_height(px(18.))
+            .text_size(font_px(12.))
+            .line_height(font_px(18.))
             .text_color(rgb(TEXT_SECONDARY))
             .child("已保存的连接配置和设置不受影响；传输任务不会自动恢复。");
 

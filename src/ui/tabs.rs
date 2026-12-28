@@ -24,6 +24,7 @@ use crate::ssh::{ConnectionState, SshService};
 use crate::transfer::{TransferService, TransferSnapshot};
 use crate::ui::connect_dialog::ConnectDialog;
 use crate::ui::files::RemoteBrowser;
+use crate::ui::font_scale::font_px;
 use crate::ui::palette::*;
 use crate::ui::remote::{RemoteDeleteConfirm, RemoteUi};
 use crate::ui::state::{ConnectionUi, Screen, ToastKind};
@@ -907,8 +908,8 @@ fn tab_element(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(13.))
-                .line_height(px(16.))
+                .text_size(font_px(13.))
+                .line_height(font_px(16.))
                 .font_weight(if active {
                     FontWeight::MEDIUM
                 } else {
@@ -979,7 +980,7 @@ fn tab_element(
             Tooltip::element(move |_, _| {
                 v_flex().gap(px(2.)).children(lines.iter().map(|line| {
                     div()
-                        .text_size(px(12.))
+                        .text_size(font_px(12.))
                         .whitespace_nowrap()
                         .child(line.clone())
                 }))

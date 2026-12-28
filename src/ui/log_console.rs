@@ -23,6 +23,7 @@ use crate::config::{
 use crate::logging::{LOG_BUFFER_CAPACITY, LogEntry, LogLevel};
 use crate::ssh::ConnectionState;
 use crate::ui::files::selection_summary;
+use crate::ui::font_scale::font_px;
 use crate::ui::palette::*;
 use crate::ui::remote::match_count;
 use crate::ui::state::{Screen, ToastKind, format_local_clock, local_offset_secs};
@@ -642,7 +643,7 @@ impl AppShell {
                         .unwrap_or("正在连接…");
                     bar = bar.child(dot(7., WARNING)).child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(font_px(12.))
                             .text_color(rgb(TEXT_SECONDARY))
                             .whitespace_nowrap()
                             .child(label),
@@ -650,7 +651,7 @@ impl AppShell {
                 } else {
                     bar = bar.child(dot(7., TEXT_DISABLED)).child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(font_px(12.))
                             .text_color(rgb(TEXT_SECONDARY))
                             .whitespace_nowrap()
                             .child("未连接"),
@@ -666,7 +667,7 @@ impl AppShell {
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(font_px(12.))
                             .text_color(rgb(TEXT_SECONDARY))
                             .whitespace_nowrap()
                             .child("设置"),
@@ -681,7 +682,7 @@ impl AppShell {
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(font_px(12.))
                             .text_color(rgb(TEXT_SECONDARY))
                             .whitespace_nowrap()
                             .child("新功能"),
@@ -742,14 +743,14 @@ impl AppShell {
             div()
                 .min_w_0()
                 .font_family(mono.clone())
-                .text_size(px(12.))
+                .text_size(font_px(12.))
                 .text_color(rgb(TEXT_SECONDARY))
                 .whitespace_nowrap()
                 .truncate()
                 .child(self.active.remote.path.clone())
                 .into_any_element(),
             div()
-                .text_size(px(12.))
+                .text_size(font_px(12.))
                 .text_color(rgb(TEXT_SECONDARY))
                 .whitespace_nowrap()
                 .child(format!("· {total} 项"))
@@ -758,7 +759,7 @@ impl AppShell {
         if !selected.is_empty() {
             items.push(
                 div()
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .whitespace_nowrap()
                     .child(format!("· {selected}"))
@@ -768,7 +769,7 @@ impl AppShell {
         if let Some(text) = filter_text {
             items.push(
                 div()
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .whitespace_nowrap()
                     .child(format!("· {text}"))
@@ -881,7 +882,7 @@ impl AppShell {
                     .justify_center()
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(font_px(12.))
                             .text_color(rgb(TEXT_MUTED))
                             .child(empty_text),
                     )
@@ -1058,7 +1059,7 @@ impl AppShell {
                 .h(px(22.))
                 .px(px(14.))
                 .items_center()
-                .text_size(px(11.))
+                .text_size(font_px(11.))
                 .text_color(rgb(TEXT_MUTED))
                 .child("按模块筛选")
                 .into_any_element(),
@@ -1091,7 +1092,7 @@ impl AppShell {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(13.))
+                        .text_size(font_px(13.))
                         .text_color(rgb(TEXT))
                         .whitespace_nowrap()
                         .child(option.label()),
@@ -1260,7 +1261,7 @@ fn speed_slot(show: bool, positive: bool, text: String) -> AnyElement {
         .when(show, |el| {
             el.child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(font_px(12.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(if positive { PRIMARY } else { TEXT_MUTED }))
                     .whitespace_nowrap()
@@ -1282,7 +1283,7 @@ fn summary_slot(summary: Option<(String, bool)>) -> AnyElement {
             el.child(
                 div()
                     .w_full()
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(if danger { DANGER } else { TEXT_SECONDARY }))
                     .whitespace_nowrap()
                     .truncate()
@@ -1338,7 +1339,7 @@ fn drawer_slot_button(
         .justify_center()
         .rounded(px(9.))
         .border_1()
-        .text_size(px(12.))
+        .text_size(font_px(12.))
         .child(label);
     if enabled {
         el = el
@@ -1385,7 +1386,7 @@ fn log_filter_button(
         .border_1()
         .border_color(rgb(border))
         .bg(rgb(bg))
-        .text_size(px(12.))
+        .text_size(font_px(12.))
         .text_color(rgb(fg))
         .occlude()
         .cursor_pointer()
@@ -1426,7 +1427,7 @@ fn log_only_errors_button(
         .justify_center()
         .rounded(px(9.))
         .border_1()
-        .text_size(px(12.))
+        .text_size(font_px(12.))
         .occlude()
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -1499,7 +1500,7 @@ fn log_toggle_button(open: bool, view: Entity<AppShell>) -> AnyElement {
         .rounded(px(7.))
         .occlude()
         .cursor_pointer()
-        .text_size(px(12.))
+        .text_size(font_px(12.))
         .text_color(rgb(TEXT_SECONDARY))
         .hover(|s| s.bg(rgb(0xE8F1FA)))
         .active(|s| s.bg(rgb(0xDCE9F7)))
@@ -1513,7 +1514,12 @@ fn log_toggle_button(open: bool, view: Entity<AppShell>) -> AnyElement {
                 }
             });
         })
-        .child(div().line_height(px(16.)).whitespace_nowrap().child("日志"))
+        .child(
+            div()
+                .line_height(font_px(16.))
+                .whitespace_nowrap()
+                .child("日志"),
+        )
         .child(
             Icon::new(if open {
                 IconName::ChevronDown
@@ -1585,7 +1591,7 @@ fn drawer_page_switch(
             .justify_center()
             .occlude()
             .cursor_pointer()
-            .text_size(px(12.))
+            .text_size(font_px(12.))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, window, cx| {
                 target_view.update(cx, |this, cx| this.open_drawer(target, window, cx));
@@ -1643,7 +1649,7 @@ fn build_log_row(entry: &LogEntry, offset_secs: i64, mono: SharedString) -> AnyE
                 .w(px(64.))
                 .flex_shrink_0()
                 .font_family(mono)
-                .text_size(px(12.))
+                .text_size(font_px(12.))
                 .text_color(rgb(TEXT_MUTED))
                 .whitespace_nowrap()
                 .child(format_local_clock(entry.time_secs, offset_secs)),
@@ -1652,7 +1658,7 @@ fn build_log_row(entry: &LogEntry, offset_secs: i64, mono: SharedString) -> AnyE
             div()
                 .w(px(44.))
                 .flex_shrink_0()
-                .text_size(px(12.))
+                .text_size(font_px(12.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(level_color(entry.level)))
                 .whitespace_nowrap()
@@ -1662,7 +1668,7 @@ fn build_log_row(entry: &LogEntry, offset_secs: i64, mono: SharedString) -> AnyE
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(12.))
+                .text_size(font_px(12.))
                 .text_color(rgb(TEXT))
                 .whitespace_nowrap()
                 .truncate()

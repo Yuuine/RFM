@@ -16,6 +16,7 @@ use gpui_kit::*;
 
 use crate::app::{AppShell, MenuAction, MenuKind};
 use crate::assets::{ExtraIcon, menu_new_file, menu_new_folder};
+use crate::ui::font_scale::font_px;
 use crate::ui::log_console::{DRAWER_BOTTOM_GAP, DRAWER_HEADER_HEIGHT};
 use crate::ui::palette::*;
 use crate::ui::remote::REMOTE_TOOLBAR_HEIGHT;
@@ -65,8 +66,8 @@ impl AppShell {
                 .child(
                     div()
                         .max_w(px(420.))
-                        .text_size(px(14.))
-                        .line_height(px(20.))
+                        .text_size(font_px(14.))
+                        .line_height(font_px(20.))
                         .text_color(rgb(TEXT))
                         .child(toast.message.clone()),
                 );
@@ -471,7 +472,7 @@ impl AppShell {
                     )
                     .child(
                         div()
-                            .text_size(px(16.))
+                            .text_size(font_px(16.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(TEXT))
                             .child("删除连接"),
@@ -497,8 +498,8 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(20.))
-                    .text_size(px(14.))
-                    .line_height(px(22.))
+                    .text_size(font_px(14.))
+                    .line_height(font_px(22.))
                     .text_color(rgb(TEXT))
                     .child(format!("确定要删除连接“{name}”吗？")),
             )
@@ -523,8 +524,8 @@ impl AppShell {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(13.))
-                            .line_height(px(18.))
+                            .text_size(font_px(13.))
+                            .line_height(font_px(18.))
                             .text_color(rgb(TEXT))
                             .child(
                                 "已保存的密码或口令也会从 Windows 凭据管理器中清除，此操作不可恢复。",
@@ -621,7 +622,7 @@ impl AppShell {
                     )
                     .child(
                         div()
-                            .text_size(px(16.))
+                            .text_size(font_px(16.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(TEXT))
                             .child("删除远程项目"),
@@ -661,7 +662,7 @@ impl AppShell {
                 .child(icon.size(px(15.)).text_color(rgb(color)))
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(font_px(13.))
                         .text_color(rgb(TEXT))
                         .whitespace_nowrap()
                         .child(entry.name.clone()),
@@ -669,7 +670,7 @@ impl AppShell {
             if !suffix.is_empty() {
                 row = row.child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(font_px(12.))
                         .text_color(rgb(TEXT_SECONDARY))
                         .whitespace_nowrap()
                         .child(suffix),
@@ -684,7 +685,7 @@ impl AppShell {
                     .flex()
                     .items_center()
                     .pl(px(21.))
-                    .text_size(px(12.))
+                    .text_size(font_px(12.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .child(format!("… 等 {} 项", count - visible_count))
                     .into_any_element(),
@@ -697,8 +698,8 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(20.))
-                    .text_size(px(14.))
-                    .line_height(px(22.))
+                    .text_size(font_px(14.))
+                    .line_height(font_px(22.))
                     .text_color(rgb(TEXT))
                     .child(format!("确定要删除以下 {count} 个项目吗？")),
             )
@@ -736,8 +737,8 @@ impl AppShell {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(13.))
-                            .line_height(px(18.))
+                            .text_size(font_px(13.))
+                            .line_height(font_px(18.))
                             .text_color(rgb(TEXT))
                             .child("文件夹及其中的全部内容将被递归删除，且不可恢复。"),
                     ),
@@ -842,7 +843,7 @@ impl AppShell {
             )
             .child(
                 div()
-                    .text_size(px(16.))
+                    .text_size(font_px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
                     .child("断开连接"),
@@ -854,8 +855,8 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(16.))
-                    .text_size(px(14.))
-                    .line_height(px(22.))
+                    .text_size(font_px(14.))
+                    .line_height(font_px(22.))
                     .text_color(rgb(TEXT))
                     .child(format!(
                         "有 {} 个传输正在进行，断开将停止它们，之后可手动重试（临时文件会保留）。",
@@ -883,8 +884,8 @@ impl AppShell {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(13.))
-                            .line_height(px(18.))
+                            .text_size(font_px(13.))
+                            .line_height(font_px(18.))
                             .text_color(rgb(TEXT))
                             .child("等待重连的任务也会停止并标记为失败。"),
                     ),
@@ -949,7 +950,7 @@ fn new_menu_item(
             div()
                 .flex_1()
                 .min_w(px(0.))
-                .text_size(px(13.))
+                .text_size(font_px(13.))
                 .text_color(rgb(color))
                 .whitespace_nowrap()
                 .child(label),
@@ -958,7 +959,7 @@ fn new_menu_item(
         row = row.child(
             div()
                 .ml(px(10.))
-                .text_size(px(12.))
+                .text_size(font_px(12.))
                 .text_color(rgb(if enabled { TEXT_MUTED } else { TEXT_DISABLED }))
                 .whitespace_nowrap()
                 .child(shortcut),
@@ -1028,7 +1029,7 @@ fn menu_item_full(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(14.))
+                .text_size(font_px(14.))
                 .text_color(rgb(color))
                 .whitespace_nowrap()
                 .child(label),
@@ -1037,7 +1038,7 @@ fn menu_item_full(
         row = row.child(
             div()
                 .ml(px(10.))
-                .text_size(px(12.))
+                .text_size(font_px(12.))
                 .text_color(rgb(if enabled { TEXT_MUTED } else { TEXT_DISABLED }))
                 .whitespace_nowrap()
                 .child(shortcut),

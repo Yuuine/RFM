@@ -11,6 +11,7 @@ use crate::app::AppShell;
 use crate::assets::ExtraIcon;
 use crate::logging::{LogLevel, raw_event};
 use crate::transfer::format_bytes;
+use crate::ui::font_scale::font_px;
 use crate::ui::palette::*;
 use crate::ui::settings::settings_icon_tile;
 use crate::ui::state::ToastKind;
@@ -496,7 +497,7 @@ impl AppShell {
                 ))
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(font_px(13.))
                         .text_color(rgb(TEXT_SECONDARY))
                         .child("检查中…"),
                 )
@@ -512,7 +513,7 @@ impl AppShell {
                 ))
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(font_px(13.))
                         .text_color(rgb(TEXT_SECONDARY))
                         .child("校验中…"),
                 )
@@ -552,7 +553,7 @@ impl AppShell {
                         ))
                         .child(
                             div()
-                                .text_size(px(13.))
+                                .text_size(font_px(13.))
                                 .text_color(rgb(TEXT_SECONDARY))
                                 .child("正在取消…"),
                         )
@@ -649,17 +650,17 @@ impl AppShell {
                             .mr(px(14.))
                             .child(
                                 div()
-                                    .text_size(px(14.))
+                                    .text_size(font_px(14.))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .line_height(px(20.))
+                                    .line_height(font_px(20.))
                                     .text_color(rgb(TEXT))
                                     .child(headline),
                             )
                             .child(
                                 div()
                                     .mt(px(4.))
-                                    .text_size(px(13.))
-                                    .line_height(px(18.))
+                                    .text_size(font_px(13.))
+                                    .line_height(font_px(18.))
                                     .text_color(rgb(TEXT_SECONDARY))
                                     .child(detail),
                             ),
@@ -700,8 +701,8 @@ impl AppShell {
             if show_ready_hint {
                 body = body.child(
                     div()
-                        .text_size(px(12.5))
-                        .line_height(px(18.))
+                        .text_size(font_px(12.5))
+                        .line_height(font_px(18.))
                         .text_color(rgb(TEXT_MUTED))
                         .child(
                             "点击「安装并重启」后当前程序将退出，安装完成后会自动重新启动 RFM。",
@@ -755,7 +756,7 @@ impl AppShell {
             )
             .child(
                 div()
-                    .text_size(px(16.))
+                    .text_size(font_px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
                     .child("安装更新"),
@@ -767,8 +768,8 @@ impl AppShell {
             .child(
                 div()
                     .mt(px(16.))
-                    .text_size(px(14.))
-                    .line_height(px(22.))
+                    .text_size(font_px(14.))
+                    .line_height(font_px(22.))
                     .text_color(rgb(TEXT))
                     .child(format!(
                         "有 {count} 个传输正在进行，安装更新需要退出 RFM，这些任务将被中断。"
@@ -795,8 +796,8 @@ impl AppShell {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(13.))
-                            .line_height(px(18.))
+                            .text_size(font_px(13.))
+                            .line_height(font_px(18.))
                             .text_color(rgb(TEXT))
                             .child("更新完成后 RFM 会自动重新启动；配置与凭据不会受影响。"),
                     ),
