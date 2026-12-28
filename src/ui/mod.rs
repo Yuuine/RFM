@@ -17,6 +17,7 @@
 
 pub mod connect_dialog;
 pub mod crash;
+pub mod file_icons;
 pub mod files;
 pub mod home;
 pub mod hostkey;

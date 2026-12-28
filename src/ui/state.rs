@@ -279,7 +279,8 @@ pub fn reconnect_remaining_secs(next_retry_at: Instant, now: Instant) -> u64 {
     secs.max(1)
 }
 
-/// Left side of the status bar while a tab is reconnecting.
+/// Reconnect attempt/countdown label (kept for state tests).
+#[cfg(test)]
 pub fn reconnect_status_label(
     display_name: &str,
     snapshot: &ReconnectSnapshot,

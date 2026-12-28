@@ -4,6 +4,11 @@
 GPUI SVG 单色着色与 RFM 的双色工具栏风格，仅把颜色替换为 `{main}` / `{accent}`
 占位符（由 `src/assets.rs` 拆成两层叠加），未改动任何几何形状。
 
+`src/icons/material_icons.rs` 由 **Material Icon Theme**（MIT）的部分扁平图标生成：
+按原始绘制顺序把同色连续路径拆成单色 `currentColor` 图层并记录原始颜色，由
+`src/ui/file_icons.rs` 按文件名 / 扩展名 / 文件夹名映射，并在 `src/ui/remote.rs`
+中逐层叠加渲染，保留原版色彩。未打包未使用的图标（仅内嵌 62 个常用类型）。
+
 | 文件 | 源图标 | 图标库 | 官方源文件 | 许可 | 分层 |
 |---|---|---|---|---|---|
 | `toolbar-upload-file.svg` | `upload` (outline) | Tabler Icons | https://github.com/tabler/tabler-icons/blob/main/icons/outline/upload.svg | MIT | `{main}` 托盘，`{accent}` 箭头 |
@@ -71,3 +76,17 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+
+### Material Icon Theme — MIT
+
+Source: https://github.com/material-extensions/vscode-material-icon-theme
+
+The MIT License (MIT)
+Copyright (c) 2025 Material Extensions
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

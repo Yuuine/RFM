@@ -118,7 +118,11 @@ impl AppShell {
                                 .text_color(rgb(TEXT))
                                 .child("连接"),
                         )
-                        .child(new_connection_button(view.clone(), true)),
+                        .child(
+                            div()
+                                .mr(px(62.))
+                                .child(new_connection_button(view.clone(), true)),
+                        ),
                 )
                 .child(
                     v_flex()
@@ -177,9 +181,7 @@ fn new_connection_button(view: Entity<AppShell>, primary: bool) -> Stateful<Div>
     let base = h_flex()
         .id("new-connection")
         .h(px(36.))
-        .min_w(px(120.))
         .px(px(14.))
-        .gap(px(6.))
         .items_center()
         .justify_center()
         .rounded(px(10.))
@@ -197,28 +199,20 @@ fn new_connection_button(view: Entity<AppShell>, primary: bool) -> Stateful<Div>
             .hover(|s| s.bg(rgb(0xF2F7FC)))
             .active(|s| s.bg(rgb(0xE7F0F9)))
     };
-    let (icon_color, text_color) = if primary {
-        (WHITE, WHITE)
-    } else {
-        (TEXT, TEXT)
-    };
-    base.child(
-        Icon::new(IconName::Plus)
-            .size(px(14.))
-            .text_color(rgb(icon_color)),
-    )
-    .child(
-        div()
-            .text_size(px(13.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(rgb(text_color))
-            .child("新建连接"),
-    )
-    .on_click(move |_, window, cx| {
-        view.update(cx, |this, cx| {
-            this.open_connect_dialog(DialogMode::New, None, window, cx)
-        });
-    })
+    let text_color = if primary { WHITE } else { TEXT };
+    base.w(px(86.))
+        .child(
+            div()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(text_color))
+                .child("新建连接"),
+        )
+        .on_click(move |_, window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_connect_dialog(DialogMode::New, None, window, cx)
+            });
+        })
 }
 
 /// One 640×94 connection card (Airy home design).

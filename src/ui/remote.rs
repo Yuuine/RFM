@@ -41,10 +41,6 @@ const FILE_ROW_HEIGHT: f32 = 30.0;
 pub(crate) const REMOTE_TOOLBAR_HEIGHT: f32 = 52.0;
 /// Delay before the loading indicator appears, to avoid flicker.
 const LOADING_INDICATOR_DELAY: Duration = Duration::from_millis(100);
-/// Folder icon tint in the list (matches design 02's warm folder colour).
-const FOLDER_ICON: u32 = 0xF0A33A;
-/// File icon tint.
-const FILE_ICON: u32 = 0x8A97A8;
 /// Scrollbar overlay hit width (fits inside the list's 24 px right padding).
 const SCROLLBAR_WIDTH: f32 = 12.0;
 /// Scrollbar thumb width at rest / on hover / while dragging.
@@ -2657,20 +2653,11 @@ impl AppShell {
             .border_1()
             .border_color(rgb(BORDER))
             .overflow_hidden()
-            .pt(px(14.))
-            .child(
-                div()
-                    .pl(px(16.))
-                    .text_size(px(12.))
-                    .line_height(px(16.))
-                    .text_color(rgb(TEXT_SECONDARY))
-                    .child("远程"),
-            )
+            .pt(px(16.))
             .child(
                 h_flex()
                     .items_center()
                     .h(px(28.))
-                    .mt(px(8.))
                     .pl(px(18.))
                     .pr(px(12.))
                     .gap(px(8.))
@@ -3690,11 +3677,14 @@ fn build_file_row(
         .id(format!("file-row-{index}"))
         .w_full()
         .h(px(FILE_ROW_HEIGHT))
-        .px(px(8.));
+        .px(px(8.))
+        .items_center();
+    // Inset the row surface vertically so adjacent selected rows keep a
+    // visible gap (rounded pill look) instead of merging into one block.
     let mut inner = h_flex()
         .id(format!("file-row-inner-{index}"))
         .w_full()
-        .h_full()
+        .h(px(FILE_ROW_HEIGHT - 4.))
         .px(px(14.))
         .items_center()
         .rounded(px(8.))
@@ -3768,24 +3758,25 @@ fn build_file_row(
                 .child(input),
         );
     } else {
-        let (icon, icon_color) = match entry.kind {
-            EntryKind::Directory => (Icon::new(ExtraIcon::Folder), FOLDER_ICON),
-            EntryKind::File => (Icon::new(IconName::File), FILE_ICON),
-            EntryKind::Symlink => (Icon::new(ExtraIcon::Link), PRIMARY),
-            EntryKind::Other => (Icon::new(IconName::File), FILE_ICON),
+        let icon_el = match entry.kind {
+            EntryKind::Directory | EntryKind::File | EntryKind::Other => {
+                crate::ui::file_icons::entry_icon(entry.kind, &entry.name, 16.).into_any_element()
+            }
+            EntryKind::Symlink => Icon::new(ExtraIcon::Link)
+                .size(px(16.))
+                .text_color(rgb(PRIMARY))
+                .into_any_element(),
         };
-        name_cell = name_cell
-            .child(icon.size(px(16.)).text_color(rgb(icon_color)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(13.))
-                    .text_color(rgb(if deleting { TEXT_DISABLED } else { TEXT }))
-                    .whitespace_nowrap()
-                    .truncate()
-                    .child(display_name(&entry)),
-            );
+        name_cell = name_cell.child(icon_el).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(13.))
+                .text_color(rgb(if deleting { TEXT_DISABLED } else { TEXT }))
+                .whitespace_nowrap()
+                .truncate()
+                .child(display_name(&entry)),
+        );
         if deleting {
             name_cell = name_cell.child(spinning_icon(
                 format!("spinner-deleting-{index}"),
@@ -3865,7 +3856,10 @@ fn build_file_row(
                     .text_size(px(12.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .whitespace_nowrap()
-                    .child(entry.kind.label()),
+                    .child(crate::ui::file_icons::entry_type_label(
+                        entry.kind,
+                        &entry.name,
+                    )),
             ),
     );
 

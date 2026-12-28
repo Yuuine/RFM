@@ -25,9 +25,7 @@ use crate::ssh::ConnectionState;
 use crate::ui::files::selection_summary;
 use crate::ui::palette::*;
 use crate::ui::remote::match_count;
-use crate::ui::state::{
-    RemoteSession, Screen, ToastKind, format_local_clock, local_offset_secs, reconnect_status_label,
-};
+use crate::ui::state::{Screen, ToastKind, format_local_clock, local_offset_secs};
 use crate::ui::transfer::{has_active_transfer, total_transfer_speed, transfer_summary};
 use crate::ui::widgets::dot;
 
@@ -630,8 +628,8 @@ impl AppShell {
             .gap(px(8.));
 
         match &self.active.ui.screen {
-            Screen::Remote(session) => {
-                bar = bar.children(self.status_bar_remote_left(session, &mono));
+            Screen::Remote(_) => {
+                bar = bar.children(self.status_bar_remote_left(&mono));
             }
             Screen::Home => {
                 if self.active.follow_connecting && self.active.ui.pending.is_some() {
@@ -721,29 +719,13 @@ impl AppShell {
         bar.child(div().flex_1()).child(right)
     }
 
-    fn status_bar_remote_left(
-        &self,
-        session: &RemoteSession,
-        mono: &SharedString,
-    ) -> Vec<AnyElement> {
-        let disconnecting = self.active.ui.state == ConnectionState::Disconnecting;
-        let reconnect = self.active.ui.reconnect.as_ref();
-        let (dot_color, status_text, status_color) = if let Some(snapshot) = reconnect {
-            (
-                WARNING,
-                reconnect_status_label(&session.display_name, snapshot, Instant::now()),
-                WARNING,
-            )
+    fn status_bar_remote_left(&self, mono: &SharedString) -> Vec<AnyElement> {
+        let icon_color = if self.active.ui.reconnect.is_some() {
+            WARNING
+        } else if self.active.ui.state == ConnectionState::Disconnecting {
+            TEXT_DISABLED
         } else {
-            (
-                if disconnecting {
-                    TEXT_DISABLED
-                } else {
-                    SUCCESS
-                },
-                format!("已连接 {}", session.display_name),
-                TEXT,
-            )
+            SUCCESS
         };
         let total = self.active.remote.total_len();
         let selected = selection_summary(&self.active.remote);
@@ -753,15 +735,11 @@ impl AppShell {
             .has_filter()
             .then(|| match_count(&self.active.remote));
         let mut items: Vec<AnyElement> = vec![
-            dot(7., dot_color).into_any_element(),
-            div()
-                .text_size(px(12.))
-                .text_color(rgb(status_color))
-                .whitespace_nowrap()
-                .child(status_text)
+            Icon::new(ExtraIcon::Plug)
+                .size(px(14.))
+                .text_color(rgb(icon_color))
                 .into_any_element(),
             div()
-                .ml(px(8.))
                 .min_w_0()
                 .font_family(mono.clone())
                 .text_size(px(12.))
