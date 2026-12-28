@@ -78,6 +78,47 @@ pub fn btn(
     }
 }
 
+/// "阳印" text button: white surface, primary-coloured outline and text.
+/// Low-emphasis companion to the filled (阴印) primary button, used for text
+/// actions and links on the About & Updates / What's New pages.
+pub fn yang_btn(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    height: f32,
+    pad_x: f32,
+) -> Stateful<Div> {
+    let label = label.into();
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(height))
+        .px(px(pad_x))
+        .rounded(px(10.))
+        .occlude()
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .bg(rgb(WHITE))
+        .border_1()
+        .border_color(rgb(PRIMARY_BORDER))
+        .text_color(rgb(PRIMARY))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .hover(|s| {
+            s.bg(rgb(PRIMARY_SOFT))
+                .border_color(rgb(PRIMARY_HOVER))
+                .text_color(rgb(PRIMARY_HOVER))
+        })
+        .active(|s| {
+            s.bg(rgb(0xD6E8FB))
+                .border_color(rgb(PRIMARY_ACTIVE))
+                .text_color(rgb(PRIMARY_ACTIVE))
+        })
+        .child(label)
+}
+
 /// Disabled button look (muted surface, grey text, not clickable).
 pub fn btn_disabled(
     id: impl Into<ElementId>,

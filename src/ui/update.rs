@@ -374,16 +374,28 @@ impl AppShell {
     }
 
     fn begin_update_install(&mut self, cx: &mut Context<Self>) {
-        let (path, version) = match &self.update_state {
+        let (path, version, notes) = match &self.update_state {
             UpdateState::Ready {
                 manifest,
                 installer_path,
-            } => (installer_path.clone(), manifest.version.clone()),
+            } => (
+                installer_path.clone(),
+                manifest.version.clone(),
+                manifest.notes.clone(),
+            ),
             _ => return,
         };
         self.update_install_confirm = None;
         match crate::update::install::launch_installer(&path) {
             Ok(()) => {
+                // Cache the manifest notes so the new version can show the
+                // 新功能 page once on its first start.
+                let _ = self.settings.update(|settings| {
+                    settings.pending_whats_new = Some(crate::config::WhatsNewEntry {
+                        version: version.clone(),
+                        notes,
+                    });
+                });
                 self.log_event(
                     LogLevel::Info,
                     "update",
@@ -409,12 +421,16 @@ impl AppShell {
     }
 
     /// Settings → 关于与更新: software update card.
-    pub(crate) fn render_settings_update_card(&self, view: &Entity<AppShell>) -> Stateful<Div> {
+    pub(crate) fn render_settings_update_card(
+        &self,
+        view: &Entity<AppShell>,
+        footer: AnyElement,
+    ) -> Stateful<Div> {
         let portable = self.update_install_mode == InstallMode::Portable;
         let state = &self.update_state;
 
         let (headline, detail) = match state {
-            UpdateState::Idle => ("软件更新".to_string(), "检查并安装最新版本".to_string()),
+            UpdateState::Idle => ("更新".to_string(), "检查并安装新版本".to_string()),
             UpdateState::Checking => (
                 "正在检查更新".to_string(),
                 "正在连接 GitHub Releases…".to_string(),
@@ -543,7 +559,7 @@ impl AppShell {
                         .into_any_element()
                 } else {
                     let view_cancel = view.clone();
-                    btn("update-cancel", "取消", BtnKind::Secondary, 32., 16.)
+                    yang_btn("update-cancel", "取消", 32., 16.)
                         .on_click(move |_, _window, cx| {
                             view_cancel.update(cx, |this, cx| this.cancel_update_download(cx));
                         })
@@ -592,18 +608,16 @@ impl AppShell {
                             view_retry.update(cx, |this, cx| this.start_update_download(cx));
                         }),
                     )
-                    .child(
-                        btn("update-check", "检查更新", BtnKind::Secondary, 32., 16.).on_click(
-                            move |_, _window, cx| {
-                                view_check.update(cx, |this, cx| this.start_update_check(cx));
-                            },
-                        ),
-                    )
+                    .child(yang_btn("update-check", "检查更新", 32., 16.).on_click(
+                        move |_, _window, cx| {
+                            view_check.update(cx, |this, cx| this.start_update_check(cx));
+                        },
+                    ))
                     .into_any_element()
             }
             _ => {
                 let view_check = view.clone();
-                btn("update-check", "检查更新", BtnKind::Secondary, 32., 16.)
+                yang_btn("update-check", "检查更新", 32., 16.)
                     .on_click(move |_, _window, cx| {
                         view_check.update(cx, |this, cx| this.start_update_check(cx));
                     })
@@ -653,7 +667,9 @@ impl AppShell {
                     .child(action),
             );
 
-        if let Some(manifest) = state.manifest() {
+        let show_progress = matches!(state, UpdateState::Downloading { .. });
+        let show_ready_hint = matches!(state, UpdateState::Ready { .. }) && !portable;
+        if show_progress || show_ready_hint {
             card = card.child(div().mx(px(20.)).h(px(1.)).bg(rgb(DIVIDER)));
             let mut body = v_flex().w_full().px(px(20.)).py(px(16.)).gap(px(10.));
             if let UpdateState::Downloading {
@@ -681,16 +697,7 @@ impl AppShell {
                         ),
                 );
             }
-            if !manifest.notes.trim().is_empty() {
-                body = body.child(
-                    div()
-                        .text_size(px(13.))
-                        .line_height(px(20.))
-                        .text_color(rgb(TEXT_SECONDARY))
-                        .child(manifest.notes.clone()),
-                );
-            }
-            if matches!(state, UpdateState::Ready { .. }) && !portable {
+            if show_ready_hint {
                 body = body.child(
                     div()
                         .text_size(px(12.5))
@@ -703,7 +710,8 @@ impl AppShell {
             }
             card = card.child(body);
         }
-        card
+        card.child(div().mx(px(20.)).h(px(1.)).bg(rgb(DIVIDER)))
+            .child(footer)
     }
 
     /// Confirmation modal shown when installing with unfinished transfers.

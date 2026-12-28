@@ -498,6 +498,8 @@ pub enum Screen {
     Remote(RemoteSession),
     /// Application settings page (opened as its own tab).
     Settings,
+    /// What's-new highlights page (opened as its own tab after an update).
+    WhatsNew,
 }
 
 /// Where a connection attempt was started (decides where failures are shown).

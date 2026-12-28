@@ -70,7 +70,7 @@ Options:
                               toasts, remote-*, new-menu, settings, log-console,
                               tabs, transfer-panel, transfer-conflict, reconnecting,
                               reconnect-failed, startup-recovery, crash-error,
-                              update-available)
+                              update-available, whats-new)
   -V, --version               Print the version and exit
   -h, --help                  Print this help and exit";
 

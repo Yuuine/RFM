@@ -155,6 +155,16 @@ impl Default for SortPreference {
     }
 }
 
+/// Release notes cached before launching an in-app update.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WhatsNewEntry {
+    /// Version the notes belong to.
+    pub version: String,
+    /// Markdown-ish release notes from the update manifest.
+    pub notes: String,
+}
+
 /// Widths of the remote-list columns in logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -284,6 +294,14 @@ pub struct Settings {
     pub version: u32,
     /// Show dot files in remote listings (default: shown).
     pub show_hidden: bool,
+    /// Show what's-new highlights after an update (About & Updates toggle).
+    pub show_whats_new: bool,
+    /// Last app version whose what's-new page was shown (or silently
+    /// recorded on first launch); used to detect version changes.
+    pub last_shown_version: Option<String>,
+    /// Release notes persisted before an in-app update, shown once on the
+    /// first launch of the new version.
+    pub pending_whats_new: Option<WhatsNewEntry>,
     /// Sorting preference of the remote list.
     pub sort: SortPreference,
     /// Column widths of the remote list.
@@ -311,6 +329,9 @@ impl Default for Settings {
         Self {
             version: SETTINGS_FORMAT_VERSION,
             show_hidden: true,
+            show_whats_new: true,
+            last_shown_version: None,
+            pending_whats_new: None,
             sort: SortPreference::default(),
             column_widths: ColumnWidths::default(),
             last_download_dir: None,
@@ -411,6 +432,20 @@ impl SettingsStore {
                     settings.window = None;
                 }
                 settings.last_profile_id = sanitize_last_profile_id(settings.last_profile_id);
+                settings.last_shown_version = settings
+                    .last_shown_version
+                    .take()
+                    .map(|version| version.trim().to_string())
+                    .filter(|version| !version.is_empty());
+                settings.pending_whats_new =
+                    settings.pending_whats_new.take().and_then(|mut entry| {
+                        entry.version = entry.version.trim().to_string();
+                        if entry.version.is_empty() {
+                            None
+                        } else {
+                            Some(entry)
+                        }
+                    });
                 let store = Self {
                     path,
                     settings,
@@ -613,6 +648,9 @@ mod tests {
         let settings = store.settings();
         assert_eq!(settings.version, SETTINGS_FORMAT_VERSION);
         assert!(settings.show_hidden, "hidden files are shown by default");
+        assert!(settings.show_whats_new, "whats-new notice is on by default");
+        assert_eq!(settings.last_shown_version, None);
+        assert_eq!(settings.pending_whats_new, None);
         assert_eq!(settings.sort, SortPreference::default());
         assert_eq!(
             settings.sort.column, None,
@@ -631,6 +669,12 @@ mod tests {
         store
             .update(|settings| {
                 settings.show_hidden = false;
+                settings.show_whats_new = false;
+                settings.last_shown_version = Some("0.1.1".to_string());
+                settings.pending_whats_new = Some(super::WhatsNewEntry {
+                    version: "0.2.0".to_string(),
+                    notes: "- 新功能".to_string(),
+                });
                 settings.sort = SortPreference {
                     column: Some(SortColumn::Size),
                     ascending: false,
@@ -642,6 +686,19 @@ mod tests {
         assert_eq!(store.settings().sort.column, Some(SortColumn::Size));
         assert!(!store.settings().sort.ascending);
         assert!(!store.settings().show_hidden);
+        assert!(!store.settings().show_whats_new);
+        assert_eq!(
+            store.settings().last_shown_version.as_deref(),
+            Some("0.1.1")
+        );
+        assert_eq!(
+            store
+                .settings()
+                .pending_whats_new
+                .as_ref()
+                .map(|entry| entry.version.as_str()),
+            Some("0.2.0")
+        );
         // No temp file is left behind.
         assert!(!dir.0.join("settings.json.tmp").exists());
         assert_eq!(store.clock().now_unix_secs(), FIXED_SECS);

@@ -317,6 +317,8 @@ pub struct AppShell {
     pub(crate) crash_view: Option<Entity<CrashView>>,
     /// Selected category on the settings tab page.
     pub(crate) settings_section: crate::ui::settings::SettingsSection,
+    /// Content displayed in the 新功能 tab.
+    pub(crate) whats_new_content: crate::ui::whats_new::WhatsNewContent,
     /// In-app update state (global across tabs; shown in Settings → 关于与更新).
     pub(crate) update_state: crate::update::UpdateState,
     /// Whether the current executable belongs to the Inno Setup installation.
@@ -332,6 +334,7 @@ pub struct AppShell {
     /// Keyboard focus targets for the settings switches (Tab / Enter / Space).
     pub(crate) settings_show_hidden_focus: FocusHandle,
     pub(crate) settings_remember_focus: FocusHandle,
+    pub(crate) settings_show_whats_new_focus: FocusHandle,
     /// Latest observed window geometry waiting for the debounce timer.
     pub(crate) window_geometry_pending: Option<WindowGeometry>,
     /// Debounce timer for persisting window geometry (replaced on each change).
@@ -421,6 +424,7 @@ impl AppShell {
             demo_transfer_locked: false,
             crash_view: None,
             settings_section: crate::ui::settings::SettingsSection::default(),
+            whats_new_content: crate::ui::whats_new::WhatsNewContent::default(),
             update_state: crate::update::UpdateState::Idle,
             update_install_mode: crate::update::install::detect_install_mode(),
             update_install_confirm: None,
@@ -429,6 +433,7 @@ impl AppShell {
             update_fetcher: Arc::new(crate::update::WinHttpFetcher),
             settings_show_hidden_focus: cx.focus_handle().tab_stop(true),
             settings_remember_focus: cx.focus_handle().tab_stop(true),
+            settings_show_whats_new_focus: cx.focus_handle().tab_stop(true),
             window_geometry_pending: None,
             window_geometry_task: None,
             _window_bounds_subscription: None,
@@ -487,6 +492,7 @@ impl AppShell {
             "app",
             raw_event("app_started", &[("version", env!("CARGO_PKG_VERSION"))]),
         );
+        this.handle_startup_whats_new(window, cx);
 
         if let Some(scenario) = scenario {
             this.apply_scenario(scenario, window, cx);
@@ -582,6 +588,22 @@ impl AppShell {
             settings.remember_window_geometry = remember;
             settings.window = geometry;
         }) {
+            self.toasts.push(
+                ToastKind::Warning,
+                format!("无法保存设置：{}", error.user_message()),
+                Instant::now(),
+            );
+        }
+        cx.notify();
+    }
+
+    /// Toggles the persisted "show what's new after update" preference.
+    pub(crate) fn toggle_show_whats_new(&mut self, cx: &mut Context<Self>) {
+        let show = !self.settings.settings().show_whats_new;
+        if let Err(error) = self
+            .settings
+            .update(|settings| settings.show_whats_new = show)
+        {
             self.toasts.push(
                 ToastKind::Warning,
                 format!("无法保存设置：{}", error.user_message()),
@@ -1517,6 +1539,13 @@ impl AppShell {
                 self.update_state =
                     crate::update::UpdateState::Available(crate::update::manifest::demo_manifest());
             }
+            AutomationScenario::WhatsNew => {
+                self.whats_new_content = crate::ui::whats_new::WhatsNewContent {
+                    version: env!("CARGO_PKG_VERSION").to_string(),
+                    notes: crate::ui::whats_new::DEMO_NOTES.to_string(),
+                };
+                self.open_whats_new_tab(window, cx);
+            }
             AutomationScenario::Tabs => {
                 // Tab order: 首页 (initial tab), linux-lab (connected), prod-web
                 // (connecting); the connected tab ends up active.
@@ -1724,6 +1753,7 @@ impl Render for AppShell {
 
         let home = matches!(self.active.ui.screen, Screen::Home);
         let settings_screen = matches!(self.active.ui.screen, Screen::Settings);
+        let whats_new_screen = matches!(self.active.ui.screen, Screen::WhatsNew);
         let follow_connecting = self.active.follow_connecting && self.active.ui.pending.is_some();
 
         // Row 1: title/tab bar. Remote tabs add the 48 px view top bar as
@@ -1734,6 +1764,8 @@ impl Render for AppShell {
             content.push(self.render_follow_connecting().into_any_element());
         } else if settings_screen {
             content.push(self.render_settings_page(window, cx).into_any_element());
+        } else if whats_new_screen {
+            content.push(self.render_whats_new_page(cx).into_any_element());
         } else if home {
             content.push(self.render_home(window, cx).into_any_element());
         } else {

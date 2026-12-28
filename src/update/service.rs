@@ -53,7 +53,8 @@ impl UpdateState {
         )
     }
 
-    /// Manifest associated with the current state (for showing notes/size).
+    /// Manifest associated with the current state (tests).
+    #[cfg(test)]
     pub fn manifest(&self) -> Option<&UpdateManifest> {
         match self {
             Self::Available(manifest)

@@ -1380,7 +1380,7 @@ impl AppShell {
         }
         let remote_dir = match &self.active.ui.screen {
             Screen::Remote(_) => self.active.remote.path.clone(),
-            Screen::Home | Screen::Settings => return,
+            Screen::Home | Screen::Settings | Screen::WhatsNew => return,
         };
         let dialog = rfd::FileDialog::new()
             .set_title("选择要上传的文件")
@@ -1409,7 +1409,7 @@ impl AppShell {
         }
         let remote_dir = match &self.active.ui.screen {
             Screen::Remote(_) => self.active.remote.path.clone(),
-            Screen::Home | Screen::Settings => return,
+            Screen::Home | Screen::Settings | Screen::WhatsNew => return,
         };
         let dialog = rfd::FileDialog::new()
             .set_title("选择要上传的文件夹")
