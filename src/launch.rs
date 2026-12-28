@@ -143,6 +143,8 @@ pub enum AutomationScenario {
     UpdateAvailable,
     /// What's-new highlights page for the current release.
     WhatsNew,
+    /// What's-new page with no release notes (compact empty state).
+    WhatsNewEmpty,
     /// Connected remote view with inline rename active on a row.
     RemoteRename,
     /// Connected remote view with the log console drawer open.
@@ -165,7 +167,7 @@ pub enum AutomationScenario {
 
 impl AutomationScenario {
     /// Every accepted scenario name, in help-text order.
-    pub const NAMES: [&'static str; 26] = [
+    pub const NAMES: [&'static str; 27] = [
         "dialog-password",
         "dialog-privatekey",
         "dialog-errors",
@@ -183,6 +185,7 @@ impl AutomationScenario {
         "settings",
         "update-available",
         "whats-new",
+        "whats-new-empty",
         "remote-rename",
         "log-console",
         "tabs",
@@ -214,6 +217,7 @@ impl AutomationScenario {
             "settings" => Some(Self::Settings),
             "update-available" => Some(Self::UpdateAvailable),
             "whats-new" => Some(Self::WhatsNew),
+            "whats-new-empty" => Some(Self::WhatsNewEmpty),
             "remote-rename" => Some(Self::RemoteRename),
             "log-console" => Some(Self::LogConsole),
             "tabs" => Some(Self::Tabs),
@@ -248,6 +252,7 @@ impl AutomationScenario {
             Self::Settings => "settings",
             Self::UpdateAvailable => "update-available",
             Self::WhatsNew => "whats-new",
+            Self::WhatsNewEmpty => "whats-new-empty",
             Self::RemoteRename => "remote-rename",
             Self::LogConsole => "log-console",
             Self::Tabs => "tabs",
@@ -302,7 +307,7 @@ mod tests {
             let scenario = AutomationScenario::parse(name).expect(name);
             assert_eq!(scenario.key(), name);
         }
-        assert_eq!(AutomationScenario::NAMES.len(), 26);
+        assert_eq!(AutomationScenario::NAMES.len(), 27);
         assert!(AutomationScenario::parse("nope").is_none());
         assert!(AutomationScenario::parse("").is_none());
     }

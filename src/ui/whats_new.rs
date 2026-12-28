@@ -2,24 +2,27 @@
 //! Settings → 关于与更新).
 #![allow(clippy::collapsible_if)]
 
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::app::AppShell;
-use crate::ui::font_scale::font_px;
-
-/// Full release history (GitHub Releases list) linked from the page footer.
-const FULL_CHANGELOG_URL: &str = "https://github.com/Yuuine/RFM/releases";
+use crate::assets::ExtraIcon;
 use crate::logging::{LogLevel, raw_event};
+use crate::ui::font_scale::font_px;
 use crate::ui::palette::*;
 use crate::ui::state::Screen;
 use crate::ui::widgets::*;
+
+/// Full release history (GitHub Releases list) linked from the page footer.
+const FULL_CHANGELOG_URL: &str = "https://github.com/Yuuine/RFM/releases";
 
 /// Content shown on the what's-new page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WhatsNewContent {
     /// Version these highlights belong to.
     pub version: String,
+    /// Publish timestamp from the manifest (optional, ISO 8601).
+    pub published_at: String,
     /// Markdown-ish release notes (headings and `- ` bullets are rendered).
     pub notes: String,
 }
@@ -28,6 +31,7 @@ impl Default for WhatsNewContent {
     fn default() -> Self {
         Self {
             version: env!("CARGO_PKG_VERSION").to_string(),
+            published_at: String::new(),
             notes: String::new(),
         }
     }
@@ -64,8 +68,10 @@ pub(crate) fn plan_startup_whats_new(
 ) -> StartupWhatsNewDecision {
     match pending {
         Some(entry) if entry.version == current => StartupWhatsNewDecision {
-            content: show.then(|| WhatsNewContent {
+            // Empty notes never auto-open the tab; avoid an empty page.
+            content: (show && !entry.notes.trim().is_empty()).then(|| WhatsNewContent {
                 version: entry.version.clone(),
+                published_at: entry.published_at.clone(),
                 notes: entry.notes.clone(),
             }),
             record_shown: true,
@@ -80,10 +86,9 @@ pub(crate) fn plan_startup_whats_new(
             record_shown: false,
         },
         None => StartupWhatsNewDecision {
-            content: (show && last.is_some()).then(|| WhatsNewContent {
-                version: current.to_string(),
-                notes: String::new(),
-            }),
+            // Manual update without cached release notes: record the version
+            // silently instead of opening an empty page.
+            content: None,
             record_shown: true,
         },
     }
@@ -151,13 +156,22 @@ impl AppShell {
         }
     }
 
-    /// Renders the 新功能 tab page (restored simple layout) with a lightweight
-    /// Markdown renderer for the release notes card.
+    /// Renders the 新功能 tab page: top-aligned document card with version
+    /// metadata, Markdown release notes (or a compact empty state) and footer
+    /// actions.
     pub(crate) fn render_whats_new_page(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let view = cx.entity();
         let mono = cx.theme().mono_font_family.clone();
         let content = &self.whats_new_content;
         let notes = content.notes.trim();
+        let current_version = env!("CARGO_PKG_VERSION");
+        let is_current = content.version == current_version;
+        let is_prerelease = content.version.contains('-');
+        let date = content.published_at.get(..10).filter(|value| {
+            value.len() == 10 && value.chars().all(|ch| ch.is_ascii_digit() || ch == '-')
+        });
+        let date = date.map(str::to_string);
+
         let view_close = view.clone();
         let close_button = btn("whats-new-close", "开始使用", BtnKind::Primary, 36., 24.).on_click(
             move |_, window, cx| {
@@ -165,89 +179,216 @@ impl AppShell {
             },
         );
 
-        let body = v_flex()
-            .w_full()
-            .px(px(44.))
-            .pt(px(44.))
-            .pb(px(36.))
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .gap(px(14.))
-                    .child(app_icon_logo(48.))
-                    .child(
-                        v_flex().flex_1().min_w_0().child(
-                            div()
-                                .text_size(font_px(28.))
-                                .font_weight(FontWeight::BOLD)
-                                .line_height(font_px(38.))
-                                .text_color(rgb(TEXT))
-                                .child(format!("v{} 更新说明", content.version)),
-                        ),
-                    ),
-            )
-            .child(
+        let mut meta = h_flex().items_center().gap(px(8.));
+        if is_current {
+            meta = meta.child(info_badge("当前版本", SUCCESS, 0xEAF8EF, 0xBFE6CC));
+        }
+        if is_prerelease {
+            meta = meta.child(info_badge("预发布", WARNING, WARNING_BG, 0xF1D08A));
+        }
+        if let Some(date) = date {
+            meta = meta.child(
                 div()
-                    .mt(px(28.))
-                    .w_full()
-                    .rounded(px(14.))
-                    .bg(rgb(SECONDARY_BG))
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .p(px(24.))
-                    .child(render_markdown(notes, &mono)),
-            )
+                    .text_size(font_px(12.5))
+                    .line_height(font_px(18.))
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .whitespace_nowrap()
+                    .child(format!("发布日期 {date}")),
+            );
+        }
+
+        let header = h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .px(px(24.))
+            .py(px(18.))
             .child(
                 h_flex()
-                    .mt(px(24.))
-                    .w_full()
+                    .flex_1()
+                    .min_w_0()
                     .items_center()
-                    .justify_between()
-                    .gap(px(16.))
+                    .gap(px(10.))
                     .child(
                         div()
-                            .id("whats-new-full-changelog")
                             .flex()
                             .items_center()
-                            .occlude()
-                            .cursor_pointer()
-                            .text_size(font_px(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .line_height(font_px(20.))
+                            .h(px(26.))
+                            .px(px(10.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(rgb(PRIMARY_SOFT))
+                            .border_1()
+                            .border_color(rgb(PRIMARY_BORDER))
+                            .text_size(font_px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(PRIMARY))
-                            .hover(|s| s.text_color(rgb(PRIMARY_HOVER)))
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                window.prevent_default()
-                            })
-                            .on_click(move |_, _, cx| cx.open_url(FULL_CHANGELOG_URL))
-                            .child("完整更新日志"),
+                            .whitespace_nowrap()
+                            .child(format!("v{}", content.version)),
                     )
-                    .child(close_button),
-            );
+                    .child(
+                        div()
+                            .text_size(font_px(20.))
+                            .font_weight(FontWeight::BOLD)
+                            .line_height(font_px(28.))
+                            .text_color(rgb(TEXT))
+                            .whitespace_nowrap()
+                            .child("更新说明"),
+                    ),
+            )
+            .child(meta);
 
-        h_flex()
+        let body: AnyElement = if notes.is_empty() {
+            v_flex()
+                .w_full()
+                .items_center()
+                .px(px(24.))
+                .py(px(36.))
+                .gap(px(12.))
+                .child(
+                    div()
+                        .size(px(44.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(rgb(SECONDARY_BG))
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .child(
+                            Icon::new(ExtraIcon::Info)
+                                .size(px(20.))
+                                .text_color(rgb(TEXT_DISABLED)),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(font_px(14.))
+                        .line_height(font_px(22.))
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .child(format!("v{} 暂未附带详细更新说明", content.version)),
+                )
+                .child(
+                    yang_btn("whats-new-empty-changelog", "查看完整更新日志", 32., 16.)
+                        .on_click(|_, _, cx| cx.open_url(FULL_CHANGELOG_URL)),
+                )
+                .into_any_element()
+        } else {
+            v_flex()
+                .w_full()
+                .px(px(24.))
+                .py(px(20.))
+                .child(render_markdown(notes, &mono))
+                .into_any_element()
+        };
+
+        let show_whats_new = self.settings.settings().show_whats_new;
+        let view_disable = view.clone();
+        let mut footer_left = h_flex().items_center().gap(px(16.)).child(
+            div()
+                .id("whats-new-full-changelog")
+                .flex()
+                .items_center()
+                .occlude()
+                .cursor_pointer()
+                .text_size(font_px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .line_height(font_px(20.))
+                .text_color(rgb(PRIMARY))
+                .hover(|s| s.text_color(rgb(PRIMARY_HOVER)))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(move |_, _, cx| cx.open_url(FULL_CHANGELOG_URL))
+                .child("完整更新日志 ↗"),
+        );
+        if show_whats_new {
+            footer_left = footer_left.child(
+                div()
+                    .id("whats-new-disable-auto")
+                    .flex()
+                    .items_center()
+                    .occlude()
+                    .cursor_pointer()
+                    .text_size(font_px(12.5))
+                    .line_height(font_px(20.))
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .hover(|s| s.text_color(rgb(TEXT)))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(move |_, _, cx| {
+                        view_disable.update(cx, |this, cx| this.toggle_show_whats_new(cx));
+                    })
+                    .child("不再自动显示"),
+            );
+        }
+
+        let footer = h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .px(px(24.))
+            .py(px(14.))
+            .child(footer_left)
+            .child(close_button);
+
+        let card = v_flex()
+            .w_full()
+            .max_w(px(900.))
+            .rounded(px(16.))
+            .bg(rgb(WHITE))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .shadow_sm()
+            .overflow_hidden()
+            .child(header)
+            .child(div().w_full().h(px(1.)).bg(rgb(DIVIDER)))
+            .child(body)
+            .child(div().w_full().h(px(1.)).bg(rgb(DIVIDER)))
+            .child(footer);
+
+        v_flex()
             .id("whats-new-page")
             .flex_1()
             .min_h_0()
             .w_full()
-            .p(px(10.))
             .bg(rgb(BAR_BG))
             .child(
-                v_flex()
-                    .id("whats-new-panel")
+                div()
+                    .id("whats-new-scroll")
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .rounded(px(14.))
-                    .bg(rgb(WHITE))
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .overflow_hidden()
                     .overflow_y_scroll()
-                    .child(body),
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_start()
+                            .justify_center()
+                            .px(px(24.))
+                            .pt(px(28.))
+                            .pb(px(32.))
+                            .child(card),
+                    ),
             )
     }
+}
+
+/// Small metadata badge used in the whats-new header.
+fn info_badge(label: &'static str, fg: u32, bg: u32, border: u32) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .h(px(22.))
+        .px(px(8.))
+        .rounded_full()
+        .bg(rgb(bg))
+        .border_1()
+        .border_color(rgb(border))
+        .text_size(font_px(11.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(fg))
+        .whitespace_nowrap()
+        .child(label)
 }
 
 // ---------------------------------------------------------------------------
@@ -731,22 +872,34 @@ fn render_markdown(notes: &str, mono: &SharedString) -> AnyElement {
         let id = index.to_string();
         match block {
             MarkdownBlock::Heading { level, text } => {
-                let (size, line_height) = match level {
-                    1 => (20., 28.),
-                    2 => (17., 24.),
-                    3 => (15., 22.),
-                    _ => (14., 20.),
+                let (size, line_height, bar_height) = match level {
+                    1 => (19., 27., 18.),
+                    2 => (16., 24., 16.),
+                    3 => (15., 23., 15.),
+                    _ => (14., 22., 14.),
                 };
-                let mut heading = v_flex().w_full().child(render_inline(
-                    &text,
-                    &format!("h{id}"),
-                    size,
-                    line_height,
-                    TEXT,
-                    mono,
-                ));
+                let mut heading = h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .w(px(3.))
+                            .h(font_px(bar_height))
+                            .rounded(px(2.))
+                            .bg(rgb(PRIMARY))
+                            .flex_shrink_0(),
+                    )
+                    .child(div().flex_1().min_w_0().child(render_inline(
+                        &text,
+                        &format!("h{id}"),
+                        size,
+                        line_height,
+                        TEXT,
+                        mono,
+                    )));
                 if index > 0 {
-                    heading = heading.mt(px(8.));
+                    heading = heading.mt(px(10.));
                 }
                 column = column.child(heading);
             }
@@ -755,7 +908,7 @@ fn render_markdown(notes: &str, mono: &SharedString) -> AnyElement {
                     &text,
                     &format!("p{id}"),
                     14.,
-                    22.,
+                    23.,
                     TEXT_SECONDARY,
                     mono,
                 )));
@@ -769,7 +922,7 @@ fn render_markdown(notes: &str, mono: &SharedString) -> AnyElement {
                         .pl(px(indent as f32 * 16.))
                         .child(
                             div()
-                                .mt(px(7.))
+                                .mt(px(8.))
                                 .size(px(5.))
                                 .rounded_full()
                                 .bg(rgb(PRIMARY))
@@ -779,7 +932,7 @@ fn render_markdown(notes: &str, mono: &SharedString) -> AnyElement {
                             &text,
                             &format!("b{id}"),
                             14.,
-                            22.,
+                            23.,
                             TEXT_SECONDARY,
                             mono,
                         ))),
@@ -801,7 +954,7 @@ fn render_markdown(notes: &str, mono: &SharedString) -> AnyElement {
                                 .w(px(22.))
                                 .flex_shrink_0()
                                 .text_size(font_px(14.))
-                                .line_height(font_px(22.))
+                                .line_height(font_px(23.))
                                 .text_color(rgb(TEXT_SECONDARY))
                                 .child(marker),
                         )
@@ -809,7 +962,7 @@ fn render_markdown(notes: &str, mono: &SharedString) -> AnyElement {
                             &text,
                             &format!("n{id}"),
                             14.,
-                            22.,
+                            23.,
                             TEXT_SECONDARY,
                             mono,
                         ))),
@@ -833,7 +986,7 @@ fn render_markdown(notes: &str, mono: &SharedString) -> AnyElement {
                             &text,
                             &format!("q{id}"),
                             14.,
-                            22.,
+                            23.,
                             TEXT_SECONDARY,
                             mono,
                         ))),
@@ -898,11 +1051,13 @@ mod tests {
     fn in_app_update_opens_with_cached_notes_once() {
         let pending = WhatsNewEntry {
             version: "0.2.0".to_string(),
+            published_at: "2026-12-28T10:00:00Z".to_string(),
             notes: "- 新功能".to_string(),
         };
         let decision = plan_startup_whats_new("0.2.0", true, Some("0.1.1"), Some(&pending));
         let content = decision.content.expect("opens what's-new");
         assert_eq!(content.version, "0.2.0");
+        assert_eq!(content.published_at, "2026-12-28T10:00:00Z");
         assert_eq!(content.notes, "- 新功能");
         assert!(decision.record_shown);
 
@@ -912,22 +1067,26 @@ mod tests {
     }
 
     #[test]
-    fn manual_update_opens_fallback_page_once() {
-        let decision = plan_startup_whats_new("0.2.0", true, Some("0.1.1"), None);
-        let content = decision.content.expect("opens fallback page");
-        assert_eq!(content.version, "0.2.0");
-        assert!(content.notes.is_empty());
+    fn empty_or_missing_notes_do_not_auto_open() {
+        let empty = WhatsNewEntry {
+            version: "0.2.0".to_string(),
+            published_at: "2026-12-28T10:00:00Z".to_string(),
+            notes: "  ".to_string(),
+        };
+        let decision = plan_startup_whats_new("0.2.0", true, Some("0.1.1"), Some(&empty));
+        assert!(decision.content.is_none());
         assert!(decision.record_shown);
 
-        let disabled = plan_startup_whats_new("0.2.0", false, Some("0.1.1"), None);
-        assert!(disabled.content.is_none());
-        assert!(disabled.record_shown);
+        let manual = plan_startup_whats_new("0.2.0", true, Some("0.1.1"), None);
+        assert!(manual.content.is_none());
+        assert!(manual.record_shown);
     }
 
     #[test]
     fn stale_pending_entry_is_discarded() {
         let pending = WhatsNewEntry {
             version: "0.2.0".to_string(),
+            published_at: String::new(),
             notes: "old".to_string(),
         };
         let decision = plan_startup_whats_new("0.3.0", true, Some("0.1.1"), Some(&pending));

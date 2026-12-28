@@ -100,7 +100,8 @@ $catalog = [ordered]@{
         Description = 'in-app update states'
         Scenarios = @(
             'update-available',
-            'whats-new'
+            'whats-new',
+            'whats-new-empty'
         )
     }
     stability = [ordered]@{

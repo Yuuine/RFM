@@ -1563,7 +1563,16 @@ impl AppShell {
             AutomationScenario::WhatsNew => {
                 self.whats_new_content = crate::ui::whats_new::WhatsNewContent {
                     version: env!("CARGO_PKG_VERSION").to_string(),
+                    published_at: "2026-12-28T10:00:00Z".to_string(),
                     notes: crate::ui::whats_new::DEMO_NOTES.to_string(),
+                };
+                self.open_whats_new_tab(window, cx);
+            }
+            AutomationScenario::WhatsNewEmpty => {
+                self.whats_new_content = crate::ui::whats_new::WhatsNewContent {
+                    version: env!("CARGO_PKG_VERSION").to_string(),
+                    published_at: "2026-12-28T10:00:00Z".to_string(),
+                    notes: String::new(),
                 };
                 self.open_whats_new_tab(window, cx);
             }

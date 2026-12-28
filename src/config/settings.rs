@@ -172,6 +172,9 @@ impl Default for SortPreference {
 pub struct WhatsNewEntry {
     /// Version the notes belong to.
     pub version: String,
+    /// Publish timestamp from the update manifest (optional).
+    #[serde(default)]
+    pub published_at: String,
     /// Markdown-ish release notes from the update manifest.
     pub notes: String,
 }
@@ -690,6 +693,7 @@ mod tests {
                 settings.last_shown_version = Some("0.1.1".to_string());
                 settings.pending_whats_new = Some(super::WhatsNewEntry {
                     version: "0.2.0".to_string(),
+                    published_at: "2026-12-28T10:00:00Z".to_string(),
                     notes: "- 新功能".to_string(),
                 });
                 settings.sort = SortPreference {

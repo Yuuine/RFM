@@ -375,7 +375,7 @@ impl AppShell {
     }
 
     fn begin_update_install(&mut self, cx: &mut Context<Self>) {
-        let (path, version, notes) = match &self.update_state {
+        let (path, version, notes, published_at) = match &self.update_state {
             UpdateState::Ready {
                 manifest,
                 installer_path,
@@ -383,6 +383,7 @@ impl AppShell {
                 installer_path.clone(),
                 manifest.version.clone(),
                 manifest.notes.clone(),
+                manifest.published_at.clone(),
             ),
             _ => return,
         };
@@ -394,6 +395,7 @@ impl AppShell {
                 let _ = self.settings.update(|settings| {
                     settings.pending_whats_new = Some(crate::config::WhatsNewEntry {
                         version: version.clone(),
+                        published_at,
                         notes,
                     });
                 });
