@@ -22,10 +22,10 @@ mod store;
 
 #[allow(unused_imports)] // re-exported for the UI layer (M1b); unused until then
 pub use paths::{
-    APP_DIR_NAME, LOG_FILE_NAME, PROFILES_BACKUP_FILE_NAME, PROFILES_FILE_NAME, PathError,
-    SETTINGS_BACKUP_FILE_NAME, SETTINGS_FILE_NAME, default_data_dir, default_known_hosts_path,
-    default_local_data_dir, default_log_path, default_profiles_path, default_settings_path,
-    logs_dir, resolve_data_dir, resolve_local_data_dir,
+    APP_DIR_NAME, DEV_APP_DIR_NAME, LOG_FILE_NAME, PROFILES_BACKUP_FILE_NAME, PROFILES_FILE_NAME,
+    PathError, SETTINGS_BACKUP_FILE_NAME, SETTINGS_FILE_NAME, app_dir_name, default_data_dir,
+    default_known_hosts_path, default_local_data_dir, default_log_path, default_profiles_path,
+    default_settings_path, logs_dir, resolve_data_dir, resolve_local_data_dir,
 };
 #[allow(unused_imports)] // re-exported for the UI layer (M1b); unused until then
 pub use profile::{
@@ -35,10 +35,10 @@ pub use profile::{
 #[allow(unused_imports)] // re-exported for the UI layer (M2); unused until then
 pub use settings::{
     ColumnWidths, DEFAULT_DRAWER_HEIGHT, DEFAULT_FONT_LEVEL, DrawerPage, MAX_DRAWER_HEIGHT,
-    MAX_FONT_LEVEL, MAX_WINDOW_SIZE, MIN_DRAWER_HEIGHT, MIN_FONT_LEVEL, MIN_WINDOW_HEIGHT,
-    MIN_WINDOW_WIDTH, PermissionFormat, PinnedRemotePath, SETTINGS_FORMAT_VERSION, Settings,
-    SettingsError, SettingsStore, SortColumn, SortPreference, WhatsNewEntry, WindowGeometry,
-    clamp_font_level,
+    MAX_FONT_LEVEL, MAX_SAVED_HISTORY, MAX_SAVED_TABS, MAX_WINDOW_SIZE, MIN_DRAWER_HEIGHT,
+    MIN_FONT_LEVEL, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, PermissionFormat, PinnedRemotePath,
+    SETTINGS_FORMAT_VERSION, SavedTab, SavedTabs, Settings, SettingsError, SettingsStore,
+    SortColumn, SortPreference, WhatsNewEntry, WindowGeometry, clamp_font_level,
 };
 #[allow(unused_imports)] // re-exported for the UI layer (M1b); unused until then
 pub use store::{

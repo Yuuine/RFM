@@ -658,6 +658,15 @@ impl AppShell {
                     );
                 }
             }
+            Screen::RemotePending(_) => {
+                bar = bar.child(dot(7., TEXT_DISABLED)).child(
+                    div()
+                        .text_size(font_px(12.))
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .whitespace_nowrap()
+                        .child("待连接"),
+                );
+            }
             Screen::Settings => {
                 bar = bar
                     .child(

@@ -34,6 +34,26 @@ pub(crate) enum SettingsSection {
     About,
 }
 
+/// Stable key persisted in saved tab snapshots for a settings category.
+pub(crate) fn settings_section_key(section: SettingsSection) -> &'static str {
+    match section {
+        SettingsSection::General => "general",
+        SettingsSection::Appearance => "appearance",
+        SettingsSection::DataLogs => "data_logs",
+        SettingsSection::About => "about",
+    }
+}
+
+/// Parses a persisted settings category key (unknown keys fall back to 常规).
+pub(crate) fn settings_section_from_key(key: &str) -> SettingsSection {
+    match key.trim() {
+        "appearance" => SettingsSection::Appearance,
+        "data_logs" => SettingsSection::DataLogs,
+        "about" => SettingsSection::About,
+        _ => SettingsSection::General,
+    }
+}
+
 /// Labels for the five UI font levels (1..=5).
 const FONT_LEVEL_LABELS: [&str; 5] = ["小", "中", "大", "超大", "最大"];
 
@@ -348,6 +368,7 @@ impl AppShell {
     ) {
         if self.settings_section != section {
             self.settings_section = section;
+            self.schedule_tabs_save(cx);
             cx.notify();
         }
     }
@@ -490,6 +511,18 @@ impl AppShell {
 
         let content = match self.settings_section {
             SettingsSection::General => {
+                let remember_tabs = self.settings.settings().remember_tabs;
+                let remember_tabs_row = toggle_row(
+                    &view,
+                    window,
+                    "settings-row-remember-tabs",
+                    "remember-tabs",
+                    &self.settings_remember_tabs_focus,
+                    ExtraIcon::AppWindow,
+                    "记住打开的标签页",
+                    remember_tabs,
+                    |this, _window, cx| this.toggle_remember_tabs(cx),
+                );
                 let hidden_row = toggle_row(
                     &view,
                     window,
@@ -530,6 +563,8 @@ impl AppShell {
                     .child(hidden_row)
                     .child(div().mx(px(20.)).h(px(1.)).bg(rgb(DIVIDER)))
                     .child(remember_row)
+                    .child(div().mx(px(20.)).h(px(1.)).bg(rgb(DIVIDER)))
+                    .child(remember_tabs_row)
                     .child(div().mx(px(20.)).h(px(1.)).bg(rgb(DIVIDER)))
                     .child(permission_row);
                 let view_format = view.clone();

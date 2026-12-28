@@ -8,8 +8,21 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-/// Directory name under `%APPDATA%` / `%LOCALAPPDATA%`.
+/// Release directory name under `%APPDATA%` / `%LOCALAPPDATA%`.
 pub const APP_DIR_NAME: &str = "RemoteFileManager";
+/// Debug-build directory name, kept separate from the installed app so
+/// development runs never share profiles/settings/logs with the release app.
+pub const DEV_APP_DIR_NAME: &str = "RemoteFileManager-dev";
+
+/// Directory name for the current build: `RemoteFileManager-dev` in debug
+/// builds and `RemoteFileManager` in release builds.
+pub fn app_dir_name() -> &'static str {
+    if cfg!(debug_assertions) {
+        DEV_APP_DIR_NAME
+    } else {
+        APP_DIR_NAME
+    }
+}
 /// Connection profiles (no passwords or passphrases).
 pub const PROFILES_FILE_NAME: &str = "profiles.json";
 /// Backup created when `profiles.json` cannot be read or parsed.
@@ -50,32 +63,51 @@ impl fmt::Display for PathError {
 
 impl std::error::Error for PathError {}
 
-/// Resolves `%APPDATA%\RemoteFileManager` from explicit environment values.
-pub fn resolve_data_dir(
+fn resolve_data_dir_with_name(
     appdata: Option<&Path>,
     user_profile: Option<&Path>,
+    dir_name: &str,
 ) -> Result<PathBuf, PathError> {
     if let Some(dir) = appdata.filter(|p| !p.as_os_str().is_empty()) {
-        return Ok(dir.join(APP_DIR_NAME));
+        return Ok(dir.join(dir_name));
     }
     if let Some(profile) = user_profile.filter(|p| !p.as_os_str().is_empty()) {
-        return Ok(profile.join("AppData").join("Roaming").join(APP_DIR_NAME));
+        return Ok(profile.join("AppData").join("Roaming").join(dir_name));
     }
     Err(PathError::DataDirectoryUnavailable)
 }
 
-/// Resolves `%LOCALAPPDATA%\RemoteFileManager` from explicit environment values.
+/// Resolves `%APPDATA%\RemoteFileManager` from explicit environment values
+/// (release directory name; [`default_data_dir`] applies the build suffix).
+pub fn resolve_data_dir(
+    appdata: Option<&Path>,
+    user_profile: Option<&Path>,
+) -> Result<PathBuf, PathError> {
+    resolve_data_dir_with_name(appdata, user_profile, APP_DIR_NAME)
+}
+
+fn resolve_local_data_dir_with_name(
+    local_appdata: Option<&Path>,
+    user_profile: Option<&Path>,
+    dir_name: &str,
+) -> Result<PathBuf, PathError> {
+    if let Some(dir) = local_appdata.filter(|p| !p.as_os_str().is_empty()) {
+        return Ok(dir.join(dir_name));
+    }
+    if let Some(profile) = user_profile.filter(|p| !p.as_os_str().is_empty()) {
+        return Ok(profile.join("AppData").join("Local").join(dir_name));
+    }
+    Err(PathError::LocalDataDirectoryUnavailable)
+}
+
+/// Resolves `%LOCALAPPDATA%\RemoteFileManager` from explicit environment
+/// values (release directory name; [`default_local_data_dir`] applies the
+/// build suffix).
 pub fn resolve_local_data_dir(
     local_appdata: Option<&Path>,
     user_profile: Option<&Path>,
 ) -> Result<PathBuf, PathError> {
-    if let Some(dir) = local_appdata.filter(|p| !p.as_os_str().is_empty()) {
-        return Ok(dir.join(APP_DIR_NAME));
-    }
-    if let Some(profile) = user_profile.filter(|p| !p.as_os_str().is_empty()) {
-        return Ok(profile.join("AppData").join("Local").join(APP_DIR_NAME));
-    }
-    Err(PathError::LocalDataDirectoryUnavailable)
+    resolve_local_data_dir_with_name(local_appdata, user_profile, APP_DIR_NAME)
 }
 
 fn env_path(name: &str) -> Option<PathBuf> {
@@ -96,18 +128,21 @@ fn env_user_profile() -> Option<PathBuf> {
     env_path("USERPROFILE")
 }
 
-/// `%APPDATA%\RemoteFileManager` (fallback: `%USERPROFILE%\AppData\Roaming\RemoteFileManager`).
+/// Default data directory: `%APPDATA%\RemoteFileManager` in release builds,
+/// `%APPDATA%\RemoteFileManager-dev` in debug builds (fallback under the
+/// user profile when `APPDATA` is unset).
 pub fn default_data_dir() -> Result<PathBuf, PathError> {
     let appdata = env_appdata();
     let profile = env_user_profile();
-    resolve_data_dir(appdata.as_deref(), profile.as_deref())
+    resolve_data_dir_with_name(appdata.as_deref(), profile.as_deref(), app_dir_name())
 }
 
-/// `%LOCALAPPDATA%\RemoteFileManager` (fallback: `%USERPROFILE%\AppData\Local\RemoteFileManager`).
+/// Default local data directory: `%LOCALAPPDATA%\RemoteFileManager` in
+/// release builds, `%LOCALAPPDATA%\RemoteFileManager-dev` in debug builds.
 pub fn default_local_data_dir() -> Result<PathBuf, PathError> {
     let local = env_local_appdata();
     let profile = env_user_profile();
-    resolve_local_data_dir(local.as_deref(), profile.as_deref())
+    resolve_local_data_dir_with_name(local.as_deref(), profile.as_deref(), app_dir_name())
 }
 
 /// `%APPDATA%\RemoteFileManager\profiles.json`.
@@ -217,7 +252,7 @@ mod tests {
         assert_eq!(profiles.file_name().unwrap(), "profiles.json");
         assert_eq!(
             profiles.parent().unwrap().file_name().unwrap(),
-            "RemoteFileManager"
+            app_dir_name()
         );
 
         let known_hosts = default_known_hosts_path().unwrap();
@@ -242,7 +277,18 @@ mod tests {
         assert_eq!(logs_dir().unwrap(), log.parent().unwrap());
         assert_eq!(
             log.parent().unwrap().parent().unwrap().file_name().unwrap(),
-            "RemoteFileManager"
+            app_dir_name()
         );
+    }
+    #[test]
+    fn build_directory_name_isolates_debug_from_release() {
+        assert_eq!(APP_DIR_NAME, "RemoteFileManager");
+        assert_eq!(DEV_APP_DIR_NAME, "RemoteFileManager-dev");
+        let expected = if cfg!(debug_assertions) {
+            DEV_APP_DIR_NAME
+        } else {
+            APP_DIR_NAME
+        };
+        assert_eq!(app_dir_name(), expected);
     }
 }

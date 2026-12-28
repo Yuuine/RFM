@@ -206,6 +206,21 @@ impl AppShell {
             settings.show_hidden,
             settings.column_widths,
         );
+        self.active.restore_fallback_home = None;
+        if let Some(location) = self.active.restored_remote.take()
+            && (location.path.is_some()
+                || !location.back.is_empty()
+                || !location.forward.is_empty())
+        {
+            self.active.remote.restore_location(
+                location.path.as_deref(),
+                &location.back,
+                &location.forward,
+            );
+            if self.active.remote.path != self.active.remote.home_dir {
+                self.active.restore_fallback_home = Some(self.active.remote.home_dir.clone());
+            }
+        }
         self.active.remote_ui.clear_inputs(window, cx);
         self.active.remote_ui.close_inline_input();
         self.active.remote_ui.scroll = UniformListScrollHandle::new();
@@ -229,6 +244,8 @@ impl AppShell {
     /// remote-view UI state.
     pub(crate) fn end_remote_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.active.fs.detach();
+        self.active.restored_remote = None;
+        self.active.restore_fallback_home = None;
         self.active.remote_delete = None;
         self.active.remote.pending_list = None;
         self.active.remote.loading = false;
@@ -496,6 +513,8 @@ impl AppShell {
                 ListOutcome::Ignored => {}
                 ListOutcome::Listed { probe } => {
                     self.active.remote_ui.mark_loading_finished();
+                    self.active.restore_fallback_home = None;
+                    self.schedule_tabs_save(cx);
                     if probe {
                         self.active.remote_ui.path_editing = false;
                         self.active.remote_ui.path_error = None;
@@ -535,6 +554,12 @@ impl AppShell {
                     self.active.remote_ui.mark_loading_finished();
                     self.active.remote_ui.close_inline_input();
                     self.active.remote.inline_edit = None;
+                    if let Some(home) = self.active.restore_fallback_home.take() {
+                        let (id, path) = self.active.remote.reset_to_home(&home);
+                        self.active.remote_ui.mark_loading_started();
+                        self.send_list_dir(id, path, cx);
+                    }
+                    self.schedule_tabs_save(cx);
                     cx.notify();
                 }
             },
@@ -1377,7 +1402,7 @@ impl AppShell {
         }
         let remote_dir = match &self.active.ui.screen {
             Screen::Remote(_) => self.active.remote.path.clone(),
-            Screen::Home | Screen::Settings | Screen::WhatsNew => return,
+            Screen::Home | Screen::RemotePending(_) | Screen::Settings | Screen::WhatsNew => return,
         };
         let dialog = rfd::FileDialog::new()
             .set_title("选择要上传的文件")
@@ -1406,7 +1431,7 @@ impl AppShell {
         }
         let remote_dir = match &self.active.ui.screen {
             Screen::Remote(_) => self.active.remote.path.clone(),
-            Screen::Home | Screen::Settings | Screen::WhatsNew => return,
+            Screen::Home | Screen::RemotePending(_) | Screen::Settings | Screen::WhatsNew => return,
         };
         let dialog = rfd::FileDialog::new()
             .set_title("选择要上传的文件夹")
@@ -2573,6 +2598,77 @@ impl AppShell {
             );
         }
         bar
+    }
+
+    /// Placeholder page for a restored remote tab that has not connected yet.
+    pub(crate) fn render_pending_remote_page(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let Screen::RemotePending(pending) = &self.active.ui.screen else {
+            return div().id("pending-remote-empty");
+        };
+        let name = pending.display_name.clone();
+        let endpoint = pending.endpoint.clone();
+        let view = cx.entity();
+        let mono = cx.theme().mono_font_family.clone();
+        v_flex()
+            .id("pending-remote-page")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .bg(rgb(BAR_BG))
+            .items_center()
+            .justify_center()
+            .child(
+                v_flex().w(px(420.)).child(
+                    crate::ui::components::surface_card("pending-remote-card")
+                        .p(px(28.))
+                        .items_center()
+                        .child(crate::ui::components::icon_tile(
+                            ExtraIcon::Server,
+                            56.,
+                            28.,
+                            16.,
+                            PRIMARY_SOFT,
+                            PRIMARY,
+                        ))
+                        .child(
+                            div()
+                                .mt(px(16.))
+                                .text_size(font_px(17.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(TEXT))
+                                .whitespace_nowrap()
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .mt(px(4.))
+                                .font_family(mono)
+                                .text_size(font_px(12.5))
+                                .text_color(rgb(TEXT_SECONDARY))
+                                .whitespace_nowrap()
+                                .child(endpoint),
+                        )
+                        .child(
+                            div()
+                                .mt(px(14.))
+                                .text_size(font_px(13.))
+                                .line_height(font_px(19.))
+                                .text_color(rgb(TEXT_SECONDARY))
+                                .child(
+                                    "这个远程标签已从上次会话恢复。连接后可继续上次打开的目录。",
+                                ),
+                        )
+                        .child(
+                            btn("pending-remote-connect", "连接", BtnKind::Primary, 34., 24.)
+                                .mt(px(18.))
+                                .on_click(move |_, window, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.connect_pending_remote_tab(window, cx);
+                                    });
+                                }),
+                        ),
+                ),
+            )
     }
 
     /// Below the top bar: 208 px navigation column, white main area and the

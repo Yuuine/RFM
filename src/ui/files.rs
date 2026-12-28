@@ -242,6 +242,38 @@ impl RemoteBrowser {
         }
     }
 
+    /// Applies a persisted location (path and history) before the restored
+    /// directory is listed. The caller starts the listing via `refresh_request`.
+    pub fn restore_location(&mut self, path: Option<&str>, back: &[String], forward: &[String]) {
+        let target = path
+            .filter(|path| path.trim().starts_with('/'))
+            .map(normalize_remote)
+            .unwrap_or_else(|| self.home_dir.clone());
+        self.path = target.clone();
+        self.back = back
+            .iter()
+            .filter(|entry| entry.trim().starts_with('/'))
+            .map(|entry| normalize_remote(entry))
+            .collect();
+        self.forward = forward
+            .iter()
+            .filter(|entry| entry.trim().starts_with('/'))
+            .map(|entry| normalize_remote(entry))
+            .collect();
+        self.reset_for_navigation(target);
+    }
+
+    /// Resets the location to `home` without pushing the failed path onto the
+    /// back history; used when a restored directory no longer exists.
+    pub fn reset_to_home(&mut self, home: &str) -> (RequestId, String) {
+        let home = normalize_remote(home);
+        self.home_dir = home.clone();
+        self.back.clear();
+        self.forward.clear();
+        self.reset_for_navigation(home.clone());
+        self.start_list(home, false)
+    }
+
     /// Allocates the next request id.
     pub fn next_id(&mut self) -> RequestId {
         self.next_request_id += 1;
@@ -1484,5 +1516,43 @@ mod tests {
         b.remove_entry("/home/user/新建文件夹");
         assert!(!b.deleting.contains("/home/user/新建文件夹"));
         assert_eq!(b.visible_len(), 1);
+    }
+    #[test]
+    fn restored_location_applies_path_and_history() {
+        let mut b = browser();
+        b.restore_location(
+            Some("/home/user/project/"),
+            &["/home/user".to_string(), "relative".to_string()],
+            &["/home/user/project/src".to_string()],
+        );
+        assert_eq!(b.path, "/home/user/project");
+        assert_eq!(b.back, vec!["/home/user"]);
+        assert_eq!(b.forward, vec!["/home/user/project/src"]);
+        assert!(b.can_back());
+        assert!(b.can_forward());
+    }
+
+    #[test]
+    fn restored_location_without_path_opens_home() {
+        let mut b = browser();
+        b.restore_location(None, &[], &[]);
+        assert_eq!(b.path, "/home/user");
+        assert!(!b.can_back());
+        assert!(!b.can_forward());
+    }
+
+    #[test]
+    fn reset_to_home_clears_history_and_lists_home() {
+        let mut b = browser();
+        b.restore_location(Some("/missing/dir"), &["/home/user".to_string()], &[]);
+        let (id, path) = b.reset_to_home("/home/user");
+        assert_eq!(path, "/home/user");
+        assert_eq!(b.path, "/home/user");
+        assert!(b.back.is_empty());
+        assert!(b.forward.is_empty());
+        assert!(matches!(
+            b.on_listed(id, &path, Vec::new()),
+            ListOutcome::Listed { probe: false }
+        ));
     }
 }

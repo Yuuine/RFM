@@ -117,6 +117,7 @@ impl AppShell {
         }
         self.active.ui.screen = Screen::WhatsNew;
         window.focus(&self.root_focus, cx);
+        self.schedule_tabs_save(cx);
         cx.notify();
     }
 

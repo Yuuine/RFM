@@ -33,20 +33,19 @@ use gpui_kit::component::{TitleBar, v_flex};
 use gpui_kit::*;
 
 use crate::config::{
-    AuthMethod, AuthMethodKind, Profile, ProfileId, ProfileStore, SettingsStore, StoreNotice,
-    WindowGeometry, format_endpoint, system_clock,
+    AuthMethod, AuthMethodKind, MAX_SAVED_TABS, Profile, ProfileId, ProfileStore, SavedTab,
+    SettingsStore, StoreNotice, WindowGeometry, format_endpoint, system_clock,
 };
 use crate::credentials::{CredentialStore, KeyringCredentialStore, MemoryCredentialStore};
 use crate::launch::{AppPaths, AutomationScenario};
 use crate::logging::{AppLog, LogLevel, install_raw_log_bridge, raw_event};
-use crate::sftp::FsService;
 use crate::ssh::{
     ConnectCredential, ConnectError, ConnectRequest, ConnectedInfo, ConnectionState,
     DisconnectReason, Event, HostKeyDecision, HostKeyPrompt, HostKeyPromptKind, ReconnectPhase,
-    ReconnectSnapshot, SshService, SshServiceConfig,
+    ReconnectSnapshot, SshServiceConfig,
 };
 use crate::theme::APP_NAME;
-use crate::transfer::{TransferEvent, TransferService};
+use crate::transfer::TransferEvent;
 use crate::ui::connect_dialog::DialogMode;
 use crate::ui::crash::CrashView;
 use crate::ui::log_console::LogConsoleState;
@@ -55,10 +54,10 @@ use crate::ui::palette::{
 };
 use crate::ui::remote::{RemoteDeleteConfirm, RemoteToolbarAction};
 use crate::ui::state::{
-    ConnectSource, HomeConnectAction, Screen, ToastKind, ToastQueue, UiSignal, home_connect_action,
-    should_reopen_connect_dialog,
+    ConnectSource, HomeConnectAction, PendingRemote, Screen, ToastKind, ToastQueue, UiSignal,
+    home_connect_action, should_reopen_connect_dialog,
 };
-use crate::ui::tabs::{TabEntry, TabId, TabSlot};
+use crate::ui::tabs::{RestoredRemoteLocation, TabEntry, TabId, TabSlot};
 
 /// Engine event / toast expiry poll interval on the UI thread.
 const POLL_INTERVAL_MS: u64 = 25;
@@ -134,8 +133,6 @@ fn restored_window_bounds(cx: &mut App, geometry: WindowGeometry) -> Option<Wind
 pub struct AppServices {
     store: ProfileStore,
     settings: SettingsStore,
-    ssh: SshService,
-    fs: FsService,
     ssh_config: SshServiceConfig,
     log: AppLog,
     store_notice: Option<StoreNotice>,
@@ -173,14 +170,10 @@ impl AppServices {
                 .with_clock(clock.clone())
                 .with_credentials(credentials)
                 .with_log(log.clone());
-        let ssh = SshService::new(ssh_config.clone()).map_err(|error| error.user_message())?;
-        let fs = FsService::new(Some(log.clone())).map_err(|error| error.user_message())?;
         let (settings, settings_notice) = SettingsStore::open(paths.settings_path.clone(), clock);
         Ok(Self {
             store,
             settings,
-            ssh,
-            fs,
             ssh_config,
             log,
             store_notice,
@@ -339,12 +332,18 @@ pub struct AppShell {
     /// Keyboard focus targets for the settings switches (Tab / Enter / Space).
     pub(crate) settings_show_hidden_focus: FocusHandle,
     pub(crate) settings_remember_focus: FocusHandle,
+    pub(crate) settings_remember_tabs_focus: FocusHandle,
     pub(crate) settings_show_permission_focus: FocusHandle,
     pub(crate) settings_show_whats_new_focus: FocusHandle,
     /// Latest observed window geometry waiting for the debounce timer.
     pub(crate) window_geometry_pending: Option<WindowGeometry>,
     /// Debounce timer for persisting window geometry (replaced on each change).
     window_geometry_task: Option<Task<()>>,
+    /// Debounce timer for persisting the open tabs / active tab.
+    pub(crate) tabs_save_task: Option<Task<()>>,
+    /// Set when closing the last tab already cleared the saved tab state, so
+    /// `Drop` must not write the closing tab back.
+    pub(crate) skip_tabs_flush_on_drop: bool,
     /// Keeps the window-bounds observer subscription alive.
     _window_bounds_subscription: Option<Subscription>,
     /// Root focus target: focused whenever no text input owns focus (e.g. a
@@ -368,8 +367,6 @@ impl AppShell {
         let AppServices {
             store,
             settings,
-            ssh,
-            fs,
             ssh_config,
             log,
             store_notice,
@@ -414,10 +411,167 @@ impl AppShell {
             })
         });
 
-        let tab_id = TabId::new(1);
-        let transfer = TransferService::new(Some(log.clone()))
-            .unwrap_or_else(|message| panic!("transfer service unavailable: {message}"));
-        let active = TabSlot::new(tab_id, window, cx, &settings, ssh, fs, transfer);
+        // Restore the saved tab list (unless an automation scenario drives a
+        // fixed demo state). Invalid/deleted-profile tabs are dropped.
+        let saved_tabs = if scenario.is_some() || !settings.settings().remember_tabs {
+            None
+        } else {
+            settings.settings().tabs.clone()
+        };
+        let mut initial_slots: Vec<TabSlot> = Vec::new();
+        let mut restored_active = 0usize;
+        let mut restored_section = crate::ui::settings::SettingsSection::General;
+        let mut restored_whats_new = crate::ui::whats_new::WhatsNewContent::default();
+        let mut next_id: u64 = 1;
+        let mut seen_settings = false;
+        let mut seen_whats_new = false;
+        if let Some(saved) = saved_tabs {
+            let desired_active = saved.active;
+            for (source_index, tab) in saved.items.into_iter().enumerate() {
+                if initial_slots.len() >= MAX_SAVED_TABS {
+                    break;
+                }
+                let mut slot = match tab {
+                    SavedTab::Home => {
+                        let id = TabId::new(next_id);
+                        match TabSlot::create(id, window, cx, &settings, &ssh_config, &log) {
+                            Ok(mut slot) => {
+                                next_id += 1;
+                                slot.id = id;
+                                slot
+                            }
+                            Err(_) => continue,
+                        }
+                    }
+                    SavedTab::Remote {
+                        profile_id,
+                        path,
+                        back,
+                        forward,
+                    } => {
+                        let profile_id = ProfileId::from_string(profile_id);
+                        let Some(profile) = store.get(&profile_id) else {
+                            continue;
+                        };
+                        let id = TabId::new(next_id);
+                        let mut slot =
+                            match TabSlot::create(id, window, cx, &settings, &ssh_config, &log) {
+                                Ok(slot) => {
+                                    next_id += 1;
+                                    slot
+                                }
+                                Err(_) => continue,
+                            };
+                        slot.ui.screen = Screen::RemotePending(PendingRemote {
+                            profile_id: profile_id.clone(),
+                            display_name: profile.display_name(),
+                            endpoint: format_endpoint(&profile.host, profile.port),
+                        });
+                        let path = if path.is_empty() {
+                            None
+                        } else {
+                            Some(crate::sftp::normalize_remote(&path))
+                        };
+                        let back = back
+                            .into_iter()
+                            .map(|entry| crate::sftp::normalize_remote(&entry))
+                            .collect();
+                        let forward = forward
+                            .into_iter()
+                            .map(|entry| crate::sftp::normalize_remote(&entry))
+                            .collect();
+                        slot.restored_remote = Some(RestoredRemoteLocation {
+                            path,
+                            back,
+                            forward,
+                        });
+                        slot
+                    }
+                    SavedTab::Settings { section } => {
+                        if seen_settings {
+                            continue;
+                        }
+                        seen_settings = true;
+                        restored_section = crate::ui::settings::settings_section_from_key(&section);
+                        let id = TabId::new(next_id);
+                        let mut slot =
+                            match TabSlot::create(id, window, cx, &settings, &ssh_config, &log) {
+                                Ok(slot) => {
+                                    next_id += 1;
+                                    slot
+                                }
+                                Err(_) => continue,
+                            };
+                        slot.ui.screen = Screen::Settings;
+                        slot
+                    }
+                    SavedTab::WhatsNew {
+                        version,
+                        published_at,
+                        notes,
+                    } => {
+                        if seen_whats_new {
+                            continue;
+                        }
+                        seen_whats_new = true;
+                        restored_whats_new = crate::ui::whats_new::WhatsNewContent {
+                            version: if version.is_empty() {
+                                env!("CARGO_PKG_VERSION").to_string()
+                            } else {
+                                version
+                            },
+                            published_at,
+                            notes,
+                        };
+                        let id = TabId::new(next_id);
+                        let mut slot =
+                            match TabSlot::create(id, window, cx, &settings, &ssh_config, &log) {
+                                Ok(slot) => {
+                                    next_id += 1;
+                                    slot
+                                }
+                                Err(_) => continue,
+                            };
+                        slot.ui.screen = Screen::WhatsNew;
+                        slot
+                    }
+                };
+                // keep borrow checker happy: slot is moved below
+                let _ = &mut slot;
+                initial_slots.push(slot);
+                if source_index <= desired_active {
+                    restored_active = initial_slots.len() - 1;
+                }
+            }
+        }
+        if initial_slots.is_empty() {
+            let id = TabId::new(next_id);
+            let mut slot = TabSlot::create(id, window, cx, &settings, &ssh_config, &log)
+                .unwrap_or_else(|message| panic!("{message}"));
+            slot.id = id;
+            next_id += 1;
+            initial_slots.push(slot);
+            restored_active = 0;
+            restored_section = crate::ui::settings::SettingsSection::General;
+            restored_whats_new = crate::ui::whats_new::WhatsNewContent::default();
+        }
+        let restored_active = restored_active.min(initial_slots.len() - 1);
+        let mut active_slot = None;
+        let mut tabs: Vec<TabEntry> = Vec::with_capacity(initial_slots.len());
+        for (index, slot) in initial_slots.into_iter().enumerate() {
+            let id = slot.id;
+            if index == restored_active {
+                active_slot = Some(slot);
+                tabs.push(TabEntry { id, slot: None });
+            } else {
+                tabs.push(TabEntry {
+                    id,
+                    slot: Some(slot),
+                });
+            }
+        }
+        let active = active_slot.expect("restored active tab slot");
+        let active_tab = active.id;
         let log_console = LogConsoleState::new(&settings);
         let mut this = Self {
             store,
@@ -425,20 +579,17 @@ impl AppShell {
             log,
             log_console,
             toasts: ToastQueue::new(),
-            tabs: vec![TabEntry {
-                id: tab_id,
-                slot: None,
-            }],
-            active_tab: tab_id,
+            tabs,
+            active_tab,
             active,
-            next_tab_id: 2,
+            next_tab_id: next_id,
             ssh_config,
             background_poll: false,
             last_reconnect_countdown: None,
             demo_transfer_locked: false,
             crash_view: None,
-            settings_section: crate::ui::settings::SettingsSection::default(),
-            whats_new_content: crate::ui::whats_new::WhatsNewContent::default(),
+            settings_section: restored_section,
+            whats_new_content: restored_whats_new,
             fonts,
             font_picker: None,
             update_state: crate::update::UpdateState::Idle,
@@ -449,10 +600,13 @@ impl AppShell {
             update_fetcher: Arc::new(crate::update::WinHttpFetcher),
             settings_show_hidden_focus: cx.focus_handle().tab_stop(true),
             settings_remember_focus: cx.focus_handle().tab_stop(true),
+            settings_remember_tabs_focus: cx.focus_handle().tab_stop(true),
             settings_show_permission_focus: cx.focus_handle().tab_stop(true),
             settings_show_whats_new_focus: cx.focus_handle().tab_stop(true),
             window_geometry_pending: None,
             window_geometry_task: None,
+            tabs_save_task: None,
+            skip_tabs_flush_on_drop: false,
             _window_bounds_subscription: None,
             root_focus,
             _poll_task: Some(poll_task),
@@ -510,6 +664,9 @@ impl AppShell {
             raw_event("app_started", &[("version", env!("CARGO_PKG_VERSION"))]),
         );
         this.handle_startup_whats_new(window, cx);
+        if matches!(this.active.ui.screen, Screen::RemotePending(_)) {
+            this.connect_pending_remote_tab(window, cx);
+        }
 
         if let Some(scenario) = scenario {
             this.apply_scenario(scenario, window, cx);
@@ -604,6 +761,27 @@ impl AppShell {
         if let Err(error) = self.settings.update(|settings| {
             settings.remember_window_geometry = remember;
             settings.window = geometry;
+        }) {
+            self.toasts.push(
+                ToastKind::Warning,
+                format!("无法保存设置：{}", error.user_message()),
+                Instant::now(),
+            );
+        }
+        cx.notify();
+    }
+
+    /// Turns "记住打开的标签页" on or off. Turning it on captures the current
+    /// tab list immediately; turning it off clears the persisted `tabs`.
+    pub(crate) fn toggle_remember_tabs(&mut self, cx: &mut Context<Self>) {
+        let remember = !self.settings.settings().remember_tabs;
+        if !remember {
+            self.tabs_save_task = None;
+        }
+        let snapshot = remember.then(|| self.capture_saved_tabs());
+        if let Err(error) = self.settings.update(|settings| {
+            settings.remember_tabs = remember;
+            settings.tabs = snapshot;
         }) {
             self.toasts.push(
                 ToastKind::Warning,
@@ -1047,6 +1225,7 @@ impl AppShell {
                 }
             }
         }
+        self.schedule_tabs_save(cx);
         cx.notify();
     }
 
@@ -1950,6 +2129,7 @@ impl Render for AppShell {
         }
 
         let home = matches!(self.active.ui.screen, Screen::Home);
+        let pending_remote = matches!(self.active.ui.screen, Screen::RemotePending(_));
         let settings_screen = matches!(self.active.ui.screen, Screen::Settings);
         let whats_new_screen = matches!(self.active.ui.screen, Screen::WhatsNew);
         let follow_connecting = self.active.follow_connecting && self.active.ui.pending.is_some();
@@ -1966,6 +2146,8 @@ impl Render for AppShell {
             content.push(self.render_whats_new_page(cx).into_any_element());
         } else if home {
             content.push(self.render_home(window, cx).into_any_element());
+        } else if pending_remote {
+            content.push(self.render_pending_remote_page(cx).into_any_element());
         } else {
             content.push(self.render_remote_top_bar(cx).into_any_element());
             content.push(self.render_remote_body(window, cx).into_any_element());
@@ -2067,6 +2249,9 @@ impl Drop for AppShell {
     fn drop(&mut self) {
         // Persist a pending geometry change before the view goes away.
         self.flush_window_geometry();
+        if !self.skip_tabs_flush_on_drop {
+            self.flush_saved_tabs();
+        }
         // Dropping the services closes their workers; send a clean disconnect
         // first so every tab's session is torn down (window close, quit).
         self.active.ssh.disconnect();

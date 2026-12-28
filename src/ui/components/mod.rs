@@ -16,7 +16,7 @@ pub(crate) mod switch;
 pub(crate) use badge::badge;
 pub(crate) use button::{BtnKind, btn, btn_disabled, icon_btn, yang_btn};
 pub(crate) use card::surface_card;
-pub(crate) use icon_tile::settings_icon_tile;
+pub(crate) use icon_tile::{icon_tile, settings_icon_tile};
 pub(crate) use modal::{modal_card, modal_layer};
 pub(crate) use segmented::{SegmentedOption, segmented_control};
 pub(crate) use switch::switch;

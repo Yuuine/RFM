@@ -19,8 +19,21 @@ use std::sync::Mutex;
 
 use crate::config::ProfileId;
 
-/// Windows Credential Manager service (target) name (IA §3.8).
+/// Release Windows Credential Manager service (target) name (IA §3.8).
 pub const KEYRING_SERVICE: &str = "RemoteFileManager";
+/// Debug-build keyring service so development runs never read/write the
+/// installed app's saved credentials.
+pub const DEV_KEYRING_SERVICE: &str = "RemoteFileManager-dev";
+
+/// Keyring service name for the current build (release `RemoteFileManager`,
+/// debug `RemoteFileManager-dev`).
+pub fn keyring_service_name() -> &'static str {
+    if cfg!(debug_assertions) {
+        DEV_KEYRING_SERVICE
+    } else {
+        KEYRING_SERVICE
+    }
+}
 
 /// Which secret of a profile is addressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -217,8 +230,9 @@ fn map_keyring_error(action: &str, kind: CredentialKind, error: keyring::Error) 
 
 /// Windows Credential Manager backed store (`keyring` 4.2.0).
 ///
-/// Uses the service name [`KEYRING_SERVICE`]; each profile has at most one
-/// `password` and one `passphrase` entry. The store is only touched when a
+/// Uses [`keyring_service_name`] (release `RemoteFileManager`, debug
+/// `RemoteFileManager-dev`); each profile has at most one `password` and one
+/// `passphrase` entry. The store is only touched when a
 /// method is called; constructing it is side-effect free.
 #[derive(Debug, Clone)]
 pub struct KeyringCredentialStore {
@@ -232,9 +246,9 @@ impl Default for KeyringCredentialStore {
 }
 
 impl KeyringCredentialStore {
-    /// Store using the application service name `RemoteFileManager`.
+    /// Store using the build-specific application service name.
     pub fn new() -> Self {
-        Self::with_service(KEYRING_SERVICE)
+        Self::with_service(keyring_service_name())
     }
 
     /// Store using an explicit service name (tests or isolated namespaces).
@@ -340,6 +354,15 @@ mod tests {
     #[test]
     fn account_names_are_scoped_by_profile_and_kind() {
         assert_eq!(KEYRING_SERVICE, "RemoteFileManager");
+        assert_eq!(DEV_KEYRING_SERVICE, "RemoteFileManager-dev");
+        assert_eq!(
+            keyring_service_name(),
+            if cfg!(debug_assertions) {
+                DEV_KEYRING_SERVICE
+            } else {
+                KEYRING_SERVICE
+            }
+        );
         assert_eq!(
             keyring_account(&id("p1"), CredentialKind::Password),
             "p1:password"
@@ -361,10 +384,13 @@ mod tests {
     #[test]
     fn keyring_store_construction_does_not_touch_the_credential_manager() {
         let store = KeyringCredentialStore::new();
-        assert_eq!(store.service(), "RemoteFileManager");
+        assert_eq!(store.service(), keyring_service_name());
         let custom = KeyringCredentialStore::with_service("RemoteFileManager-test");
         assert_eq!(custom.service(), "RemoteFileManager-test");
-        assert_eq!(KeyringCredentialStore::default().service(), KEYRING_SERVICE);
+        assert_eq!(
+            KeyringCredentialStore::default().service(),
+            keyring_service_name()
+        );
     }
 
     #[test]
