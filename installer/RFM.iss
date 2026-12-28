@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.1.1"
+  #error AppVersion must be defined by scripts/package-release.ps1
 #endif
 #ifndef AppName
   #define AppName "RFM"

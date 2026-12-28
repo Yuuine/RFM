@@ -1,0 +1,165 @@
+name: Release-plz
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  # Open or update the version/changelog PR after changes land on main.
+  release-pr:
+    name: Create or update release PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: release-plz-pr-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Rust toolchain (from rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+
+      - name: Run release-plz release-pr
+        uses: release-plz/action@v0.5
+        with:
+          command: release-pr
+        env:
+          # A PAT/GitHub App token (Contents + Pull requests read/write) lets
+          # the release PR trigger CI. Without it GITHUB_TOKEN is used, which
+          # requires "Allow GitHub Actions to create and approve pull requests"
+          # in repository settings.
+          GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
+
+  # After the release PR is merged, create the vX.Y.Z tag and a draft GitHub
+  # Release (changelog body). The draft is published by the package job below.
+  release:
+    name: Tag and draft GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: read
+    outputs:
+      released: ${{ steps.release-plz.outputs.releases_created }}
+      releases: ${{ steps.release-plz.outputs.releases }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Rust toolchain (from rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+
+      - name: Run release-plz release
+        id: release-plz
+        uses: release-plz/action@v0.5
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
+
+  # Build the Windows packages only when release-plz actually released a new
+  # version, then upload the fixed-name assets and publish the draft release.
+  package:
+    name: Build and publish Windows x64 packages
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (from rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+
+      - name: Cache cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-release-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-release-
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Resolve release tag and check version
+        shell: pwsh
+        env:
+          RELEASES_JSON: ${{ needs.release.outputs.releases }}
+        run: |
+          $releases = @($env:RELEASES_JSON | ConvertFrom-Json)
+          if ($releases.Count -ne 1) {
+            throw "Expected one release from release-plz, got $($releases.Count)"
+          }
+          $tag = [string]$releases[0].tag
+          $cargo = Get-Content -LiteralPath Cargo.toml -Raw -Encoding UTF8
+          $cargoVersion = [regex]::Match($cargo, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+          if ($tag -ne "v$cargoVersion") {
+            throw "Release tag $tag does not match Cargo.toml version $cargoVersion"
+          }
+          Write-Host "Release tag: $tag"
+          "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
+          "RELEASE_VERSION=$cargoVersion" >> $env:GITHUB_ENV
+
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Unit tests (by module)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-modules.ps1
+
+      - name: Package release artifacts
+        shell: pwsh
+        run: ./scripts/package-release.ps1
+
+      - name: E2E smoke (by module)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e-modules.ps1 -Exe dist\RFM.exe
+
+      - name: Standalone exe audit
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-exe.ps1 -Exe target\release\RFM.exe
+
+      - name: Upload assets and publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          if (-not $env:RELEASE_TAG) { throw 'RELEASE_TAG is empty' }
+          gh release upload $env:RELEASE_TAG dist/RFM.exe dist/RFM-Setup.exe --clobber
+          if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
+          gh release edit $env:RELEASE_TAG --draft=false --latest
+          if ($LASTEXITCODE -ne 0) { throw "gh release edit failed with exit code $LASTEXITCODE" }

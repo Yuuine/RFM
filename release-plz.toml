@@ -1,0 +1,16 @@
+[workspace]
+# RFM is a binary-only crate that is not published to crates.io: derive the
+# current version from git tags (vX.Y.Z) instead of the cargo registry.
+git_only = true
+
+# Only run `release-plz release` when the release PR (branch prefix
+# `release-plz-`) is merged into main.
+release_always = false
+
+# Keep the GitHub Release as a draft until the Windows job has run the full
+# checks, built the release packages and uploaded the assets.
+git_release_draft = true
+
+git_tag_name = "v{{ version }}"
+git_release_name = "v{{ version }}"
+git_release_body = "{{ changelog }}"
