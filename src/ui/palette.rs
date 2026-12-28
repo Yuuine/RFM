@@ -72,6 +72,10 @@ pub const SCROLLBAR_TRACK_ACTIVE: u32 = 0xEDF4FC;
 pub const DISABLED_BG: u32 = 0xF0F5FA;
 /// Modal overlay (theme `overlay`, #00000033).
 pub const OVERLAY: u32 = 0x0F172A3D;
+/// Segmented-control track background (neutral grey).
+pub const SEGMENTED_TRACK_BG: u32 = 0xEEF1F5;
+/// Segmented-control inactive option hover background.
+pub const SEGMENTED_HOVER_BG: u32 = 0xE3E8F0;
 
 /// Window design width (1120×720).
 pub const WINDOW_WIDTH: f32 = 1120.0;

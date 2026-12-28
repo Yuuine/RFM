@@ -19,7 +19,7 @@ use gpui_kit::*;
 
 use crate::app::{AppShell, MenuAction, MenuKind, OpenMenu};
 use crate::assets::{ExtraIcon, ToolbarGlyph, chevron_down, plus_circle};
-use crate::config::{ColumnWidths, DrawerPage, SettingsStore, SortColumn};
+use crate::config::{ColumnWidths, DrawerPage, PermissionFormat, SettingsStore, SortColumn};
 use crate::sftp::{
     EntryKind, FsCommand, FsEntry, FsError, FsErrorKind, expand_path_input, file_name_remote,
     join_remote, validate_entry_name,
@@ -3045,8 +3045,11 @@ impl AppShell {
                     cx.notify();
                 },
             ));
-        let columns = Column::ALL;
-        for (index, column) in columns.into_iter().enumerate() {
+        let show_permission = self.settings.settings().show_permission_column;
+        let columns = Column::ALL
+            .into_iter()
+            .filter(|column| *column != Column::Permission || show_permission);
+        for (index, column) in columns.enumerate() {
             let width = column.width(&widths).max(24.);
             let sort_col = column.sort_column();
             let active = sort_col == sort.column;
@@ -3255,6 +3258,8 @@ impl AppShell {
                         })
                     });
                 let widths = this.active.remote.column_widths;
+                let show_permission = this.settings.settings().show_permission_column;
+                let permission_format = this.settings.settings().permission_format;
                 rows.push(build_file_row(
                     row_view.clone(),
                     index,
@@ -3263,6 +3268,8 @@ impl AppShell {
                     deleting,
                     editing,
                     widths,
+                    show_permission,
+                    permission_format,
                     row_mono.clone(),
                     offset,
                 ));
@@ -3668,6 +3675,8 @@ fn build_file_row(
     deleting: bool,
     editing: Option<InlineRowEdit>,
     widths: ColumnWidths,
+    show_permission: bool,
+    permission_format: PermissionFormat,
     mono: SharedString,
     offset: i64,
 ) -> AnyElement {
@@ -3824,26 +3833,28 @@ fn build_file_row(
             ),
     );
     // ---- permissions ------------------------------------------------------
-    inner = inner.child(
-        h_flex()
-            .w(px(widths.permission.max(24.)))
-            .h_full()
-            .flex_shrink_0()
-            .items_center()
-            .px(px(8.))
-            .child(
-                div()
-                    .font_family(mono.clone())
-                    .text_size(font_px(12.))
-                    .text_color(rgb(if entry.kind == EntryKind::Symlink {
-                        PRIMARY
-                    } else {
-                        TEXT_SECONDARY
-                    }))
-                    .whitespace_nowrap()
-                    .child(format_entry_mode(&entry)),
-            ),
-    );
+    if show_permission {
+        inner = inner.child(
+            h_flex()
+                .w(px(widths.permission.max(24.)))
+                .h_full()
+                .flex_shrink_0()
+                .items_center()
+                .px(px(8.))
+                .child(
+                    div()
+                        .font_family(mono.clone())
+                        .text_size(font_px(12.))
+                        .text_color(rgb(if entry.kind == EntryKind::Symlink {
+                            PRIMARY
+                        } else {
+                            TEXT_SECONDARY
+                        }))
+                        .whitespace_nowrap()
+                        .child(format_entry_mode(&entry, permission_format)),
+                ),
+        );
+    }
     // ---- type -------------------------------------------------------------
     inner = inner.child(
         h_flex()

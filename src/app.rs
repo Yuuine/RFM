@@ -334,6 +334,7 @@ pub struct AppShell {
     /// Keyboard focus targets for the settings switches (Tab / Enter / Space).
     pub(crate) settings_show_hidden_focus: FocusHandle,
     pub(crate) settings_remember_focus: FocusHandle,
+    pub(crate) settings_show_permission_focus: FocusHandle,
     pub(crate) settings_show_whats_new_focus: FocusHandle,
     /// Latest observed window geometry waiting for the debounce timer.
     pub(crate) window_geometry_pending: Option<WindowGeometry>,
@@ -435,6 +436,7 @@ impl AppShell {
             update_fetcher: Arc::new(crate::update::WinHttpFetcher),
             settings_show_hidden_focus: cx.focus_handle().tab_stop(true),
             settings_remember_focus: cx.focus_handle().tab_stop(true),
+            settings_show_permission_focus: cx.focus_handle().tab_stop(true),
             settings_show_whats_new_focus: cx.focus_handle().tab_stop(true),
             window_geometry_pending: None,
             window_geometry_task: None,
@@ -615,6 +617,44 @@ impl AppShell {
         }
         crate::ui::font_scale::set_level(level);
         crate::theme::apply_font_scale(cx);
+        cx.notify();
+    }
+
+    /// Shows or hides the 权限 column in the remote file list.
+    pub(crate) fn toggle_show_permission_column(&mut self, cx: &mut Context<Self>) {
+        let show = !self.settings.settings().show_permission_column;
+        if let Err(error) = self
+            .settings
+            .update(|settings| settings.show_permission_column = show)
+        {
+            self.toasts.push(
+                ToastKind::Warning,
+                format!("无法保存设置：{}", error.user_message()),
+                Instant::now(),
+            );
+        }
+        cx.notify();
+    }
+
+    /// Switches the 权限 column between symbolic rwx and numeric octal.
+    pub(crate) fn set_permission_format(
+        &mut self,
+        format: crate::config::PermissionFormat,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.settings().permission_format == format {
+            return;
+        }
+        if let Err(error) = self
+            .settings
+            .update(|settings| settings.permission_format = format)
+        {
+            self.toasts.push(
+                ToastKind::Warning,
+                format!("无法保存设置：{}", error.user_message()),
+                Instant::now(),
+            );
+        }
         cx.notify();
     }
 

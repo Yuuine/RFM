@@ -11,9 +11,9 @@ use crate::app::AppShell;
 use crate::assets::ExtraIcon;
 use crate::logging::{LogLevel, raw_event};
 use crate::transfer::format_bytes;
+use crate::ui::components::{modal_card, settings_icon_tile, surface_card};
 use crate::ui::font_scale::font_px;
 use crate::ui::palette::*;
-use crate::ui::settings::settings_icon_tile;
 use crate::ui::state::ToastKind;
 use crate::ui::widgets::*;
 use crate::update::download;
@@ -628,47 +628,39 @@ impl AppShell {
             }
         };
 
-        let mut card = v_flex()
-            .id("settings-card-update")
-            .w_full()
-            .rounded(px(14.))
-            .bg(rgb(WHITE))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .overflow_hidden()
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_h(px(72.))
-                    .py(px(14.))
-                    .px(px(20.))
-                    .items_center()
-                    .child(settings_icon_tile(ExtraIcon::Download))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .ml(px(14.))
-                            .mr(px(14.))
-                            .child(
-                                div()
-                                    .text_size(font_px(14.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .line_height(font_px(20.))
-                                    .text_color(rgb(TEXT))
-                                    .child(headline),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(4.))
-                                    .text_size(font_px(13.))
-                                    .line_height(font_px(18.))
-                                    .text_color(rgb(TEXT_SECONDARY))
-                                    .child(detail),
-                            ),
-                    )
-                    .child(action),
-            );
+        let mut card = surface_card("settings-card-update").child(
+            h_flex()
+                .w_full()
+                .min_h(px(72.))
+                .py(px(14.))
+                .px(px(20.))
+                .items_center()
+                .child(settings_icon_tile(ExtraIcon::Download))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .ml(px(14.))
+                        .mr(px(14.))
+                        .child(
+                            div()
+                                .text_size(font_px(14.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .line_height(font_px(20.))
+                                .text_color(rgb(TEXT))
+                                .child(headline),
+                        )
+                        .child(
+                            div()
+                                .mt(px(4.))
+                                .text_size(font_px(13.))
+                                .line_height(font_px(18.))
+                                .text_color(rgb(TEXT_SECONDARY))
+                                .child(detail),
+                        ),
+                )
+                .child(action),
+        );
 
         let show_progress = matches!(state, UpdateState::Downloading { .. });
         let show_ready_hint = matches!(state, UpdateState::Ready { .. }) && !portable;
@@ -817,16 +809,7 @@ impl AppShell {
             .child(cancel)
             .child(confirm);
 
-        let card = v_flex()
-            .w(px(480.))
-            .bg(rgb(WHITE))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .rounded(px(18.))
-            .shadow_lg()
-            .child(header)
-            .child(body)
-            .child(footer);
+        let card = modal_card(480.).child(header).child(body).child(footer);
 
         Some(
             modal_layer("update-install-modal", true)

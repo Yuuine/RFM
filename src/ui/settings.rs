@@ -12,6 +12,8 @@ use gpui_kit::*;
 
 use crate::app::AppShell;
 use crate::assets::ExtraIcon;
+use crate::config::PermissionFormat;
+use crate::ui::components::{SegmentedOption, segmented_control, settings_icon_tile, surface_card};
 use crate::ui::font_scale::font_px;
 use crate::ui::palette::*;
 use crate::ui::recovery::display_path;
@@ -195,19 +197,6 @@ fn open_folder(dir: &Path) {
     {
         let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
     }
-}
-
-/// Soft rounded icon tile used by settings rows.
-pub(crate) fn settings_icon_tile(icon: ExtraIcon) -> Div {
-    div()
-        .size(px(34.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_shrink_0()
-        .rounded(px(10.))
-        .bg(rgb(PRIMARY_SOFT))
-        .child(Icon::new(icon).size(px(17.)).text_color(rgb(PRIMARY)))
 }
 
 /// One clickable / focusable switch row: the whole row toggles on click,
@@ -408,16 +397,6 @@ impl AppShell {
             ));
 
         // ---- right content --------------------------------------------------
-        let card = |id: &'static str| {
-            v_flex()
-                .id(id)
-                .w_full()
-                .rounded(px(14.))
-                .bg(rgb(WHITE))
-                .border_1()
-                .border_color(rgb(BORDER))
-                .overflow_hidden()
-        };
         let row_divider = div().mx(px(20.)).h(px(1.)).bg(rgb(DIVIDER));
 
         let content = match self.settings_section {
@@ -444,13 +423,82 @@ impl AppShell {
                     remember,
                     |this, window, cx| this.toggle_remember_window_geometry(window, cx),
                 );
-                v_flex().child(Self::settings_header("常规")).child(
-                    card("settings-card-general")
-                        .mt(px(24.))
-                        .child(hidden_row)
-                        .child(row_divider)
-                        .child(remember_row),
-                )
+                let show_permission = self.settings.settings().show_permission_column;
+                let permission_format = self.settings.settings().permission_format;
+                let permission_row = toggle_row(
+                    &view,
+                    window,
+                    "settings-row-show-permission",
+                    "show-permission",
+                    &self.settings_show_permission_focus,
+                    ExtraIcon::Lock,
+                    "显示权限列",
+                    show_permission,
+                    |this, _window, cx| this.toggle_show_permission_column(cx),
+                );
+                let mut general_card = surface_card("settings-card-general")
+                    .mt(px(24.))
+                    .child(hidden_row)
+                    .child(div().mx(px(20.)).h(px(1.)).bg(rgb(DIVIDER)))
+                    .child(remember_row)
+                    .child(div().mx(px(20.)).h(px(1.)).bg(rgb(DIVIDER)))
+                    .child(permission_row);
+                let view_format = view.clone();
+                let format_control = segmented_control(
+                    &[
+                        SegmentedOption {
+                            id: "permission-format-rwx".to_string(),
+                            value: PermissionFormat::Rwx,
+                            label: "rwx".into(),
+                            width: 58.,
+                        },
+                        SegmentedOption {
+                            id: "permission-format-numeric".to_string(),
+                            value: PermissionFormat::Numeric,
+                            label: "数字".into(),
+                            width: 58.,
+                        },
+                    ],
+                    permission_format,
+                    show_permission,
+                    move |format, _window, cx| {
+                        view_format.update(cx, |this, cx| {
+                            this.set_permission_format(format, cx);
+                        });
+                    },
+                );
+                let mut format_label = h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .child(settings_icon_tile(ExtraIcon::SlidersHorizontal))
+                    .child(
+                        v_flex().flex_1().min_w_0().ml(px(14.)).mr(px(14.)).child(
+                            div()
+                                .text_size(font_px(14.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .line_height(font_px(20.))
+                                .text_color(rgb(TEXT))
+                                .child("权限格式"),
+                        ),
+                    );
+                if !show_permission {
+                    format_label = format_label.opacity(0.45);
+                }
+                let format_row = h_flex()
+                    .w_full()
+                    .min_h(px(64.))
+                    .py(px(12.))
+                    .px(px(20.))
+                    .items_center()
+                    .child(format_label)
+                    .child(format_control);
+                general_card = general_card
+                    .child(div().mx(px(20.)).h(px(1.)).bg(rgb(DIVIDER)))
+                    .child(format_row);
+                v_flex()
+                    .child(Self::settings_header("常规"))
+                    .child(general_card)
             }
             SettingsSection::Appearance => {
                 let fixed_theme = h_flex()
@@ -476,51 +524,27 @@ impl AppShell {
                             .text_color(rgb(TEXT_DISABLED)),
                     );
                 let font_level = self.settings.settings().font_level;
-                let mut font_control = h_flex()
-                    .items_center()
-                    .gap(px(3.))
-                    .p(px(3.))
-                    .rounded(px(10.))
-                    .bg(rgb(SECONDARY_BG))
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .flex_shrink_0();
-                for level in 1..=5u8 {
-                    let view_level = view.clone();
-                    let active = font_level == level;
-                    let mut item = h_flex()
-                        .id(format!("font-level-{level}"))
-                        .w(px(44.))
-                        .h(px(26.))
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(7.))
-                        .occlude()
-                        .cursor_pointer()
-                        .text_size(font_px(12.5))
-                        .font_weight(if active {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(rgb(if active { PRIMARY } else { TEXT_SECONDARY }))
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_click(move |_, _, cx| {
-                            view_level.update(cx, |this, cx| this.set_font_level(level, cx));
-                        })
-                        .child(FONT_LEVEL_LABELS[(level - 1) as usize]);
-                    if active {
-                        item = item
-                            .bg(rgb(WHITE))
-                            .border_1()
-                            .border_color(rgb(PRIMARY_BORDER));
-                    } else {
-                        item = item.hover(|s| s.bg(rgb(0xEAF2FB)));
-                    }
-                    font_control = font_control.child(item);
-                }
+                let view_font = view.clone();
+                let font_options: Vec<SegmentedOption<u8>> = (1..=5u8)
+                    .map(|level| SegmentedOption {
+                        id: format!("font-level-{level}"),
+                        value: level,
+                        label: FONT_LEVEL_LABELS[(level - 1) as usize].into(),
+                        width: 44.,
+                    })
+                    .collect();
+                let font_control = segmented_control(
+                    &font_options,
+                    font_level,
+                    true,
+                    move |level, _window, cx| {
+                        view_font.update(cx, |this, cx| {
+                            this.set_font_level(level, cx);
+                        });
+                    },
+                );
                 v_flex().child(Self::settings_header("外观")).child(
-                    card("settings-card-appearance")
+                    surface_card("settings-card-appearance")
                         .mt(px(24.))
                         .child(
                             h_flex()
@@ -615,7 +639,7 @@ impl AppShell {
                         )
                 };
                 v_flex().child(Self::settings_header("数据与日志")).child(
-                    card("settings-card-data")
+                    surface_card("settings-card-data")
                         .mt(px(24.))
                         .child(folder_row(
                             "配置文件夹",

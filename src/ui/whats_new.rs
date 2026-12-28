@@ -8,6 +8,7 @@ use gpui_kit::*;
 use crate::app::AppShell;
 use crate::assets::ExtraIcon;
 use crate::logging::{LogLevel, raw_event};
+use crate::ui::components::{badge, surface_card};
 use crate::ui::font_scale::font_px;
 use crate::ui::palette::*;
 use crate::ui::state::Screen;
@@ -181,10 +182,10 @@ impl AppShell {
 
         let mut meta = h_flex().items_center().gap(px(8.));
         if is_current {
-            meta = meta.child(info_badge("当前版本", SUCCESS, 0xEAF8EF, 0xBFE6CC));
+            meta = meta.child(badge("当前版本", SUCCESS, 0xEAF8EF, 0xBFE6CC));
         }
         if is_prerelease {
-            meta = meta.child(info_badge("预发布", WARNING, WARNING_BG, 0xF1D08A));
+            meta = meta.child(badge("预发布", WARNING, WARNING_BG, 0xF1D08A));
         }
         if let Some(date) = date {
             meta = meta.child(
@@ -331,15 +332,10 @@ impl AppShell {
             .child(footer_left)
             .child(close_button);
 
-        let card = v_flex()
-            .w_full()
+        let card = surface_card("whats-new-card")
             .max_w(px(900.))
             .rounded(px(16.))
-            .bg(rgb(WHITE))
-            .border_1()
-            .border_color(rgb(BORDER))
             .shadow_sm()
-            .overflow_hidden()
             .child(header)
             .child(div().w_full().h(px(1.)).bg(rgb(DIVIDER)))
             .child(body)
@@ -371,24 +367,6 @@ impl AppShell {
                     ),
             )
     }
-}
-
-/// Small metadata badge used in the whats-new header.
-fn info_badge(label: &'static str, fg: u32, bg: u32, border: u32) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .h(px(22.))
-        .px(px(8.))
-        .rounded_full()
-        .bg(rgb(bg))
-        .border_1()
-        .border_color(rgb(border))
-        .text_size(font_px(11.5))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(fg))
-        .whitespace_nowrap()
-        .child(label)
 }
 
 // ---------------------------------------------------------------------------

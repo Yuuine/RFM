@@ -17,7 +17,7 @@ RFM（Remote File Manager）是精简的 Windows SSH/SFTP 客户端：单窗口�
 - `src/sftp/`：远程目录与文件操作（ListDir / CreateFolder / CreateFile / Rename / Delete）
 - `src/transfer/`：每标签传输队列、上传下载 pipeline、`.rfmpart` 续传、冲突/重试、速度聚合
 - `src/update/`：应用内更新（`latest.json` 解析/版本比较、WinHTTP 下载、SHA-256 校验、Inno 安装版检测与 `runas` 启动安装器；绿色版跳转 Releases）
-- `src/ui/`：GPUI 视图与交互（`tabs` 多标签/标题栏、`remote` 远程视图、`files` 浏览状态、`home`、`connect_dialog`、`hostkey`、`log_console` 状态栏与抽屉、`settings` 设置标签、`whats_new` 新功能标签页、`overlays` 菜单/确认、`recovery`/`crash` 恢复与错误页）
+- `src/ui/`：GPUI 视图与交互（`tabs` 多标签/标题栏、`remote` 远程视图、`files` 浏览状态、`home`、`connect_dialog`、`hostkey`、`log_console` 状态栏与抽屉、`settings` 设置标签、`whats_new` 新功能标签页、`overlays` 菜单/确认、`recovery`/`crash` 恢复与错误页）；`src/ui/components/` 为内部组件层（`button`、`switch`、`modal`、`segmented`、`badge`、`icon_tile`、`card`），统一复用控件样式；`ui/widgets.rs` 只保留 `spinning_icon` / 图标 / checkbox / radio / dot 等底层原语并兼容 re-export 组件；颜色/尺寸走 `ui/palette.rs` token，新页面优先复用组件，不重复拼写控件样式。
 - `src/logging.rs`、`src/crash_guard.rs`：日志、轮转、panic 钩子、看守进程 `--crash-guard`
 - `src/assets.rs`、`src/icons/`、`src/ui/file_icons.rs`、`assets/app-icon.*`、`build.rs`：内嵌图标资源（工具栏 Tabler/Bootstrap 双色图标；远程列表 Material Icon Theme 按颜色拆层还原多色）
 - `themes/rfm-light.json`：RFM Light 主题与设计 token
@@ -33,7 +33,7 @@ RFM（Remote File Manager）是精简的 Windows SSH/SFTP 客户端：单窗口�
 - 配置目录 `%APPDATA%\RemoteFileManager\`：`profiles.json`、`settings.json`、`known_hosts`；原子写、`version` 字段，损坏文件备份为 `.bak`/时间戳。启动只读预检，损坏文件经用户确认后才备份重建。
 - 凭据存入 Windows 凭据管理器，服务名 `RemoteFileManager`（密码与私钥口令）；`--memory-credentials` 使用内存实现。
 - 日志 `%LOCALAPPDATA%\RemoteFileManager\logs\app.log`：2 MiB × 3 份轮转；panic 写入 `[ERROR] [panic]` 与 `crash.json` 后以退出码 101 退出，由 `--crash-guard <pid>` 看守进程显示错误页。
-- `settings.json` 持久化：隐藏文件、排序、列宽、上次下载目录、底部抽屉高度与页签（开合不持久化）、窗口几何与 `remember_window_geometry`、`last_profile_id`、更新后显示新功能（`show_whats_new`）、界面字体档位（`font_level`，5 档「小/中/大/超大/最大」，默认 2 档即「中」；`ui/font_scale.rs` 将文字与行高统一按比例缩放并同步主题基础字号）。
+- `settings.json` 持久化：隐藏文件、排序、列宽、上次下载目录、底部抽屉高度与页签（开合不持久化）、窗口几何与 `remember_window_geometry`、`last_profile_id`、更新后显示新功能（`show_whats_new`）、界面字体档位（`font_level`，5 档「小/中/大/超大/最大」，默认 2 档即「中」；`ui/font_scale.rs` 将文字与行高统一按比例缩放并同步主题基础字号）、远程列表权限列显示开关（`show_permission_column`）与权限格式（`permission_format`: `rwx`/`numeric`，数字显示四位八进制如 `0755`）。
 
 ## 日志
 - 应用日志为原始事件行 `event=... key=value`；`AppLog::record` 同时写文件与 500 条内存缓冲（供界面日志页），`log` 仅写文件；错误只记 `kind/stage`，不记中文用户文案与凭据；`log` crate 桥接仅将 `russh`/`russh_sftp` 原始日志写入文件；`RFM_LOG=debug` 同时开启应用与第三方 DEBUG。

@@ -179,6 +179,27 @@ pub struct WhatsNewEntry {
     pub notes: String,
 }
 
+/// Display format of the remote-list permission column.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionFormat {
+    /// Symbolic `ls`-style mode, e.g. `drwxr-xr-x`.
+    #[default]
+    Rwx,
+    /// Four-digit octal mode (permission bits only), e.g. `0755`.
+    Numeric,
+}
+
+impl PermissionFormat {
+    /// Display label for the settings segmented control.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rwx => "rwx",
+            Self::Numeric => "数字",
+        }
+    }
+}
+
 /// Widths of the remote-list columns in logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -312,6 +333,10 @@ pub struct Settings {
     pub show_whats_new: bool,
     /// UI font size level (1..=5, default 2 = baseline).
     pub font_level: u8,
+    /// Whether the remote list shows the 权限 column.
+    pub show_permission_column: bool,
+    /// How permission bits are formatted in the remote list.
+    pub permission_format: PermissionFormat,
     /// Last app version whose what's-new page was shown (or silently
     /// recorded on first launch); used to detect version changes.
     pub last_shown_version: Option<String>,
@@ -347,6 +372,8 @@ impl Default for Settings {
             show_hidden: true,
             show_whats_new: true,
             font_level: DEFAULT_FONT_LEVEL,
+            show_permission_column: true,
+            permission_format: PermissionFormat::default(),
             last_shown_version: None,
             pending_whats_new: None,
             sort: SortPreference::default(),
@@ -668,6 +695,8 @@ mod tests {
         assert!(settings.show_hidden, "hidden files are shown by default");
         assert!(settings.show_whats_new, "whats-new notice is on by default");
         assert_eq!(settings.font_level, DEFAULT_FONT_LEVEL);
+        assert!(settings.show_permission_column);
+        assert_eq!(settings.permission_format, PermissionFormat::Rwx);
         assert_eq!(settings.last_shown_version, None);
         assert_eq!(settings.pending_whats_new, None);
         assert_eq!(settings.sort, SortPreference::default());
@@ -690,6 +719,8 @@ mod tests {
                 settings.show_hidden = false;
                 settings.show_whats_new = false;
                 settings.font_level = 4;
+                settings.show_permission_column = false;
+                settings.permission_format = PermissionFormat::Numeric;
                 settings.last_shown_version = Some("0.1.1".to_string());
                 settings.pending_whats_new = Some(super::WhatsNewEntry {
                     version: "0.2.0".to_string(),
@@ -709,6 +740,11 @@ mod tests {
         assert!(!store.settings().show_hidden);
         assert!(!store.settings().show_whats_new);
         assert_eq!(store.settings().font_level, 4);
+        assert!(!store.settings().show_permission_column);
+        assert_eq!(
+            store.settings().permission_format,
+            PermissionFormat::Numeric
+        );
         assert_eq!(
             store.settings().last_shown_version.as_deref(),
             Some("0.1.1")

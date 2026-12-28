@@ -1,0 +1,22 @@
+//! RFM internal UI component layer: reusable styled controls built on top of
+//! GPUI Kit primitives and the RFM palette tokens.
+//!
+//! Keep feature-specific business logic out of this module; pages pass state
+//! and callbacks into these components so disabled/hover/focus/typography
+//! behavior stays consistent across the app.
+
+pub(crate) mod badge;
+pub(crate) mod button;
+pub(crate) mod card;
+pub(crate) mod icon_tile;
+pub(crate) mod modal;
+pub(crate) mod segmented;
+pub(crate) mod switch;
+
+pub(crate) use badge::badge;
+pub(crate) use button::{BtnKind, btn, btn_disabled, icon_btn, yang_btn};
+pub(crate) use card::surface_card;
+pub(crate) use icon_tile::settings_icon_tile;
+pub(crate) use modal::{modal_card, modal_layer};
+pub(crate) use segmented::{SegmentedOption, segmented_control};
+pub(crate) use switch::switch;
