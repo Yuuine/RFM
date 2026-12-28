@@ -247,8 +247,9 @@ pub(crate) enum MenuAction {
     Disconnect,
     /// Remote file row: open the native download-directory picker.
     DownloadTo,
-    /// Remote file row: download into the user's Downloads folder.
-    DownloadToDownloads,
+    /// Remote folder row / blank area: pin or unpin the folder to the
+    /// sidebar 快捷访问 section.
+    TogglePinFolder,
     /// Remote file row: copy the selected remote path(s).
     CopyRemotePath,
     /// Remote file row: inline rename.
@@ -595,6 +596,107 @@ impl AppShell {
             self.toasts.push(
                 ToastKind::Warning,
                 format!("无法保存设置：{}", error.user_message()),
+                Instant::now(),
+            );
+        }
+        cx.notify();
+    }
+
+    /// Whether `path` is pinned for the active remote session's profile.
+    pub(crate) fn is_pinned_remote_path(&self, path: &str) -> bool {
+        let Screen::Remote(session) = &self.active.ui.screen else {
+            return false;
+        };
+        self.settings
+            .settings()
+            .pinned_paths
+            .iter()
+            .any(|entry| entry.profile_id == session.profile_id.as_str() && entry.path == path)
+    }
+
+    /// Pins or unpins a remote folder in the sidebar 快捷访问 section.
+    pub(crate) fn toggle_pinned_remote_path(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Screen::Remote(session) = &self.active.ui.screen else {
+            return;
+        };
+        let profile_id = session.profile_id.as_str().to_string();
+        let mut path = path.trim().to_string();
+        if path.len() > 1 {
+            path = path.trim_end_matches('/').to_string();
+        }
+        if !path.starts_with('/') {
+            return;
+        }
+        let pinned = self
+            .settings
+            .settings()
+            .pinned_paths
+            .iter()
+            .any(|entry| entry.profile_id == profile_id && entry.path == path);
+        let result = self.settings.update(|settings| {
+            if pinned {
+                settings
+                    .pinned_paths
+                    .retain(|entry| !(entry.profile_id == profile_id && entry.path == path));
+            } else {
+                settings.pinned_paths.push(crate::config::PinnedRemotePath {
+                    profile_id: profile_id.clone(),
+                    path: path.clone(),
+                });
+            }
+        });
+        match result {
+            Ok(()) => {
+                let message = if pinned {
+                    "已取消固定到快捷访问"
+                } else {
+                    "已固定到快捷访问"
+                };
+                self.toasts.push(
+                    if pinned {
+                        ToastKind::Info
+                    } else {
+                        ToastKind::Success
+                    },
+                    message,
+                    Instant::now(),
+                );
+            }
+            Err(error) => {
+                self.toasts.push(
+                    ToastKind::Warning,
+                    format!("无法保存设置：{}", error.user_message()),
+                    Instant::now(),
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    /// Removes a pinned folder from the active profile's 快捷访问 list.
+    pub(crate) fn remove_pinned_remote_path(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Screen::Remote(session) = &self.active.ui.screen else {
+            return;
+        };
+        let profile_id = session.profile_id.as_str().to_string();
+        let mut path = path.trim().to_string();
+        if path.len() > 1 {
+            path = path.trim_end_matches('/').to_string();
+        }
+        if let Err(error) = self.settings.update(|settings| {
+            settings
+                .pinned_paths
+                .retain(|entry| !(entry.profile_id == profile_id && entry.path == path));
+        }) {
+            self.toasts.push(
+                ToastKind::Warning,
+                format!("无法保存设置：{}", error.user_message()),
+                Instant::now(),
+            );
+        } else {
+            self.toasts.push(
+                ToastKind::Info,
+                "已取消固定到快捷访问".to_string(),
                 Instant::now(),
             );
         }
@@ -1204,8 +1306,12 @@ impl AppShell {
             (MenuAction::DownloadTo, MenuKind::FileRow { .. }) => {
                 self.pick_download_dir(window, cx);
             }
-            (MenuAction::DownloadToDownloads, MenuKind::FileRow { .. }) => {
-                self.download_to_downloads_folder(cx);
+            (MenuAction::TogglePinFolder, MenuKind::FileRow { path }) => {
+                self.toggle_pinned_remote_path(&path, cx);
+            }
+            (MenuAction::TogglePinFolder, MenuKind::Blank) => {
+                let path = self.active.remote.path.clone();
+                self.toggle_pinned_remote_path(&path, cx);
             }
             (MenuAction::CopyRemotePath, MenuKind::FileRow { path }) => {
                 self.copy_remote_path(Some(&path), cx);

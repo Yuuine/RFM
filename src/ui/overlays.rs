@@ -114,11 +114,20 @@ impl AppShell {
         let view = cx.entity();
 
         // 6 px padding top/bottom, 32 px per item, 9 px per separator.
+        let file_row_is_dir = match &menu.kind {
+            MenuKind::FileRow { path } => self
+                .active
+                .remote
+                .visible
+                .iter()
+                .any(|entry| entry.path == *path && entry.enter_path().is_some()),
+            _ => false,
+        };
         let (width, height) = match menu.kind {
             MenuKind::Pill => (200.0_f32, 85.0_f32),
             MenuKind::Profile(_) => (200.0, 149.0),
-            MenuKind::FileRow { .. } => (212.0, 181.0),
-            MenuKind::Blank => (220.0, 181.0),
+            MenuKind::FileRow { .. } => (240.0, if file_row_is_dir { 181.0 } else { 149.0 }),
+            MenuKind::Blank => (240.0, 222.0),
             MenuKind::ToolbarNew => (216.0, 74.0),
         };
         let toolbar_new = menu.kind == MenuKind::ToolbarNew;
@@ -228,8 +237,9 @@ impl AppShell {
                     .into_any_element(),
                 );
             }
-            MenuKind::FileRow { .. } => {
+            MenuKind::FileRow { path } => {
                 let selected = self.active.remote.selected_count();
+                let pinned = self.is_pinned_remote_path(path);
                 children.push(
                     menu_item_full(
                         &view,
@@ -243,20 +253,26 @@ impl AppShell {
                     )
                     .into_any_element(),
                 );
-                children.push(
-                    menu_item_full(
-                        &view,
-                        "file-download-default",
-                        MenuAction::DownloadToDownloads,
-                        "下载到「下载」文件夹",
-                        Icon::new(ExtraIcon::Download),
-                        false,
-                        selected >= 1,
-                        None,
-                    )
-                    .into_any_element(),
-                );
                 children.push(menu_separator().into_any_element());
+                if file_row_is_dir {
+                    children.push(
+                        menu_item_full(
+                            &view,
+                            "file-pin",
+                            MenuAction::TogglePinFolder,
+                            if pinned {
+                                "取消固定到快捷访问"
+                            } else {
+                                "固定到快捷访问"
+                            },
+                            Icon::new(IconName::Star),
+                            false,
+                            true,
+                            None,
+                        )
+                        .into_any_element(),
+                    );
+                }
                 children.push(
                     menu_item_full(
                         &view,
@@ -266,7 +282,7 @@ impl AppShell {
                         Icon::new(IconName::Copy),
                         false,
                         true,
-                        None,
+                        Some("Ctrl+Shift+C"),
                     )
                     .into_any_element(),
                 );
@@ -354,7 +370,7 @@ impl AppShell {
                         Icon::new(ExtraIcon::FolderUp),
                         false,
                         !self.active.remote_ui.file_dialog_pending,
-                        None,
+                        Some("Ctrl+Shift+U"),
                     )
                     .into_any_element(),
                 );
@@ -380,6 +396,25 @@ impl AppShell {
                         Icon::new(ExtraIcon::FilePlus),
                         false,
                         can_create,
+                        None,
+                    )
+                    .into_any_element(),
+                );
+                children.push(menu_separator().into_any_element());
+                let pinned_current = self.is_pinned_remote_path(&self.active.remote.path);
+                children.push(
+                    menu_item_full(
+                        &view,
+                        "blank-pin-folder",
+                        MenuAction::TogglePinFolder,
+                        if pinned_current {
+                            "取消固定当前文件夹"
+                        } else {
+                            "固定当前文件夹到快捷访问"
+                        },
+                        Icon::new(IconName::Star),
+                        false,
+                        true,
                         None,
                     )
                     .into_any_element(),

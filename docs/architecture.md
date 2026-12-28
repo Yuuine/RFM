@@ -33,7 +33,7 @@ RFM（Remote File Manager）是精简的 Windows SSH/SFTP 客户端：单窗口�
 - 配置目录 `%APPDATA%\RemoteFileManager\`：`profiles.json`、`settings.json`、`known_hosts`；原子写、`version` 字段，损坏文件备份为 `.bak`/时间戳。启动只读预检，损坏文件经用户确认后才备份重建。
 - 凭据存入 Windows 凭据管理器，服务名 `RemoteFileManager`（密码与私钥口令）；`--memory-credentials` 使用内存实现。
 - 日志 `%LOCALAPPDATA%\RemoteFileManager\logs\app.log`：2 MiB × 3 份轮转；panic 写入 `[ERROR] [panic]` 与 `crash.json` 后以退出码 101 退出，由 `--crash-guard <pid>` 看守进程显示错误页。
-- `settings.json` 持久化：隐藏文件、排序、列宽、上次下载目录、底部抽屉高度与页签（开合不持久化）、窗口几何与 `remember_window_geometry`、`last_profile_id`、更新后显示新功能（`show_whats_new`）、界面字体档位（`font_level`，5 档「小/中/大/超大/最大」，默认 2 档即「中」；`ui/font_scale.rs` 将文字与行高统一按比例缩放并同步主题基础字号）、远程列表权限列显示开关（`show_permission_column`）与权限格式（`permission_format`: `rwx`/`numeric`，数字显示四位八进制如 `0755`）。
+- `settings.json` 持久化：隐藏文件、排序、列宽、上次下载目录、底部抽屉高度与页签（开合不持久化）、窗口几何与 `remember_window_geometry`、`last_profile_id`、更新后显示新功能（`show_whats_new`）、远程快捷访问（`pinned_paths`）、界面字体档位（`font_level`，5 档「小/中/大/超大/最大」，默认 2 档即「中」；`ui/font_scale.rs` 将文字与行高统一按比例缩放并同步主题基础字号）、远程列表权限列显示开关（`show_permission_column`）与权限格式（`permission_format`: `rwx`/`numeric`，数字显示四位八进制如 `0755`）。
 
 ## 日志
 - 应用日志为原始事件行 `event=... key=value`；`AppLog::record` 同时写文件与 500 条内存缓冲（供界面日志页），`log` 仅写文件；错误只记 `kind/stage`，不记中文用户文案与凭据；`log` crate 桥接仅将 `russh`/`russh_sftp` 原始日志写入文件；`RFM_LOG=debug` 同时开启应用与第三方 DEBUG。

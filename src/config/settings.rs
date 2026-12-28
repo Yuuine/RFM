@@ -93,6 +93,28 @@ fn sanitize_window(window: Option<WindowGeometry>) -> Option<WindowGeometry> {
     window.and_then(WindowGeometry::sanitized)
 }
 
+fn sanitize_pinned_paths(paths: Vec<PinnedRemotePath>) -> Vec<PinnedRemotePath> {
+    let mut seen = std::collections::BTreeSet::new();
+    paths
+        .into_iter()
+        .filter_map(|entry| {
+            let profile_id = entry.profile_id.trim().to_string();
+            let mut path = entry.path.trim().to_string();
+            if path.len() > 1 {
+                path = path.trim_end_matches('/').to_string();
+            }
+            if profile_id.is_empty() || !path.starts_with('/') {
+                return None;
+            }
+            if seen.insert((profile_id.clone(), path.clone())) {
+                Some(PinnedRemotePath { profile_id, path })
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 fn sanitize_last_profile_id(id: Option<String>) -> Option<String> {
     id.map(|id| id.trim().to_string())
         .filter(|id| !id.is_empty())
@@ -177,6 +199,16 @@ pub struct WhatsNewEntry {
     pub published_at: String,
     /// Markdown-ish release notes from the update manifest.
     pub notes: String,
+}
+
+/// A remote directory pinned to the left sidebar's 快捷访问 section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PinnedRemotePath {
+    /// Profile that owns the remote directory.
+    pub profile_id: String,
+    /// Normalized absolute remote path.
+    pub path: String,
 }
 
 /// Display format of the remote-list permission column.
@@ -337,6 +369,8 @@ pub struct Settings {
     pub show_permission_column: bool,
     /// How permission bits are formatted in the remote list.
     pub permission_format: PermissionFormat,
+    /// Remote directories pinned to the left sidebar 快捷访问 section.
+    pub pinned_paths: Vec<PinnedRemotePath>,
     /// Last app version whose what's-new page was shown (or silently
     /// recorded on first launch); used to detect version changes.
     pub last_shown_version: Option<String>,
@@ -374,6 +408,7 @@ impl Default for Settings {
             font_level: DEFAULT_FONT_LEVEL,
             show_permission_column: true,
             permission_format: PermissionFormat::default(),
+            pinned_paths: Vec::new(),
             last_shown_version: None,
             pending_whats_new: None,
             sort: SortPreference::default(),
@@ -477,6 +512,7 @@ impl SettingsStore {
                 }
                 settings.last_profile_id = sanitize_last_profile_id(settings.last_profile_id);
                 settings.font_level = clamp_font_level(settings.font_level);
+                settings.pinned_paths = sanitize_pinned_paths(settings.pinned_paths);
                 settings.last_shown_version = settings
                     .last_shown_version
                     .take()
@@ -564,6 +600,7 @@ impl SettingsStore {
             next.window = None;
         }
         next.last_profile_id = sanitize_last_profile_id(next.last_profile_id);
+        next.pinned_paths = sanitize_pinned_paths(next.pinned_paths);
         let bytes = serde_json::to_vec_pretty(&next)
             .map_err(|error| SettingsError::Serialize(error.to_string()))?;
         write_atomic(&self.path, &bytes).map_err(|source| SettingsError::Io {
@@ -697,6 +734,7 @@ mod tests {
         assert_eq!(settings.font_level, DEFAULT_FONT_LEVEL);
         assert!(settings.show_permission_column);
         assert_eq!(settings.permission_format, PermissionFormat::Rwx);
+        assert!(settings.pinned_paths.is_empty());
         assert_eq!(settings.last_shown_version, None);
         assert_eq!(settings.pending_whats_new, None);
         assert_eq!(settings.sort, SortPreference::default());
@@ -721,6 +759,10 @@ mod tests {
                 settings.font_level = 4;
                 settings.show_permission_column = false;
                 settings.permission_format = PermissionFormat::Numeric;
+                settings.pinned_paths = vec![PinnedRemotePath {
+                    profile_id: "p1".to_string(),
+                    path: "/home/user/project".to_string(),
+                }];
                 settings.last_shown_version = Some("0.1.1".to_string());
                 settings.pending_whats_new = Some(super::WhatsNewEntry {
                     version: "0.2.0".to_string(),
@@ -745,6 +787,7 @@ mod tests {
             store.settings().permission_format,
             PermissionFormat::Numeric
         );
+        assert_eq!(store.settings().pinned_paths.len(), 1);
         assert_eq!(
             store.settings().last_shown_version.as_deref(),
             Some("0.1.1")
@@ -1055,6 +1098,30 @@ mod tests {
             }
             .sanitized()
             .is_none()
+        );
+    }
+    #[test]
+    fn pinned_paths_are_normalized_and_deduplicated() {
+        let dir = TempDir::new("pins");
+        fs::write(
+            dir.path(),
+            br#"{"version":1,"pinned_paths":[{"profile_id":"p1","path":" /home/user/project/ "},{"profile_id":"p1","path":"/home/user/project"},{"profile_id":"","path":"/a"},{"profile_id":"p2","path":"relative"},{"profile_id":"p2","path":"/"}]}"#,
+        )
+        .unwrap();
+        let (store, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        assert_eq!(
+            store.settings().pinned_paths,
+            vec![
+                PinnedRemotePath {
+                    profile_id: "p1".to_string(),
+                    path: "/home/user/project".to_string(),
+                },
+                PinnedRemotePath {
+                    profile_id: "p2".to_string(),
+                    path: "/".to_string(),
+                },
+            ]
         );
     }
 }

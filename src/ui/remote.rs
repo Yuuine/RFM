@@ -1477,42 +1477,6 @@ impl AppShell {
         );
     }
 
-    pub(crate) fn download_to_downloads_folder(&mut self, cx: &mut Context<Self>) {
-        let paths: Vec<String> = self
-            .active
-            .remote
-            .selected_entries()
-            .into_iter()
-            .map(|entry| entry.path)
-            .collect();
-        if paths.is_empty() {
-            return;
-        }
-        let downloads = std::env::var_os("USERPROFILE")
-            .map(PathBuf::from)
-            .map(|home| home.join("Downloads"))
-            .filter(|path| path.is_dir());
-        match downloads {
-            Some(dir) => {
-                let dir_text = dir.display().to_string();
-                let _ = self
-                    .settings
-                    .update(|settings| settings.last_download_dir = Some(dir_text));
-                if matches!(self.active.ui.screen, Screen::Remote(_)) {
-                    self.active.transfer.enqueue_downloads(paths, dir);
-                }
-            }
-            None => {
-                self.toasts.push(
-                    ToastKind::Warning,
-                    "无法找到「下载」文件夹，请使用「下载到…」".to_string(),
-                    Instant::now(),
-                );
-            }
-        }
-        cx.notify();
-    }
-
     pub(crate) fn copy_remote_path(&mut self, fallback_path: Option<&str>, cx: &mut Context<Self>) {
         let mut paths: Vec<String> = self
             .active
@@ -1698,6 +1662,14 @@ impl AppShell {
             }
             "n" if ctrl_shift => {
                 self.start_new_folder(window, cx);
+                true
+            }
+            "c" if ctrl_shift => {
+                self.copy_remote_path(None, cx);
+                true
+            }
+            "u" if ctrl_shift => {
+                self.on_remote_toolbar(RemoteToolbarAction::UploadFolder, window, cx);
                 true
             }
             "u" if ctrl => {
@@ -2124,6 +2096,7 @@ fn nav_button(
     id: &'static str,
     icon: IconName,
     enabled: bool,
+    tooltip: &'static str,
     action: NavAction,
 ) -> Stateful<Div> {
     let base = div()
@@ -2148,6 +2121,7 @@ fn nav_button(
                 });
             })
             .child(Icon::new(icon).size(px(16.)).text_color(rgb(TEXT)))
+            .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
     } else {
         base.child(Icon::new(icon).size(px(16.)).text_color(rgb(TEXT_DISABLED)))
     }
@@ -2346,6 +2320,7 @@ impl AppShell {
                     "remote-nav-back",
                     IconName::ArrowLeft,
                     !reconnecting && self.active.remote.can_back(),
+                    "后退 (Alt+← / Backspace)",
                     NavAction::Back,
                 ))
                 .child(nav_button(
@@ -2353,6 +2328,7 @@ impl AppShell {
                     "remote-nav-forward",
                     IconName::ArrowRight,
                     !reconnecting && self.active.remote.can_forward(),
+                    "前进 (Alt+→)",
                     NavAction::Forward,
                 ))
                 .child(nav_button(
@@ -2360,6 +2336,7 @@ impl AppShell {
                     "remote-nav-up",
                     IconName::ArrowUp,
                     !reconnecting && self.active.remote.can_up(),
+                    "上一级 (Alt+↑)",
                     NavAction::Up,
                 ))
                 .child(nav_button(
@@ -2367,6 +2344,7 @@ impl AppShell {
                     "remote-nav-refresh",
                     IconName::RefreshCw,
                     !reconnecting,
+                    "刷新 (F5)",
                     NavAction::Refresh,
                 ));
 
@@ -2645,6 +2623,50 @@ impl AppShell {
         } else {
             self.active.remote.is_root()
         };
+        let pinned_paths: Vec<String> = self
+            .settings
+            .settings()
+            .pinned_paths
+            .iter()
+            .filter(|entry| entry.profile_id == session.profile_id.as_str())
+            .map(|entry| entry.path.clone())
+            .collect();
+        let mut sidebar_nav = v_flex()
+            .mt(px(6.))
+            .child(sidebar_row(
+                view.clone(),
+                "remote-nav-home",
+                Icon::new(ExtraIcon::House),
+                "主目录".into(),
+                home_selected,
+                home_target,
+            ))
+            .child(sidebar_row(
+                view.clone(),
+                "remote-nav-root",
+                Icon::new(IconName::HardDrive),
+                "根目录 /".into(),
+                root_selected,
+                "/".to_string(),
+            ));
+        if !pinned_paths.is_empty() {
+            sidebar_nav = sidebar_nav
+                .child(div().mx(px(16.)).my(px(10.)).h(px(1.)).bg(rgb(DIVIDER)))
+                .child(
+                    div()
+                        .pl(px(18.))
+                        .pb(px(4.))
+                        .text_size(font_px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(TEXT_MUTED))
+                        .child("快捷访问"),
+                );
+            for (index, path) in pinned_paths.into_iter().enumerate() {
+                let selected = effective_path == path;
+                sidebar_nav =
+                    sidebar_nav.child(sidebar_pinned_row(view.clone(), index, path, selected));
+            }
+        }
         let sidebar = v_flex()
             .w(px(NAV_WIDTH))
             .h_full()
@@ -2684,26 +2706,7 @@ impl AppShell {
                         )
                     }),
             )
-            .child(
-                v_flex()
-                    .mt(px(6.))
-                    .child(sidebar_row(
-                        view.clone(),
-                        "remote-nav-home",
-                        Icon::new(ExtraIcon::House),
-                        "主目录",
-                        home_selected,
-                        home_target,
-                    ))
-                    .child(sidebar_row(
-                        view.clone(),
-                        "remote-nav-root",
-                        Icon::new(IconName::HardDrive),
-                        "根目录 /",
-                        root_selected,
-                        "/".to_string(),
-                    )),
-            );
+            .child(sidebar_nav);
 
         // ---- main area ------------------------------------------------------
         let mut main = v_flex()
@@ -2956,7 +2959,7 @@ impl AppShell {
                         view.clone(),
                         "toolbar-upload-folder",
                         ToolbarGlyph::UploadFolder,
-                        "上传文件夹",
+                        "上传文件夹 (Ctrl+Shift+U)",
                         RemoteToolbarAction::UploadFolder,
                         !uploading && !reconnecting,
                         false,
@@ -3615,7 +3618,7 @@ fn sidebar_row(
     view: Entity<AppShell>,
     id: &'static str,
     icon: Icon,
-    label: &'static str,
+    label: SharedString,
     selected: bool,
     target: String,
 ) -> Stateful<Div> {
@@ -3658,6 +3661,97 @@ fn sidebar_row(
         let target = target.clone();
         view.update(cx, |this, cx| this.remote_navigate_to(&target, window, cx));
     })
+}
+
+fn sidebar_pinned_row(
+    view: Entity<AppShell>,
+    index: usize,
+    path: String,
+    selected: bool,
+) -> Stateful<Div> {
+    let view_open = view.clone();
+    let view_remove = view.clone();
+    let target = path.clone();
+    let remove_path = path.clone();
+    let tooltip_path = path.clone();
+    let label = if path == "/" {
+        "/".to_string()
+    } else {
+        path.rsplit('/')
+            .find(|part| !part.is_empty())
+            .unwrap_or(path.as_str())
+            .to_string()
+    };
+    h_flex()
+        .id(format!("remote-pin-{index}"))
+        .relative()
+        .mx(px(8.))
+        .h(px(36.))
+        .pl(px(12.))
+        .pr(px(4.))
+        .gap(px(10.))
+        .items_center()
+        .rounded(px(10.))
+        .occlude()
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(0xEAF2FB)))
+        .when(selected, |el| el.bg(rgb(PRIMARY_SOFT)))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .child(
+            Icon::new(ExtraIcon::Folder)
+                .size(px(16.))
+                .flex_shrink_0()
+                .text_color(rgb(if selected { PRIMARY } else { TEXT_SECONDARY })),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(font_px(13.5))
+                .font_weight(if selected {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(rgb(if selected { PRIMARY } else { TEXT }))
+                .whitespace_nowrap()
+                .truncate()
+                .child(label),
+        )
+        .child(
+            div()
+                .id(format!("remote-pin-remove-{index}"))
+                .size(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .rounded(px(7.))
+                .occlude()
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(DANGER_BG)))
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    view_remove.update(cx, |this, cx| {
+                        this.remove_pinned_remote_path(&remove_path, cx);
+                    });
+                })
+                .child(
+                    Icon::new(ExtraIcon::X)
+                        .size(px(12.))
+                        .text_color(rgb(TEXT_SECONDARY)),
+                ),
+        )
+        .on_click(move |_, window, cx| {
+            view_open.update(cx, |this, cx| {
+                this.remote_navigate_to(&target, window, cx);
+            });
+        })
+        .tooltip(move |window, cx| Tooltip::new(tooltip_path.clone()).build(window, cx))
 }
 
 struct InlineRowEdit {
