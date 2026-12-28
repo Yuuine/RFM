@@ -2383,6 +2383,8 @@ impl AppShell {
                     .border_color(rgb(if error { DANGER } else { PRIMARY }))
                     .text_color(rgb(TEXT))
                     .text_size(font_px(13.))
+                    // Avoid the 1.25rem default clipping YaHei UI underscores.
+                    .line_height(font_px(20.))
                     .prefix(
                         Icon::new(ExtraIcon::House)
                             .size(px(16.))
@@ -2529,6 +2531,7 @@ impl AppShell {
                         .border_color(rgb(BORDER))
                         .text_color(rgb(TEXT))
                         .text_size(font_px(13.))
+                        .line_height(font_px(20.))
                         .cleanable(true)
                         .prefix(
                             Icon::new(IconName::Search)
@@ -3941,6 +3944,7 @@ fn build_file_row(
             .border_color(rgb(if edit.error { DANGER } else { PRIMARY }))
             .text_color(rgb(TEXT))
             .text_size(font_px(13.))
+            .line_height(font_px(19.))
             .disabled(edit.pending);
         let input = Styled::h(input, px(24.));
         name_cell = name_cell.child(

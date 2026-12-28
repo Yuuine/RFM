@@ -1171,6 +1171,10 @@ fn dialog_input_el(
         .border_color(rgb(if error { DANGER } else { INPUT_BORDER }))
         .text_color(rgb(TEXT))
         .text_size(font_px(14.))
+        // gpui-component's Input defaults to a 1.25rem line box; Microsoft
+        // YaHei UI's line metrics/underscore extend past it and get clipped at
+        // certain fractional window heights. Give the single-line box ~1.57em.
+        .line_height(font_px(22.))
         .disabled(disabled);
     let mut input = Styled::h(input, px(36.));
     if let Some(suffix) = suffix {
