@@ -77,6 +77,7 @@ $catalog = [ordered]@{
             'remote-delete-confirm',
             'remote-file-menu',
             'remote-blank-menu',
+            'paste-confirm',
             'new-menu',
             'remote-rename'
         )

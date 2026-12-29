@@ -253,6 +253,10 @@ pub(crate) enum MenuAction {
     UploadFile,
     /// Remote list blank area: upload a folder.
     UploadFolder,
+    /// Remote list blank area: paste files/folders from the Windows clipboard.
+    PasteFromClipboard,
+    /// Remote folder row: paste clipboard files into the right-clicked folder.
+    PasteToFolder,
     /// Remote list blank area / toolbar `新建 ▾`: create a new folder.
     NewFolder,
     /// Toolbar `新建 ▾` / blank area: create a new empty file.
@@ -1519,6 +1523,12 @@ impl AppShell {
             (MenuAction::UploadFolder, MenuKind::Blank) => {
                 self.on_remote_toolbar(RemoteToolbarAction::UploadFolder, window, cx);
             }
+            (MenuAction::PasteFromClipboard, MenuKind::Blank) => {
+                self.paste_from_clipboard(None, window, cx);
+            }
+            (MenuAction::PasteToFolder, MenuKind::FileRow { path }) => {
+                self.paste_from_clipboard(Some(path), window, cx);
+            }
             (MenuAction::NewFolder, MenuKind::Blank | MenuKind::ToolbarNew) => {
                 self.start_new_folder(window, cx);
             }
@@ -1691,6 +1701,10 @@ impl AppShell {
         }
         if self.active.remote_delete.is_some() {
             self.cancel_remote_delete(window, cx);
+            return;
+        }
+        if self.active.paste_confirm.is_some() {
+            self.cancel_paste(window, cx);
             return;
         }
         if self.active.dialog.is_some() {
@@ -1869,6 +1883,27 @@ impl AppShell {
                 self.apply_connected_scenario(window, cx);
                 self.active.remote.clear_selection();
                 self.open_blank_menu(px(420.), px(400.), window, cx);
+            }
+            AutomationScenario::PasteConfirm => {
+                self.apply_connected_scenario(window, cx);
+                self.active.paste_confirm = Some(crate::ui::clipboard::PasteConfirm {
+                    items: vec![
+                        crate::ui::clipboard::PasteItem {
+                            path: std::path::PathBuf::from(r"C:\Users\user\Documents\report.pdf"),
+                            is_dir: false,
+                        },
+                        crate::ui::clipboard::PasteItem {
+                            path: std::path::PathBuf::from(r"C:\Users\user\Pictures\photos"),
+                            is_dir: true,
+                        },
+                        crate::ui::clipboard::PasteItem {
+                            path: std::path::PathBuf::from(r"C:\Users\user\Desktop"),
+                            is_dir: true,
+                        },
+                    ],
+                    remote_dir: self.active.remote.path.clone(),
+                });
+                self.active.paste_focus_pending = true;
             }
             AutomationScenario::NewMenu => {
                 self.apply_connected_scenario(window, cx);
@@ -2185,6 +2220,9 @@ impl Render for AppShell {
             overlays.push(layer);
         }
         if let Some(layer) = self.render_remote_delete_confirm(window, cx) {
+            overlays.push(layer);
+        }
+        if let Some(layer) = self.render_paste_confirm(window, cx) {
             overlays.push(layer);
         }
         if let Some(layer) = self.render_disconnect_confirm(window, cx) {

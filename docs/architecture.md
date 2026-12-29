@@ -17,7 +17,7 @@ RFM（Remote File Manager）是精简的 Windows SSH/SFTP 客户端：单窗口�
 - `src/sftp/`：远程目录与文件操作（ListDir / CreateFolder / CreateFile / Rename / Delete）
 - `src/transfer/`：每标签传输队列、上传下载 pipeline、`.rfmpart` 续传、冲突/重试、速度聚合
 - `src/update/`：应用内更新（`latest.json` 解析/版本比较、WinHTTP 下载、SHA-256 校验、Inno 安装版检测与 `runas` 启动安装器；绿色版跳转 Releases）
-- `src/ui/`：GPUI 视图与交互（`tabs` 多标签/标题栏、`remote` 远程视图、`files` 浏览状态、`home`、`connect_dialog`、`hostkey`、`log_console` 状态栏与抽屉、`settings` 设置标签、`whats_new` 新功能标签页、`overlays` 菜单/确认、`recovery`/`crash` 恢复与错误页）；`src/ui/components/` 为内部组件层（`button`、`switch`、`modal`、`segmented`、`badge`、`icon_tile`、`card`），统一复用控件样式；`ui/widgets.rs` 只保留 `spinning_icon` / 图标 / checkbox / radio / dot 等底层原语并兼容 re-export 组件；颜色/尺寸走 `ui/palette.rs` token，新页面优先复用组件，不重复拼写控件样式。
+- `src/ui/`：GPUI 视图与交互（`tabs` 多标签/标题栏、`remote` 远程视图、`files` 浏览状态、`home`、`connect_dialog`、`hostkey`、`clipboard` 剪贴板文件粘贴上传确认、`log_console` 状态栏与抽屉、`settings` 设置标签、`whats_new` 新功能标签页、`overlays` 菜单/确认、`recovery`/`crash` 恢复与错误页）；`src/ui/components/` 为内部组件层（`button`、`switch`、`modal`、`segmented`、`badge`、`icon_tile`、`card`），统一复用控件样式；`ui/widgets.rs` 只保留 `spinning_icon` / 图标 / checkbox / radio / dot 等底层原语并兼容 re-export 组件；颜色/尺寸走 `ui/palette.rs` token，新页面优先复用组件，不重复拼写控件样式。
 - `src/logging.rs`、`src/crash_guard.rs`：日志、轮转、panic 钩子、看守进程 `--crash-guard`
 - `src/assets.rs`、`src/icons/`、`src/ui/file_icons.rs`、`assets/app-icon.*`、`build.rs`：内嵌图标资源（工具栏 Tabler/Bootstrap 双色图标；远程文件与分类文件夹 Material Icon Theme 按颜色拆层还原多色；普通文件夹使用 Microsoft Fluent Emoji 传统黄色打开文件夹双层图标）
 - `themes/rfm-light.json`：RFM Light 主题与设计 token
@@ -27,6 +27,7 @@ RFM（Remote File Manager）是精简的 Windows SSH/SFTP 客户端：单窗口�
 - **后台 `rfm-ssh` 线程**（单 tokio 运行时）：每标签一个 `SshService` worker + 一个 `FsService` worker + 一个 `TransferService` worker；`sftp`/`transfer` 不新建线程或运行时。
 - **命令/事件**：UI → 后台为非阻塞 `Command`，后台 → UI 为 `Event`；UI 每 25 ms 遍历所有标签 `try_recv_event` 并折叠状态。请求带 `request_id`，UI 丢弃过期结果；主机指纹/冲突等用户决策用同一 id 回复；后台标签事件不抢焦点。
 - **传输通道**：每个标签的 `TransferService` 通过 `SshService::open_transfer_sftp` 在已认证连接上额外打开一条 SFTP 通道，包装为 `RawSftpSession`，与控制浏览的会话隔离；断线随连接关闭，重连后按 `.rfmpart` 续传。
+- **剪贴板上传**：`Ctrl+V`/工具栏/右键菜单读取 Windows 剪贴板 `CF_HDROP`（GPUI `ClipboardEntry::ExternalPaths`）中的本地文件与文件夹，经确认弹窗后复用 `TransferService::enqueue_uploads` 上传到当前或指定远程目录。
 - **短阻塞任务**：私钥解密用 `spawn_blocking`；`rfd` 对话框在独立后台线程执行，结果经 channel 回到发起标签。
 
 ## 数据与配置

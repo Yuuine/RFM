@@ -269,6 +269,9 @@ pub(crate) struct TabSlot {
     /// Confirmation shown before disconnecting a tab with active transfers.
     pub(crate) disconnect_confirm: Option<crate::app::DisconnectConfirm>,
     pub(crate) disconnect_focus_pending: bool,
+    /// Pending confirmation for uploading clipboard files/folders.
+    pub(crate) paste_confirm: Option<crate::ui::clipboard::PasteConfirm>,
+    pub(crate) paste_focus_pending: bool,
     /// Saved directory/history to apply when this restored tab connects.
     pub(crate) restored_remote: Option<RestoredRemoteLocation>,
     /// When a restored directory fails its first listing, fall back once to
@@ -338,6 +341,8 @@ impl TabSlot {
             reconnect_target: None,
             disconnect_confirm: None,
             disconnect_focus_pending: false,
+            paste_confirm: None,
+            paste_focus_pending: false,
             restored_remote: None,
             restore_fallback_home: None,
         }
@@ -599,6 +604,8 @@ impl AppShell {
         self.active.delete_focus_pending = false;
         self.active.disconnect_confirm = None;
         self.active.disconnect_focus_pending = false;
+        self.active.paste_confirm = None;
+        self.active.paste_focus_pending = false;
         if self.active.dialog.take().is_some() {
             self.active.dialog_subscriptions.clear();
             self.active.dialog_focus_pending = false;

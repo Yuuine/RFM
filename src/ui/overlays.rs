@@ -126,8 +126,8 @@ impl AppShell {
         let (width, height) = match menu.kind {
             MenuKind::Pill => (200.0_f32, 85.0_f32),
             MenuKind::Profile(_) => (200.0, 149.0),
-            MenuKind::FileRow { .. } => (240.0, if file_row_is_dir { 181.0 } else { 149.0 }),
-            MenuKind::Blank => (240.0, 222.0),
+            MenuKind::FileRow { .. } => (240.0, if file_row_is_dir { 213.0 } else { 149.0 }),
+            MenuKind::Blank => (240.0, 286.0),
             MenuKind::ToolbarNew => (216.0, 74.0),
         };
         let toolbar_new = menu.kind == MenuKind::ToolbarNew;
@@ -258,6 +258,19 @@ impl AppShell {
                     children.push(
                         menu_item_full(
                             &view,
+                            "file-paste-folder",
+                            MenuAction::PasteToFolder,
+                            "粘贴到此文件夹",
+                            crate::assets::paste_icon(TEXT),
+                            false,
+                            !self.active.remote_ui.file_dialog_pending,
+                            None,
+                        )
+                        .into_any_element(),
+                    );
+                    children.push(
+                        menu_item_full(
+                            &view,
                             "file-pin",
                             MenuAction::TogglePinFolder,
                             if pinned {
@@ -371,6 +384,19 @@ impl AppShell {
                         false,
                         !self.active.remote_ui.file_dialog_pending,
                         Some("Ctrl+Shift+U"),
+                    )
+                    .into_any_element(),
+                );
+                children.push(
+                    menu_item_full(
+                        &view,
+                        "blank-paste",
+                        MenuAction::PasteFromClipboard,
+                        "粘贴",
+                        crate::assets::paste_icon(TEXT),
+                        false,
+                        !self.active.remote_ui.file_dialog_pending,
+                        Some("Ctrl+V"),
                     )
                     .into_any_element(),
                 );

@@ -55,6 +55,7 @@ const SCROLLBAR_MIN_THUMB: f32 = 28.0;
 pub(crate) enum RemoteToolbarAction {
     UploadFile,
     UploadFolder,
+    Paste,
     Download,
     Rename,
     Delete,
@@ -229,6 +230,8 @@ impl AppShell {
         self.active.remote_ui.mark_loading_finished();
         self.active.remote_ui.focus_root_pending = true;
         self.active.remote_delete = None;
+        self.active.paste_confirm = None;
+        self.active.paste_focus_pending = false;
 
         if let Some(active) = self.active.ssh.active_sftp() {
             self.active.fs.attach(active);
@@ -247,6 +250,8 @@ impl AppShell {
         self.active.restored_remote = None;
         self.active.restore_fallback_home = None;
         self.active.remote_delete = None;
+        self.active.paste_confirm = None;
+        self.active.paste_focus_pending = false;
         self.active.remote.pending_list = None;
         self.active.remote.loading = false;
         self.active.remote.inline_edit = None;
@@ -273,6 +278,8 @@ impl AppShell {
         self.active.delete_confirm = None;
         self.active.delete_focus_pending = false;
         self.active.remote_delete = None;
+        self.active.paste_confirm = None;
+        self.active.paste_focus_pending = false;
         self.active.remote_ui.close_inline_input();
         self.active.remote.inline_edit = None;
         self.active.remote.pending_new_folder = None;
@@ -1295,6 +1302,7 @@ impl AppShell {
         match action {
             RemoteToolbarAction::UploadFile => self.pick_upload_files(window, cx),
             RemoteToolbarAction::UploadFolder => self.pick_upload_folder(window, cx),
+            RemoteToolbarAction::Paste => self.paste_from_clipboard(None, window, cx),
             RemoteToolbarAction::Download => self.pick_download_dir(window, cx),
             RemoteToolbarAction::Rename => self.begin_rename_selected(window, cx),
             RemoteToolbarAction::Delete => self.request_delete_selected(window, cx),
@@ -1604,6 +1612,7 @@ impl AppShell {
             || self.active.ui.host_key.is_some()
             || self.active.delete_confirm.is_some()
             || self.active.remote_delete.is_some()
+            || self.active.paste_confirm.is_some()
         {
             return false;
         }
@@ -1703,6 +1712,10 @@ impl AppShell {
             }
             "d" if ctrl => {
                 self.on_remote_toolbar(RemoteToolbarAction::Download, window, cx);
+                true
+            }
+            "v" if ctrl => {
+                self.paste_from_clipboard(None, window, cx);
                 true
             }
             _ => false,
@@ -3060,6 +3073,15 @@ impl AppShell {
                         ToolbarGlyph::UploadFolder,
                         "上传文件夹 (Ctrl+Shift+U)",
                         RemoteToolbarAction::UploadFolder,
+                        !uploading && !reconnecting,
+                        false,
+                    ))
+                    .child(toolbar_icon_button(
+                        view.clone(),
+                        "toolbar-paste",
+                        ToolbarGlyph::Paste,
+                        "粘贴 (Ctrl+V)",
+                        RemoteToolbarAction::Paste,
                         !uploading && !reconnecting,
                         false,
                     ))

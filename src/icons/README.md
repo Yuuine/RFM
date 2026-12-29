@@ -22,6 +22,7 @@ GPUI SVG 单色着色与 RFM 的双色工具栏风格，仅把颜色替换为 `{
 | `toolbar-download.svg` | `download` (outline) | Tabler Icons | https://github.com/tabler/tabler-icons/blob/main/icons/outline/download.svg | MIT | `{main}` 托盘，`{accent}` 箭头 |
 | `toolbar-rename.svg` | `pencil` (outline) | Tabler Icons | https://github.com/tabler/tabler-icons/blob/main/icons/outline/pencil.svg | MIT | `{main}` 笔身，`{accent}` 笔帽线 |
 | `toolbar-delete.svg` | `trash` (outline) | Tabler Icons | https://github.com/tabler/tabler-icons/blob/main/icons/outline/trash.svg | MIT | `{main}` 桶身/盖/提手，`{accent}` 两条内线 |
+| `toolbar-paste.svg` | `clipboard` | Bootstrap Icons | https://icons.getbootstrap.com/icons/clipboard/ | MIT | `{main}` 夹板外框，`{accent}` 顶部夹子 |
 | `plus-circle.svg` | `plus-circle` | Bootstrap Icons | https://icons.getbootstrap.com/icons/plus-circle/ | MIT | 单色 |
 | `chevron-down.svg` | `chevron-down` | Bootstrap Icons | https://icons.getbootstrap.com/icons/chevron-down/ | MIT | 单色 |
 | `menu-new-folder.svg` | `folder-plus` | Bootstrap Icons | https://icons.getbootstrap.com/icons/folder-plus/ | MIT | `{main}` 文件夹，`{accent}` 加号 |

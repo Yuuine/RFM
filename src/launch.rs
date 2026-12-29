@@ -135,6 +135,8 @@ pub enum AutomationScenario {
     RemoteFileMenu,
     /// Connected remote view with the blank-area context menu open.
     RemoteBlankMenu,
+    /// Connected remote view with the clipboard-paste confirmation open.
+    PasteConfirm,
     /// Connected remote view with the toolbar's `新建 ▾` dropdown open.
     NewMenu,
     /// Connected remote view with the global settings dialog open.
@@ -169,7 +171,7 @@ pub enum AutomationScenario {
 
 impl AutomationScenario {
     /// Every accepted scenario name, in help-text order.
-    pub const NAMES: [&'static str; 28] = [
+    pub const NAMES: [&'static str; 29] = [
         "dialog-password",
         "dialog-privatekey",
         "dialog-errors",
@@ -183,6 +185,7 @@ impl AutomationScenario {
         "remote-delete-confirm",
         "remote-file-menu",
         "remote-blank-menu",
+        "paste-confirm",
         "new-menu",
         "settings",
         "font-picker",
@@ -216,6 +219,7 @@ impl AutomationScenario {
             "remote-delete-confirm" => Some(Self::RemoteDeleteConfirm),
             "remote-file-menu" => Some(Self::RemoteFileMenu),
             "remote-blank-menu" => Some(Self::RemoteBlankMenu),
+            "paste-confirm" => Some(Self::PasteConfirm),
             "new-menu" => Some(Self::NewMenu),
             "settings" => Some(Self::Settings),
             "font-picker" => Some(Self::FontPicker),
@@ -252,6 +256,7 @@ impl AutomationScenario {
             Self::RemoteDeleteConfirm => "remote-delete-confirm",
             Self::RemoteFileMenu => "remote-file-menu",
             Self::RemoteBlankMenu => "remote-blank-menu",
+            Self::PasteConfirm => "paste-confirm",
             Self::NewMenu => "new-menu",
             Self::Settings => "settings",
             Self::FontPicker => "font-picker",
@@ -312,7 +317,7 @@ mod tests {
             let scenario = AutomationScenario::parse(name).expect(name);
             assert_eq!(scenario.key(), name);
         }
-        assert_eq!(AutomationScenario::NAMES.len(), 28);
+        assert_eq!(AutomationScenario::NAMES.len(), 29);
         assert!(AutomationScenario::parse("nope").is_none());
         assert!(AutomationScenario::parse("").is_none());
     }
