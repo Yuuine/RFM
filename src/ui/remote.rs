@@ -28,7 +28,7 @@ use crate::ssh::ConnectionState;
 use crate::ui::files::{
     Column, CrumbKind, InlineEdit, InlineEditKind, ListOutcome, MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH,
     RemoteBrowser, breadcrumbs, display_name, format_entry_mode, format_entry_modified,
-    format_entry_size,
+    format_entry_size, layout_breadcrumbs,
 };
 use crate::ui::font_scale::font_px;
 use crate::ui::home::click_position;
@@ -49,6 +49,48 @@ const SCROLLBAR_THUMB_WIDTH: f32 = 6.0;
 const SCROLLBAR_THUMB_WIDTH_ACTIVE: f32 = 8.0;
 /// Minimum thumb height so it stays easy to grab on very long lists.
 const SCROLLBAR_MIN_THUMB: f32 = 28.0;
+
+/// Horizontal metrics of the remote top bar used to budget the breadcrumb
+/// path bar (logical pixels).
+const TOP_BAR_H_PADDING: f32 = 12.0 + 8.0;
+const TOP_BAR_NAV_WIDTH: f32 = 4.0 * 34.0;
+const TOP_BAR_FILTER_SLOT: f32 = 10.0 + 196.0;
+const TOP_BAR_PILL_MARGIN: f32 = 10.0;
+/// Pill contents: px 12 × 2 + dot 7 + gaps 7 × 2 + chevron 14 + border 1 × 2.
+const TOP_BAR_PILL_CHROME: f32 = 61.0;
+const PATH_BAR_MARGIN_LEFT: f32 = 10.0;
+/// Path bar horizontal chrome: pl 4 + pr 4 + 1 px border on each side.
+const PATH_BAR_CHROME: f32 = 10.0;
+
+fn measure_text_width(window: &Window, font: &Font, text: &str, size: Pixels) -> f32 {
+    let run = TextRun {
+        len: text.len(),
+        font: font.clone(),
+        ..Default::default()
+    };
+    f32::from(
+        window
+            .text_system()
+            .layout_line(text, size, &[run], None)
+            .width,
+    )
+}
+
+/// Inner content width of the remote path bar after subtracting the fixed
+/// navigation buttons, filter slot, connection pill and bar chrome.
+fn path_bar_content_width(window: &Window, ui_font: &Font, pill_label: &str) -> f32 {
+    let viewport = f32::from(window.viewport_size().width);
+    let pill = TOP_BAR_PILL_CHROME + measure_text_width(window, ui_font, pill_label, font_px(13.));
+    (viewport
+        - TOP_BAR_H_PADDING
+        - TOP_BAR_NAV_WIDTH
+        - PATH_BAR_MARGIN_LEFT
+        - TOP_BAR_FILTER_SLOT
+        - TOP_BAR_PILL_MARGIN
+        - pill
+        - PATH_BAR_CHROME)
+        .max(0.0)
+}
 
 /// Which toolbar button was clicked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2336,7 +2378,11 @@ pub(crate) fn match_count(browser: &RemoteBrowser) -> String {
 impl AppShell {
     /// Remote top bar (design 02, 48 px, #F3F3F3): navigation buttons, the
     /// breadcrumb / path-input bar, the filter box and the connection pill.
-    pub(crate) fn render_remote_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_remote_top_bar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let mut bar = h_flex()
             .id("remote-top-bar")
             .w_full()
@@ -2350,6 +2396,15 @@ impl AppShell {
         if let Screen::Remote(session) = &self.active.ui.screen {
             let reconnecting = self.active.ui.reconnect.is_some();
             let view = cx.entity();
+            let disconnecting = self.active.ui.state == ConnectionState::Disconnecting;
+            let (dot_color, pill_label) = if disconnecting {
+                (TEXT_DISABLED, "正在断开…".to_string())
+            } else if reconnecting {
+                (WARNING, "重连中…".to_string())
+            } else {
+                (SUCCESS, format!("已连接 · {}", session.display_name))
+            };
+            let ui_font = font(cx.theme().font_family.clone());
             let nav = h_flex()
                 .items_center()
                 .flex_shrink_0()
@@ -2421,9 +2476,50 @@ impl AppShell {
                 let bar_view = view.clone();
                 let crumbs = breadcrumbs(&self.active.remote.path, &self.active.remote.home_dir);
                 let home_path = self.active.remote.home_dir.clone();
+                let path_width = path_bar_content_width(window, &ui_font, &pill_label);
+                let layout = layout_breadcrumbs(&crumbs, path_width, |label| {
+                    measure_text_width(window, &ui_font, label, font_px(13.5))
+                });
                 let mut children: Vec<AnyElement> = Vec::new();
-                for (index, crumb) in crumbs.iter().enumerate() {
-                    if index > 0 {
+                if layout.ellipsis {
+                    let tip = self.active.remote.path.clone();
+                    let view_edit = view.clone();
+                    children.push(
+                        h_flex()
+                            .id("remote-crumb-ellipsis")
+                            .h(px(26.))
+                            .px(px(8.))
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(8.))
+                            .occlude()
+                            .when(!reconnecting, |el| {
+                                el.cursor_pointer()
+                                    .hover(|s| s.bg(rgb(0xEAF2FB)))
+                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                        window.prevent_default()
+                                    })
+                                    .on_click(move |_, window, cx| {
+                                        view_edit.update(cx, |this, cx| {
+                                            this.begin_path_edit(window, cx)
+                                        });
+                                    })
+                            })
+                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                            .child(
+                                div()
+                                    .text_size(font_px(13.5))
+                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .child("…"),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                let visible = &crumbs[layout.start..];
+                let total = crumbs.len();
+                for (offset, crumb) in visible.iter().enumerate() {
+                    let index = layout.start + offset;
+                    if offset > 0 || layout.ellipsis {
                         children.push(
                             Icon::new(IconName::ChevronRight)
                                 .size(px(12.))
@@ -2439,7 +2535,7 @@ impl AppShell {
                         CrumbKind::Segment => None,
                     };
                     let is_home = crumb.kind == CrumbKind::Home;
-                    let is_last = index + 1 == crumbs.len();
+                    let is_last = index + 1 == total;
                     let mut seg = h_flex()
                         .id(format!("remote-crumb-{index}"))
                         .h(px(26.))
@@ -2488,7 +2584,7 @@ impl AppShell {
                         .id("remote-crumb-blank")
                         .flex_1()
                         .h_full()
-                        .min_w(px(16.))
+                        .min_w(px(0.))
                         .occlude()
                         .when(!reconnecting, |el| {
                             el.on_click(move |_, window, cx| {
@@ -2511,6 +2607,7 @@ impl AppShell {
                     .bg(rgb(WHITE))
                     .border_1()
                     .border_color(rgb(BORDER))
+                    .overflow_hidden()
                     .occlude()
                     .when(!reconnecting, |el| {
                         el.cursor_pointer()
@@ -2555,14 +2652,6 @@ impl AppShell {
                 });
             let _ = view_filter;
 
-            let disconnecting = self.active.ui.state == ConnectionState::Disconnecting;
-            let (dot_color, pill_label) = if disconnecting {
-                (TEXT_DISABLED, "正在断开…".to_string())
-            } else if reconnecting {
-                (WARNING, "重连中…".to_string())
-            } else {
-                (SUCCESS, format!("已连接 · {}", session.display_name))
-            };
             let view_pill = cx.entity();
             let pill = h_flex()
                 .id("remote-connection-pill")

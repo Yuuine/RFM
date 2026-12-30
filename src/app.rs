@@ -2184,7 +2184,7 @@ impl Render for AppShell {
         } else if pending_remote {
             content.push(self.render_pending_remote_page(cx).into_any_element());
         } else {
-            content.push(self.render_remote_top_bar(cx).into_any_element());
+            content.push(self.render_remote_top_bar(window, cx).into_any_element());
             content.push(self.render_remote_body(window, cx).into_any_element());
         }
 

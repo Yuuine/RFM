@@ -894,6 +894,90 @@ pub fn breadcrumbs(path: &str, home_dir: &str) -> Vec<Breadcrumb> {
     crumbs
 }
 
+/// Horizontal padding (left and right) of one breadcrumb segment.
+pub(crate) const CRUMB_PADDING_X: f32 = 8.0;
+/// Icon (16 px) plus gap (5 px) before a Home/Root crumb label.
+const CRUMB_ICON_AND_GAP: f32 = 21.0;
+/// Width of a `›` separator icon.
+const CRUMB_SEPARATOR_WIDTH: f32 = 12.0;
+/// Gap between children in the path bar (`h_flex().gap(px(2.))`).
+const CRUMB_BAR_GAP: f32 = 2.0;
+/// Minimum empty distance kept between the last visible crumb and the right
+/// content edge of the path bar.
+pub(crate) const BREADCRUMB_RIGHT_GAP: f32 = 12.0;
+
+/// Which trailing breadcrumbs remain visible after width-based truncation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BreadcrumbLayout {
+    /// Index of the first visible crumb in the original [`breadcrumbs`] list.
+    pub start: usize,
+    /// Whether a leading `…` segment is shown before `crumbs[start]`.
+    pub ellipsis: bool,
+}
+
+fn crumb_width(crumb: &Breadcrumb, measure: &impl Fn(&str) -> f32) -> f32 {
+    let icon = if crumb.kind == CrumbKind::Segment {
+        0.0
+    } else {
+        CRUMB_ICON_AND_GAP
+    };
+    CRUMB_PADDING_X * 2.0 + icon + measure(&crumb.label)
+}
+
+fn crumbs_total_width(widths: &[f32], ellipsis_width: f32, ellipsis: bool) -> f32 {
+    let count = widths.len();
+    if count == 0 {
+        return 0.0;
+    }
+    let separators = if ellipsis { count } else { count - 1 };
+    let items = count + separators + usize::from(ellipsis);
+    let labels: f32 = widths.iter().sum();
+    let ellipsis_part = if ellipsis { ellipsis_width } else { 0.0 };
+    let gaps = items.saturating_sub(1) as f32 * CRUMB_BAR_GAP;
+    labels + ellipsis_part + separators as f32 * CRUMB_SEPARATOR_WIDTH + gaps
+}
+
+/// Chooses the trailing breadcrumbs that fit in `content_width` (the path
+/// bar's inner width, before the trailing blank click area). When the full
+/// trail does not fit, the prefix is replaced by a leading `…` item and the
+/// rightmost (current directory) crumbs are kept; [`BREADCRUMB_RIGHT_GAP`] is
+/// always reserved on the right so the last crumb never touches the border.
+pub fn layout_breadcrumbs(
+    crumbs: &[Breadcrumb],
+    content_width: f32,
+    measure: impl Fn(&str) -> f32,
+) -> BreadcrumbLayout {
+    let full = BreadcrumbLayout {
+        start: 0,
+        ellipsis: false,
+    };
+    if crumbs.is_empty() {
+        return full;
+    }
+    let budget = (content_width - BREADCRUMB_RIGHT_GAP).max(0.0);
+    let widths: Vec<f32> = crumbs
+        .iter()
+        .map(|crumb| crumb_width(crumb, &measure))
+        .collect();
+    if crumbs_total_width(&widths, 0.0, false) <= budget {
+        return full;
+    }
+    let ellipsis_width = CRUMB_PADDING_X * 2.0 + measure("…");
+    let mut start = crumbs.len() - 1;
+    while start > 0 {
+        let candidate = start - 1;
+        if crumbs_total_width(&widths[candidate..], ellipsis_width, true) <= budget {
+            start = candidate;
+        } else {
+            break;
+        }
+    }
+    BreadcrumbLayout {
+        start,
+        ellipsis: true,
+    }
+}
+
 /// Formats a size in bytes with B / KB / MB / GB / TB (1 decimal for >= KB).
 pub fn format_size_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
@@ -1554,5 +1638,63 @@ mod tests {
             b.on_listed(id, &path, Vec::new()),
             ListOutcome::Listed { probe: false }
         ));
+    }
+    #[test]
+    fn breadcrumb_layout_keeps_everything_when_it_fits() {
+        let crumbs = breadcrumbs("/home/user/projects/rust", "/home/user");
+        let layout =
+            layout_breadcrumbs(&crumbs, 1000.0, |label| label.chars().count() as f32 * 10.0);
+        assert_eq!(
+            layout,
+            BreadcrumbLayout {
+                start: 0,
+                ellipsis: false,
+            }
+        );
+    }
+
+    #[test]
+    fn breadcrumb_layout_truncates_from_the_left_with_ellipsis_when_narrow() {
+        let crumbs = breadcrumbs(
+            "/home/user/projects/markdown/W19-first/module/W19-L8-10/deep/current",
+            "/home/user",
+        );
+        let measure = |label: &str| label.chars().count() as f32 * 10.0;
+        let narrow = layout_breadcrumbs(&crumbs, 220.0, measure);
+        assert!(narrow.ellipsis);
+        assert!(narrow.start > 0);
+        assert_eq!(crumbs.last().unwrap().label, "current");
+        assert_eq!(
+            crumbs.last().unwrap().label,
+            crumbs[narrow.start..].last().unwrap().label
+        );
+        // The visible suffix must fit inside the content width minus the right gap.
+        let widths: Vec<f32> = crumbs[narrow.start..]
+            .iter()
+            .map(|crumb| {
+                let icon = if crumb.kind == CrumbKind::Segment {
+                    0.0
+                } else {
+                    CRUMB_ICON_AND_GAP
+                };
+                CRUMB_PADDING_X * 2.0 + icon + measure(&crumb.label)
+            })
+            .collect();
+        let ellipsis_width = CRUMB_PADDING_X * 2.0 + measure("…");
+        assert!(crumbs_total_width(&widths, ellipsis_width, true) <= 220.0 - BREADCRUMB_RIGHT_GAP);
+    }
+
+    #[test]
+    fn breadcrumb_layout_grows_the_visible_suffix_with_width() {
+        let crumbs = breadcrumbs(
+            "/home/user/projects/markdown/W19-first/module/W19-L8-10/deep/current",
+            "/home/user",
+        );
+        let measure = |label: &str| label.chars().count() as f32 * 10.0;
+        let narrow = layout_breadcrumbs(&crumbs, 180.0, measure);
+        let wide = layout_breadcrumbs(&crumbs, 420.0, measure);
+        assert!(narrow.ellipsis && wide.ellipsis);
+        assert!(wide.start <= narrow.start);
+        assert!(wide.start < crumbs.len());
     }
 }
