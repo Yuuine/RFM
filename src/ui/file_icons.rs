@@ -22,15 +22,19 @@ pub(crate) fn folder_icon_name(name: &str) -> Option<&'static str> {
         ".github" => "folder-github",
         "src" | "source" => "folder-src",
         "test" | "tests" | "__tests__" => "folder-test",
-        "doc" | "docs" => "folder-docs",
+        "doc" | "docs" | "document" | "documents" | "文档" => "folder-docs",
         "config" | "configs" | ".config" => "folder-config",
         "node_modules" => "folder-node",
         "script" | "scripts" => "folder-scripts",
-        "image" | "images" | "img" | "assets" => "folder-images",
+        "image" | "images" | "img" | "assets" | "picture" | "pictures" | "图片" => {
+            "folder-images"
+        }
         "dist" | "build" | "out" | "target" => "folder-dist",
-        "download" | "downloads" => "folder-download",
+        "download" | "downloads" | "下载" => "folder-download",
         "home" => "folder-home",
-        "desktop" => "folder-desktop",
+        "desktop" | "桌面" => "folder-desktop",
+        "video" | "videos" | "movie" | "movies" | "视频" => "folder-video",
+        "music" | "audio" | "audios" | "音乐" => "folder-audio",
         "public" | "static" => "folder-public",
         "package" | "packages" => "folder-packages",
         "temp" | "tmp" => "folder-temp",
@@ -238,6 +242,18 @@ mod tests {
         assert_eq!(folder_icon_name(".github"), Some("folder-github"));
         assert_eq!(folder_icon_name("node_modules"), Some("folder-node"));
         assert_eq!(folder_icon_name("Docs"), Some("folder-docs"));
+        assert_eq!(folder_icon_name("Documents"), Some("folder-docs"));
+        assert_eq!(folder_icon_name("文档"), Some("folder-docs"));
+        assert_eq!(folder_icon_name("Desktop"), Some("folder-desktop"));
+        assert_eq!(folder_icon_name("桌面"), Some("folder-desktop"));
+        assert_eq!(folder_icon_name("Downloads"), Some("folder-download"));
+        assert_eq!(folder_icon_name("下载"), Some("folder-download"));
+        assert_eq!(folder_icon_name("Pictures"), Some("folder-images"));
+        assert_eq!(folder_icon_name("图片"), Some("folder-images"));
+        assert_eq!(folder_icon_name("Videos"), Some("folder-video"));
+        assert_eq!(folder_icon_name("视频"), Some("folder-video"));
+        assert_eq!(folder_icon_name("Music"), Some("folder-audio"));
+        assert_eq!(folder_icon_name("音乐"), Some("folder-audio"));
         assert_eq!(folder_icon_name("data"), None);
         assert_eq!(folder_icon_name("old_config"), None);
         let source = include_str!("../icons/classic-folder-back.svg");
@@ -289,6 +305,8 @@ mod tests {
             "folder-packages",
             "folder-temp",
             "folder-trash",
+            "folder-video",
+            "folder-audio",
         ] {
             assert!(material_icons::lookup(folder).is_some(), "{folder}");
         }

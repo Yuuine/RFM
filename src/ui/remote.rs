@@ -1,6 +1,6 @@
-//! Remote view: top bar (history navigation, breadcrumbs / path input,
-//! filter box, connection pill), left navigation, view toolbar, virtualised
-//! file list, empty/loading/error states and the status bar.
+//! Remote view: top bar (connection pill, breadcrumbs / path input, search
+//! box), left navigation, view toolbar, virtualised file list,
+//! empty/loading/error states and the status bar.
 //!
 //! The pure browser state lives in [`crate::ui::files`]; this module owns the
 //! GPUI inputs, scrolling and event handlers (`impl AppShell`), forwarding
@@ -26,9 +26,9 @@ use crate::sftp::{
 };
 use crate::ssh::ConnectionState;
 use crate::ui::files::{
-    Column, CrumbKind, InlineEdit, InlineEditKind, ListOutcome, MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH,
-    RemoteBrowser, breadcrumbs, display_name, format_entry_mode, format_entry_modified,
-    format_entry_size, layout_breadcrumbs,
+    Breadcrumb, Column, CrumbKind, InlineEdit, InlineEditKind, ListOutcome, MAX_COLUMN_WIDTH,
+    MIN_COLUMN_WIDTH, RemoteBrowser, breadcrumbs, display_name, format_entry_mode,
+    format_entry_modified, format_entry_size, layout_breadcrumbs,
 };
 use crate::ui::font_scale::font_px;
 use crate::ui::home::click_position;
@@ -55,16 +55,38 @@ const SCROLLBAR_THUMB_WIDTH: f32 = 6.0;
 const SCROLLBAR_THUMB_WIDTH_ACTIVE: f32 = 8.0;
 /// Minimum thumb height so it stays easy to grab on very long lists.
 const SCROLLBAR_MIN_THUMB: f32 = 28.0;
+/// Horizontal inset of list rows (left and, without the overlay scrollbar, right).
+const ROW_INSET: f32 = 8.0;
+/// Distance of the overlay scrollbar from the list area's right edge.
+const SCROLLBAR_RIGHT_OFFSET: f32 = 4.0;
+/// Gap between the overlay scrollbar and the selected-row border.
+const SCROLLBAR_ROW_GAP: f32 = 4.0;
 
-/// Horizontal metrics of the remote top bar used to budget the breadcrumb
-/// path bar (logical pixels).
-const TOP_BAR_H_PADDING: f32 = 12.0 + 8.0;
-const TOP_BAR_NAV_WIDTH: f32 = 4.0 * 34.0;
-const TOP_BAR_FILTER_SLOT: f32 = 10.0 + 240.0;
-const TOP_BAR_PILL_MARGIN: f32 = 10.0;
-/// Pill contents: px 12 × 2 + dot 7 + gaps 7 × 2 + chevron 14 + border 1 × 2.
-const TOP_BAR_PILL_CHROME: f32 = 61.0;
-const PATH_BAR_MARGIN_LEFT: f32 = 10.0;
+/// Right inset of list rows so the selected-row border stays clear of the
+/// overlay scrollbar when it is visible.
+fn row_right_inset(scrollbar_visible: bool) -> f32 {
+    if scrollbar_visible {
+        SCROLLBAR_RIGHT_OFFSET + SCROLLBAR_WIDTH + SCROLLBAR_ROW_GAP
+    } else {
+        ROW_INSET
+    }
+}
+
+/// Horizontal padding of the remote body around the sidebar and main area.
+pub(crate) const REMOTE_BODY_PADDING: f32 = 10.0;
+/// Gap between the sidebar and the main content area.
+pub(crate) const REMOTE_BODY_GAP: f32 = 10.0;
+/// Left edge of the remote body's main content area (padding + sidebar + gap);
+/// the top bar path field aligns with this edge.
+pub(crate) const REMOTE_CONTENT_LEFT: f32 = REMOTE_BODY_PADDING + NAV_WIDTH + REMOTE_BODY_GAP;
+/// Top bar outer padding: left before the pill, right after the search box.
+const TOP_BAR_LEFT_PADDING: f32 = 12.0;
+const TOP_BAR_RIGHT_PADDING: f32 = 8.0;
+/// Fixed left slot for the connection pill so the path bar starts exactly at
+/// [`REMOTE_CONTENT_LEFT`].
+const TOP_BAR_PILL_SLOT: f32 = REMOTE_CONTENT_LEFT - TOP_BAR_LEFT_PADDING;
+/// Search box gap plus its fixed width at the right side of the top bar.
+const TOP_BAR_FILTER_SLOT: f32 = 10.0 + SEARCH_BOX_WIDTH;
 /// Path bar horizontal chrome: pl 4 + pr 4 + 1 px border on each side.
 const PATH_BAR_CHROME: f32 = 10.0;
 
@@ -83,17 +105,15 @@ fn measure_text_width(window: &Window, font: &Font, text: &str, size: Pixels) ->
 }
 
 /// Inner content width of the remote path bar after subtracting the fixed
-/// navigation buttons, filter slot, connection pill and bar chrome.
-fn path_bar_content_width(window: &Window, ui_font: &Font, pill_label: &str) -> f32 {
+/// connection-pill slot, the right-aligned search box slot, outer padding and
+/// bar chrome.
+fn path_bar_content_width(window: &Window) -> f32 {
     let viewport = f32::from(window.viewport_size().width);
-    let pill = TOP_BAR_PILL_CHROME + measure_text_width(window, ui_font, pill_label, font_px(13.));
     (viewport
-        - TOP_BAR_H_PADDING
-        - TOP_BAR_NAV_WIDTH
-        - PATH_BAR_MARGIN_LEFT
+        - TOP_BAR_LEFT_PADDING
+        - TOP_BAR_PILL_SLOT
         - TOP_BAR_FILTER_SLOT
-        - TOP_BAR_PILL_MARGIN
-        - pill
+        - TOP_BAR_RIGHT_PADDING
         - PATH_BAR_CHROME)
         .max(0.0)
 }
@@ -1123,7 +1143,16 @@ impl AppShell {
                 }
             }
             InputEvent::PressEnter { .. } => self.submit_path_input(window, cx),
-            InputEvent::Focus | InputEvent::Blur => {}
+            // Losing focus cancels the edit and restores the current path's
+            // breadcrumbs instead of leaving the edited text on screen.
+            InputEvent::Blur => {
+                if self.active.remote_ui.path_editing {
+                    self.active.remote_ui.path_editing = false;
+                    self.active.remote_ui.path_error = None;
+                    cx.notify();
+                }
+            }
+            InputEvent::Focus => {}
         }
     }
 
@@ -1723,6 +1752,28 @@ impl AppShell {
             kind: MenuKind::Blank,
             x,
             y,
+            highlight: 0,
+        });
+        cx.notify();
+    }
+
+    /// Opens the breadcrumb overflow dropdown below the path bar.
+    pub(crate) fn open_breadcrumb_overflow_menu(
+        &mut self,
+        items: Vec<Breadcrumb>,
+        x: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active.ui.reconnect.is_some() || items.is_empty() {
+            return;
+        }
+        window.focus(&self.root_focus, cx);
+        self.log_console.filter_menu_open = false;
+        self.active.menu = Some(OpenMenu {
+            kind: MenuKind::BreadcrumbOverflow { items },
+            x,
+            y: px(0.),
             highlight: 0,
         });
         cx.notify();
@@ -2872,13 +2923,13 @@ pub(crate) fn match_count(browser: &RemoteBrowser) -> String {
     format!(
         "找到 {} / 共 {} 项",
         browser.visible_len(),
-        browser.total_len()
+        browser.visible_unfiltered_len()
     )
 }
 
 impl AppShell {
-    /// Remote top bar (design 02, 48 px, #F3F3F3): navigation buttons, the
-    /// breadcrumb / path-input bar, the filter box and the connection pill.
+    /// Remote top bar (48 px, #F3F3F3): connection pill, breadcrumb /
+    /// path-input bar and the search box aligned to the right edge.
     pub(crate) fn render_remote_top_bar(
         &self,
         window: &Window,
@@ -2889,7 +2940,7 @@ impl AppShell {
             .w_full()
             .h(px(REMOTE_TOP_BAR_HEIGHT))
             .flex_shrink_0()
-            .pl(px(12.))
+            .pl(px(TOP_BAR_LEFT_PADDING))
             .bg(rgb(BAR_BG))
             .border_b_1()
             .border_color(rgb(BAR_BG));
@@ -2906,41 +2957,6 @@ impl AppShell {
                 (SUCCESS, format!("已连接 · {}", session.display_name))
             };
             let ui_font = font(cx.theme().font_family.clone());
-            let nav = h_flex()
-                .items_center()
-                .flex_shrink_0()
-                .child(nav_button(
-                    view.clone(),
-                    "remote-nav-back",
-                    IconName::ArrowLeft,
-                    !reconnecting && self.active.remote.can_back(),
-                    "后退 (Alt+← / Backspace)",
-                    NavAction::Back,
-                ))
-                .child(nav_button(
-                    view.clone(),
-                    "remote-nav-forward",
-                    IconName::ArrowRight,
-                    !reconnecting && self.active.remote.can_forward(),
-                    "前进 (Alt+→)",
-                    NavAction::Forward,
-                ))
-                .child(nav_button(
-                    view.clone(),
-                    "remote-nav-up",
-                    IconName::ArrowUp,
-                    !reconnecting && self.active.remote.can_up(),
-                    "上一级 (Alt+↑)",
-                    NavAction::Up,
-                ))
-                .child(nav_button(
-                    view.clone(),
-                    "remote-nav-refresh",
-                    IconName::RefreshCw,
-                    !reconnecting,
-                    "刷新 (F5)",
-                    NavAction::Refresh,
-                ));
 
             let path_bar: AnyElement = if self.active.remote_ui.path_editing {
                 let error = self.active.remote_ui.path_error.is_some();
@@ -2964,7 +2980,6 @@ impl AppShell {
                     .id("remote-path-wrap")
                     .flex_1()
                     .min_w_0()
-                    .ml(px(10.))
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         if event.keystroke.key == "escape" {
                             this.cancel_path_edit(window, cx);
@@ -2977,14 +2992,16 @@ impl AppShell {
                 let bar_view = view.clone();
                 let crumbs = breadcrumbs(&self.active.remote.path, &self.active.remote.home_dir);
                 let home_path = self.active.remote.home_dir.clone();
-                let path_width = path_bar_content_width(window, &ui_font, &pill_label);
+                let path_width = path_bar_content_width(window);
                 let layout = layout_breadcrumbs(&crumbs, path_width, |label| {
                     measure_text_width(window, &ui_font, label, font_px(13.5))
                 });
                 let mut children: Vec<AnyElement> = Vec::new();
+                let omitted = crumbs[..layout.start].to_vec();
                 if layout.ellipsis {
-                    let tip = self.active.remote.path.clone();
+                    let has_omitted = !omitted.is_empty();
                     let view_edit = view.clone();
+                    let view_menu = view.clone();
                     children.push(
                         h_flex()
                             .id("remote-crumb-ellipsis")
@@ -3000,13 +3017,28 @@ impl AppShell {
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default()
                                     })
-                                    .on_click(move |_, window, cx| {
-                                        view_edit.update(cx, |this, cx| {
-                                            this.begin_path_edit(window, cx)
-                                        });
+                                    .on_click(move |event: &ClickEvent, window, cx| {
+                                        if has_omitted {
+                                            let (x, _) = click_position(event);
+                                            let items = omitted.clone();
+                                            view_menu.update(cx, |this, cx| {
+                                                this.open_breadcrumb_overflow_menu(
+                                                    items,
+                                                    x - px(12.),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        } else {
+                                            view_edit.update(cx, |this, cx| {
+                                                this.begin_path_edit(window, cx)
+                                            });
+                                        }
                                     })
                             })
-                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                            .tooltip(move |window, cx| {
+                                Tooltip::new("显示被省略的路径".to_string()).build(window, cx)
+                            })
                             .child(
                                 div()
                                     .text_size(font_px(13.5))
@@ -3099,7 +3131,6 @@ impl AppShell {
                     .flex_1()
                     .min_w_0()
                     .h(px(34.))
-                    .ml(px(10.))
                     .pl(px(4.))
                     .pr(px(4.))
                     .gap(px(2.))
@@ -3163,8 +3194,8 @@ impl AppShell {
             let view_pill = cx.entity();
             let pill = h_flex()
                 .id("remote-connection-pill")
-                .flex_shrink_0()
-                .ml(px(10.))
+                .min_w_0()
+                .max_w_full()
                 .items_center()
                 .h(px(34.))
                 .px(px(12.))
@@ -3178,17 +3209,20 @@ impl AppShell {
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .hover(|s| s.bg(rgb(0xF2F7FC)))
                 .active(|s| s.bg(rgb(0xE7F0F9)))
-                .child(dot(7., dot_color))
+                .child(dot(7., dot_color).flex_shrink_0())
                 .child(
                     div()
+                        .min_w_0()
                         .text_size(font_px(13.))
                         .text_color(rgb(TEXT))
                         .whitespace_nowrap()
+                        .truncate()
                         .child(pill_label),
                 )
                 .child(
                     Icon::new(IconName::ChevronDown)
                         .size(px(14.))
+                        .flex_shrink_0()
                         .text_color(rgb(TEXT_SECONDARY)),
                 )
                 .on_click(move |event: &ClickEvent, window, cx| {
@@ -3198,16 +3232,23 @@ impl AppShell {
                     });
                 });
 
+            let pill_slot = h_flex()
+                .w(px(TOP_BAR_PILL_SLOT))
+                .h_full()
+                .flex_shrink_0()
+                .items_center()
+                .pr(px(8.))
+                .child(pill);
+
             bar = bar.child(
                 h_flex()
                     .flex_1()
                     .min_w_0()
                     .items_center()
-                    .pr(px(8.))
-                    .child(nav)
+                    .pr(px(TOP_BAR_RIGHT_PADDING))
+                    .child(pill_slot)
                     .child(path_bar)
-                    .child(filter)
-                    .child(pill),
+                    .child(filter),
             );
         }
         bar
@@ -3332,14 +3373,22 @@ impl AppShell {
         } else {
             self.active.remote.is_root()
         };
-        let pinned_paths: Vec<String> = self
-            .settings
-            .settings()
-            .pinned_paths
-            .iter()
-            .filter(|entry| entry.profile_id == session.profile_id.as_str())
-            .map(|entry| entry.path.clone())
-            .collect();
+        let profile_id = session.profile_id.as_str().to_string();
+        let pinned_paths: Vec<String> = match self
+            .pin_drag
+            .as_ref()
+            .filter(|drag| drag.profile_id == profile_id)
+        {
+            Some(drag) => drag.order.clone(),
+            None => self
+                .settings
+                .settings()
+                .pinned_paths
+                .iter()
+                .filter(|entry| entry.profile_id == profile_id)
+                .map(|entry| entry.path.clone())
+                .collect(),
+        };
         let mut sidebar_nav = v_flex()
             .mt(px(6.))
             .child(sidebar_row(
@@ -3372,8 +3421,30 @@ impl AppShell {
                 );
             for (index, path) in pinned_paths.into_iter().enumerate() {
                 let selected = effective_path == path;
-                sidebar_nav =
-                    sidebar_nav.child(sidebar_pinned_row(view.clone(), index, path, selected));
+                let lifted = self
+                    .pin_drag
+                    .as_ref()
+                    .is_some_and(|drag| drag.profile_id == profile_id && drag.path == path);
+                let over_path = path.clone();
+                sidebar_nav = sidebar_nav.child(
+                    div()
+                        .id(format!("remote-pin-slot-{index}"))
+                        .relative()
+                        .w_full()
+                        .h(px(36.))
+                        .on_drag_move(cx.listener(
+                            move |this, event: &DragMoveEvent<PinnedDrag>, _window, cx| {
+                                this.on_pin_drag_move(&over_path, event, cx);
+                            },
+                        ))
+                        .child(sidebar_pinned_row(
+                            view.clone(),
+                            index,
+                            path,
+                            selected,
+                            lifted,
+                        )),
+                );
             }
         }
         let sidebar = v_flex()
@@ -3513,8 +3584,8 @@ impl AppShell {
             .min_w_0()
             .min_h_0()
             .w_full()
-            .p(px(10.))
-            .gap(px(10.))
+            .p(px(REMOTE_BODY_PADDING))
+            .gap(px(REMOTE_BODY_GAP))
             .bg(rgb(BAR_BG))
             .child(sidebar)
             .child(main);
@@ -3635,6 +3706,41 @@ impl AppShell {
             .menu
             .as_ref()
             .is_some_and(|menu| menu.kind == MenuKind::ToolbarNew);
+        let nav = h_flex()
+            .items_center()
+            .flex_shrink_0()
+            .child(nav_button(
+                view.clone(),
+                "remote-nav-back",
+                IconName::ArrowLeft,
+                !reconnecting && self.active.remote.can_back(),
+                "后退 (Alt+← / Backspace)",
+                NavAction::Back,
+            ))
+            .child(nav_button(
+                view.clone(),
+                "remote-nav-forward",
+                IconName::ArrowRight,
+                !reconnecting && self.active.remote.can_forward(),
+                "前进 (Alt+→)",
+                NavAction::Forward,
+            ))
+            .child(nav_button(
+                view.clone(),
+                "remote-nav-up",
+                IconName::ArrowUp,
+                !reconnecting && self.active.remote.can_up(),
+                "上一级 (Alt+↑)",
+                NavAction::Up,
+            ))
+            .child(nav_button(
+                view.clone(),
+                "remote-nav-refresh",
+                IconName::RefreshCw,
+                !reconnecting,
+                "刷新 (F5)",
+                NavAction::Refresh,
+            ));
         h_flex()
             .id("remote-toolbar")
             .h(px(REMOTE_TOOLBAR_HEIGHT))
@@ -3653,6 +3759,7 @@ impl AppShell {
             )
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .items_center()
                     .gap(px(4.))
                     .child(toolbar_icon_button(
@@ -3711,19 +3818,28 @@ impl AppShell {
                     )),
             )
             .child(
-                h_flex().flex_1().min_w_0().justify_end().child(
-                    checkbox(
-                        "remote-show-hidden",
-                        "显示隐藏文件",
-                        self.active.remote.show_hidden,
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        h_flex().flex_shrink_0().child(
+                            checkbox(
+                                "remote-show-hidden",
+                                "显示隐藏文件",
+                                self.active.remote.show_hidden,
+                            )
+                            .on_click({
+                                let view = view.clone();
+                                move |_, window, cx| {
+                                    view.update(cx, |this, cx| this.toggle_show_hidden(window, cx));
+                                }
+                            }),
+                        ),
                     )
-                    .on_click({
-                        let view = view.clone();
-                        move |_, window, cx| {
-                            view.update(cx, |this, cx| this.toggle_show_hidden(window, cx));
-                        }
-                    }),
-                ),
+                    .child(nav),
             )
     }
 
@@ -4013,6 +4129,7 @@ impl AppShell {
         }
 
         let count = self.active.remote.visible_len();
+        let scrollbar_visible = self.current_scrollbar_geometry().is_some();
         let scroll = self.active.remote_ui.scroll.clone();
         let row_view = view.clone();
         let row_mono = mono.clone();
@@ -4056,6 +4173,7 @@ impl AppShell {
                     row_mono.clone(),
                     offset,
                     row_query.clone(),
+                    scrollbar_visible,
                 ));
             }
             rows
@@ -4167,7 +4285,7 @@ impl AppShell {
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .right(px(4.))
+                .right(px(SCROLLBAR_RIGHT_OFFSET))
                 .w(px(SCROLLBAR_WIDTH))
                 .items_center()
                 .rounded_full()
@@ -4313,6 +4431,7 @@ impl AppShell {
         }
 
         let scroll = self.active.remote_ui.scroll.clone();
+        let scrollbar_visible = self.current_scrollbar_geometry().is_some();
         let row_view = view.clone();
         let row_mono = mono.clone();
         let row_query: SharedString = query.into();
@@ -4339,6 +4458,7 @@ impl AppShell {
                         row_mono.clone(),
                         offset,
                         row_query.clone(),
+                        scrollbar_visible,
                     ));
                 }
                 rows
@@ -4655,14 +4775,145 @@ fn sidebar_row(
     })
 }
 
+/// Drag payload for reordering a pinned folder in 快捷访问.
+#[derive(Clone)]
+struct PinnedDrag {
+    path: String,
+    label: String,
+}
+
+/// Active 快捷访问 pin drag: dragged path, owning profile and the working
+/// order of that profile's pins. The working order lives here (not in
+/// `settings.json`) until the drop, so dragging never writes the file on every
+/// swap; `moved` blocks more than one swap until the next frame.
+#[derive(Clone, Debug)]
+pub(crate) struct PinDragState {
+    pub(crate) profile_id: String,
+    pub(crate) path: String,
+    pub(crate) order: Vec<String>,
+    pub(crate) moved: bool,
+    pub(crate) changed: bool,
+}
+
+impl AppShell {
+    /// A pinned row drag started (`on_drag`): snapshot the visible pin order
+    /// and hide the original row while its copy follows the pointer.
+    fn begin_pin_drag(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Screen::Remote(session) = &self.active.ui.screen else {
+            return;
+        };
+        let profile_id = session.profile_id.as_str().to_string();
+        if self
+            .pin_drag
+            .as_ref()
+            .is_some_and(|drag| drag.profile_id == profile_id && drag.path == path)
+        {
+            return;
+        }
+        let order: Vec<String> = self
+            .settings
+            .settings()
+            .pinned_paths
+            .iter()
+            .filter(|entry| entry.profile_id == profile_id)
+            .map(|entry| entry.path.clone())
+            .collect();
+        if !order.iter().any(|pinned| pinned == path) {
+            return;
+        }
+        self.pin_drag = Some(PinDragState {
+            profile_id,
+            path: path.to_string(),
+            order,
+            moved: false,
+            changed: false,
+        });
+        cx.notify();
+    }
+
+    /// `on_drag_move` for one pinned slot. Every slot listener is invoked on
+    /// every mouse move, so it only reacts when the pointer is inside this
+    /// slot and has crossed that row's midline in the direction of travel.
+    fn on_pin_drag_move(
+        &mut self,
+        over_path: &str,
+        event: &DragMoveEvent<PinnedDrag>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.pin_drag.as_ref() else {
+            return;
+        };
+        if drag.moved || drag.path != event.drag(cx).path {
+            return;
+        }
+        let position = event.event.position;
+        if !event.bounds.contains(&position) {
+            return;
+        }
+        let Some(from) = drag.order.iter().position(|pinned| *pinned == drag.path) else {
+            return;
+        };
+        let Some(over) = drag.order.iter().position(|pinned| pinned == over_path) else {
+            return;
+        };
+        if from == over {
+            return;
+        }
+        let pos = f32::from(position.y);
+        let start = f32::from(event.bounds.origin.y);
+        let len = f32::from(event.bounds.size.height);
+        if !crate::ui::tabs::crosses_midline(from, over, pos, start, len) {
+            return;
+        }
+        if let Some(drag) = self.pin_drag.as_mut() {
+            crate::ui::tabs::move_item(&mut drag.order, from, over);
+            drag.moved = true;
+            drag.changed = true;
+        }
+        cx.notify();
+    }
+}
+
+impl Render for PinnedDrag {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .h(px(32.))
+            .max_w(px(180.))
+            .px(px(10.))
+            .gap(px(8.))
+            .items_center()
+            .rounded(px(9.))
+            .bg(rgb(WHITE))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .shadow_md()
+            .child(crate::ui::file_icons::entry_icon(
+                EntryKind::Directory,
+                &self.label,
+                16.,
+            ))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(font_px(12.5))
+                    .text_color(rgb(TEXT))
+                    .whitespace_nowrap()
+                    .child(self.label.clone()),
+            )
+    }
+}
+
 fn sidebar_pinned_row(
     view: Entity<AppShell>,
     index: usize,
     path: String,
     selected: bool,
+    lifted: bool,
 ) -> Stateful<Div> {
     let view_open = view.clone();
     let view_remove = view.clone();
+    let view_drag = view.clone();
     let target = path.clone();
     let remove_path = path.clone();
     let tooltip_path = path.clone();
@@ -4673,6 +4924,10 @@ fn sidebar_pinned_row(
             .find(|part| !part.is_empty())
             .unwrap_or(path.as_str())
             .to_string()
+    };
+    let drag = PinnedDrag {
+        path: path.clone(),
+        label: label.clone(),
     };
     h_flex()
         .id(format!("remote-pin-{index}"))
@@ -4688,13 +4943,20 @@ fn sidebar_pinned_row(
         .cursor_pointer()
         .hover(|s| s.bg(rgb(0xEAF2FB)))
         .when(selected, |el| el.bg(rgb(PRIMARY_SOFT)))
+        .when(lifted, |el| el.invisible())
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .child(
-            Icon::new(ExtraIcon::Folder)
-                .size(px(16.))
-                .flex_shrink_0()
-                .text_color(rgb(if selected { PRIMARY } else { TEXT_SECONDARY })),
-        )
+        .on_drag(drag, move |drag, _, _, cx| {
+            cx.stop_propagation();
+            let payload = drag.clone();
+            let path = payload.path.clone();
+            view_drag.update(cx, |this, cx| this.begin_pin_drag(&path, cx));
+            cx.new(|_| payload)
+        })
+        .child(crate::ui::file_icons::entry_icon(
+            EntryKind::Directory,
+            &label,
+            16.,
+        ))
         .child(
             div()
                 .flex_1()
@@ -4766,6 +5028,7 @@ fn build_file_row(
     mono: SharedString,
     offset: i64,
     query: SharedString,
+    scrollbar_visible: bool,
 ) -> AnyElement {
     let view_down = view.clone();
     let view_click = view.clone();
@@ -4774,7 +5037,8 @@ fn build_file_row(
         .id(format!("file-row-{index}"))
         .w_full()
         .h(px(FILE_ROW_HEIGHT))
-        .px(px(8.))
+        .pl(px(ROW_INSET))
+        .pr(px(row_right_inset(scrollbar_visible)))
         .items_center();
     // Inset the row surface vertically so adjacent selected rows keep a
     // visible gap (rounded pill look) instead of merging into one block.
@@ -4786,6 +5050,9 @@ fn build_file_row(
         .items_center()
         .rounded(px(8.))
         .bg(rgb(if selected { PRIMARY_SOFT } else { WHITE }))
+        .when(selected, |el| {
+            el.border_1().border_color(rgb(SELECTED_ROW_BORDER))
+        })
         .when(!selected, |el| el.hover(|s| s.bg(rgb(0xEDF4FC))))
         .block_mouse_except_scroll()
         .cursor_pointer()
@@ -4978,6 +5245,7 @@ fn build_search_row(
     mono: SharedString,
     offset: i64,
     query: SharedString,
+    scrollbar_visible: bool,
 ) -> AnyElement {
     let SearchHit {
         entry,
@@ -4990,7 +5258,8 @@ fn build_search_row(
         .id(format!("search-row-{index}"))
         .w_full()
         .h(px(FILE_ROW_HEIGHT))
-        .px(px(8.))
+        .pl(px(ROW_INSET))
+        .pr(px(row_right_inset(scrollbar_visible)))
         .items_center();
     let mut inner = h_flex()
         .id(format!("search-row-inner-{index}"))
@@ -5000,6 +5269,9 @@ fn build_search_row(
         .items_center()
         .rounded(px(8.))
         .bg(rgb(if selected { PRIMARY_SOFT } else { WHITE }))
+        .when(selected, |el| {
+            el.border_1().border_color(rgb(SELECTED_ROW_BORDER))
+        })
         .when(!selected, |el| el.hover(|s| s.bg(rgb(0xEDF4FC))))
         .block_mouse_except_scroll()
         .cursor_pointer()
@@ -5140,12 +5412,30 @@ fn build_search_row(
 
 #[cfg(test)]
 mod tests {
-    use super::{SCROLLBAR_MIN_THUMB, SEARCH_BOX_WIDTH, TOP_BAR_FILTER_SLOT, scrollbar_geometry};
+    use super::{
+        REMOTE_BODY_GAP, REMOTE_BODY_PADDING, REMOTE_CONTENT_LEFT, ROW_INSET, SCROLLBAR_MIN_THUMB,
+        SCROLLBAR_RIGHT_OFFSET, SCROLLBAR_WIDTH, SEARCH_BOX_WIDTH, TOP_BAR_FILTER_SLOT,
+        TOP_BAR_LEFT_PADDING, TOP_BAR_PILL_SLOT, row_right_inset, scrollbar_geometry,
+    };
+    use crate::ui::palette::NAV_WIDTH;
 
     #[test]
     fn search_box_budget_matches_top_bar_slot() {
         assert_eq!(SEARCH_BOX_WIDTH, 240.0);
         assert_eq!(TOP_BAR_FILTER_SLOT, 10.0 + SEARCH_BOX_WIDTH);
+    }
+
+    #[test]
+    fn path_bar_left_aligns_with_main_content() {
+        assert_eq!(REMOTE_CONTENT_LEFT, 228.0);
+        assert_eq!(
+            REMOTE_CONTENT_LEFT,
+            REMOTE_BODY_PADDING + NAV_WIDTH + REMOTE_BODY_GAP
+        );
+        assert_eq!(
+            TOP_BAR_LEFT_PADDING + TOP_BAR_PILL_SLOT,
+            REMOTE_CONTENT_LEFT
+        );
     }
 
     #[test]
@@ -5174,6 +5464,15 @@ mod tests {
         let above = scrollbar_geometry(560.0, 1120.0, -40.0).unwrap();
         assert_eq!(above.offset, 0.0);
         assert_eq!(above.thumb_top, 0.0);
+    }
+
+    #[test]
+    fn selected_row_border_clears_the_overlay_scrollbar() {
+        assert_eq!(row_right_inset(false), ROW_INSET);
+        assert!(
+            row_right_inset(true) >= SCROLLBAR_RIGHT_OFFSET + SCROLLBAR_WIDTH + 2.0,
+            "row border must stay visible to the left of the overlay scrollbar"
+        );
     }
 
     #[test]

@@ -32,6 +32,7 @@ pub use profile::{
     AuthMethod, AuthMethodKind, DEFAULT_SSH_PORT, PROFILES_FORMAT_VERSION, Profile, ProfileDraft,
     ProfileField, ProfileId, ValidatedProfile, ValidationErrors, format_endpoint,
 };
+pub(crate) use settings::apply_pinned_order;
 #[allow(unused_imports)] // re-exported for the UI layer (M2); unused until then
 pub use settings::{
     ColumnWidths, DEFAULT_DRAWER_HEIGHT, DEFAULT_FONT_LEVEL, DrawerPage, MAX_DRAWER_HEIGHT,

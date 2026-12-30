@@ -568,6 +568,32 @@ pub(crate) static FOLDER_TRASH: MaterialIcon = MaterialIcon {
     ],
 };
 
+pub(crate) static FOLDER_VIDEO: MaterialIcon = MaterialIcon {
+    layers: &[
+        Layer {
+            color: 0xFF9800,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
+        },
+        Layer {
+            color: 0xFFE0B2,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m14 7 1 2h-1l-1-2h-1l1 2h-1l-1-2h-1l1 2h-1L9 7H8a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V7.25a.25.25 0 0 0-.25-.25Z"/></svg>"##,
+        },
+    ],
+};
+
+pub(crate) static FOLDER_AUDIO: MaterialIcon = MaterialIcon {
+    layers: &[
+        Layer {
+            color: 0xEF5350,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="m6.922 3.768-.644-.536A1 1 0 0 0 5.638 3H2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H7.562a1 1 0 0 1-.64-.232"/></svg>"##,
+        },
+        Layer {
+            color: 0xFFCDD2,
+            svg: r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M15.75 6h-2.5a.25.25 0 0 0-.25.25v4.027a1.95 1.95 0 0 0-1.615-.179 2 2 0 0 0 .928 3.877A2.05 2.05 0 0 0 14 11.923V8h1.75a.25.25 0 0 0 .25-.25v-1.5a.25.25 0 0 0-.25-.25"/></svg>"##,
+        },
+    ],
+};
+
 pub(crate) fn lookup(name: &str) -> Option<&'static MaterialIcon> {
     match name {
         "rust" => Some(&RUST),
@@ -632,6 +658,8 @@ pub(crate) fn lookup(name: &str) -> Option<&'static MaterialIcon> {
         "folder-packages" => Some(&FOLDER_PACKAGES),
         "folder-temp" => Some(&FOLDER_TEMP),
         "folder-trash" => Some(&FOLDER_TRASH),
+        "folder-video" => Some(&FOLDER_VIDEO),
+        "folder-audio" => Some(&FOLDER_AUDIO),
         _ => None,
     }
 }

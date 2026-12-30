@@ -225,6 +225,82 @@ pub(crate) fn shortcut_index(len: usize, digit: u8) -> Option<usize> {
     }
 }
 
+/// Moves one item from `from` to `to`, keeping the relative order of all
+/// other items. Out-of-range or same-index moves are no-ops.
+pub(crate) fn move_item<T>(items: &mut Vec<T>, from: usize, to: usize) {
+    if from >= items.len() || to >= items.len() || from == to {
+        return;
+    }
+    let item = items.remove(from);
+    items.insert(to, item);
+}
+
+/// Whether a drag from `from` over `over` should move it: the pointer has to
+/// cross the midpoint of the `over` slot in the direction of travel, so a
+/// pointer resting near a slot edge does not swap back and forth.
+pub(crate) fn crosses_midline(from: usize, over: usize, pos: f32, start: f32, len: f32) -> bool {
+    let mid = start + len / 2.0;
+    (from < over && pos > mid) || (from > over && pos < mid)
+}
+
+/// Active tab-strip drag: the lifted tab, the order from before the drag (to
+/// restore if the drag is cancelled) and the once-per-frame swap lock.
+#[derive(Clone, Debug)]
+pub(crate) struct TabDragState {
+    pub(crate) id: TabId,
+    pub(crate) origin: Vec<TabId>,
+    /// A swap already happened on this mouse move; wait for the next frame
+    /// before allowing another one.
+    pub(crate) moved: bool,
+    /// The order changed from the pre-drag order and should be persisted.
+    pub(crate) changed: bool,
+}
+
+/// Restores the tab order recorded in `origin`, keeping any tabs opened since
+/// the drag started at the end.
+fn restore_tab_order(tabs: &mut Vec<TabEntry>, origin: &[TabId]) {
+    let mut remaining = std::mem::take(tabs);
+    let mut restored = Vec::with_capacity(remaining.len());
+    for id in origin {
+        if let Some(index) = remaining.iter().position(|entry| entry.id == *id) {
+            restored.push(remaining.remove(index));
+        }
+    }
+    restored.extend(remaining);
+    *tabs = restored;
+}
+
+/// Drag payload for reordering a tab in the top tab strip.
+#[derive(Clone)]
+struct TabDrag {
+    id: TabId,
+    title: SharedString,
+}
+
+impl Render for TabDrag {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .h(px(30.))
+            .max_w(px(180.))
+            .px(px(12.))
+            .items_center()
+            .rounded(px(9.))
+            .bg(rgb(WHITE))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .shadow_md()
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(font_px(12.5))
+                    .text_color(rgb(TEXT))
+                    .whitespace_nowrap()
+                    .child(self.title.clone()),
+            )
+    }
+}
+
 /// Saved remote directory state restored after a tab connects.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RestoredRemoteLocation {
@@ -394,6 +470,27 @@ impl AppShell {
         let id = TabId::new(self.next_tab_id);
         self.next_tab_id += 1;
         id
+    }
+
+    /// Opens the home connection-list page in a tab: activates an existing
+    /// idle Home tab when one is open, otherwise creates a new Home tab. The
+    /// current remote session is never replaced.
+    pub(crate) fn open_home_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.active.ui.screen, Screen::Home) && self.active.ui.pending.is_none() {
+            return;
+        }
+        let existing = self.tabs.iter().find_map(|entry| {
+            entry
+                .slot
+                .as_ref()
+                .filter(|slot| matches!(slot.ui.screen, Screen::Home) && slot.ui.pending.is_none())
+                .map(|_| entry.id)
+        });
+        if let Some(id) = existing {
+            self.activate_tab(id, window, cx);
+            return;
+        }
+        self.new_tab(window, cx);
     }
 
     /// Creates a new Home tab with its own SSH/SFTP services and activates it.
@@ -633,6 +730,83 @@ impl AppShell {
     }
 
     /// Switches to the tab with `id`, swapping its slot with the active one.
+    /// A tab drag started (`on_drag`): remember the pre-drag order and hide
+    /// the original tab in its slot while its copy follows the pointer.
+    pub(crate) fn begin_tab_drag(&mut self, id: TabId, cx: &mut Context<Self>) {
+        if !self.tabs.iter().any(|entry| entry.id == id)
+            || self.tab_drag.as_ref().is_some_and(|drag| drag.id == id)
+        {
+            return;
+        }
+        self.tab_drag = Some(TabDragState {
+            id,
+            origin: self.tabs.iter().map(|entry| entry.id).collect(),
+            moved: false,
+            changed: false,
+        });
+        cx.notify();
+    }
+
+    /// `on_drag_move` for one tab slot. GPUI delivers this to every listener
+    /// on every mouse move, so only the slot under the pointer reacts, and the
+    /// dragged tab moves only once the pointer crosses that slot's midline.
+    fn on_tab_drag_move(
+        &mut self,
+        over_id: TabId,
+        event: &DragMoveEvent<TabDrag>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.tab_drag.as_ref() else {
+            return;
+        };
+        if drag.moved || drag.id != event.drag(cx).id {
+            return;
+        }
+        let position = event.event.position;
+        if !event.bounds.contains(&position) {
+            return;
+        }
+        let dragged_id = drag.id;
+        let Some(from) = self.tabs.iter().position(|entry| entry.id == dragged_id) else {
+            return;
+        };
+        let Some(over) = self.tabs.iter().position(|entry| entry.id == over_id) else {
+            return;
+        };
+        if from == over {
+            return;
+        }
+        let pos = f32::from(position.x);
+        let start = f32::from(event.bounds.origin.x);
+        let len = f32::from(event.bounds.size.width);
+        if !crosses_midline(from, over, pos, start, len) {
+            return;
+        }
+        move_item(&mut self.tabs, from, over);
+        if let Some(drag) = self.tab_drag.as_mut() {
+            drag.moved = true;
+            drag.changed = true;
+        }
+        cx.notify();
+    }
+
+    /// Drops finished: keep the order reached during the drag and persist it
+    /// once, instead of writing settings on every swap.
+    pub(crate) fn finish_tab_drag(&mut self, cx: &mut Context<Self>) {
+        if let Some(drag) = self.tab_drag.take()
+            && drag.changed
+        {
+            self.schedule_tabs_save(cx);
+        }
+    }
+
+    /// Cancels a drag that ended without a drop and restores the tab order.
+    pub(crate) fn cancel_tab_drag(&mut self) {
+        if let Some(drag) = self.tab_drag.take() {
+            restore_tab_order(&mut self.tabs, &drag.origin);
+        }
+    }
+
     pub(crate) fn activate_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
         if id == self.active_tab {
             return;
@@ -820,6 +994,7 @@ impl AppShell {
         let view = cx.entity();
         let active_id = self.active_tab;
         let tab_width = tab_width(f32::from(window.viewport_size().width), self.tabs.len());
+        let dragged_id = self.tab_drag.as_ref().map(|drag| drag.id);
         let tabs: Vec<AnyElement> = self
             .tabs
             .iter()
@@ -830,14 +1005,23 @@ impl AppShell {
                     entry.slot.as_ref()?
                 };
                 let compact = self.tabs.len() > 8;
-                Some(tab_element(
-                    entry.id,
-                    slot,
-                    entry.id == active_id,
-                    compact,
-                    tab_width,
-                    &view,
-                ))
+                let lifted = dragged_id == Some(entry.id);
+                let id = entry.id;
+                Some(
+                    div()
+                        .id(format!("tab-slot-{}", id.raw()))
+                        .relative()
+                        .flex_shrink_0()
+                        .w(px(tab_width))
+                        .h(px(TAB_HEIGHT))
+                        .on_drag_move(cx.listener(
+                            move |this, event: &DragMoveEvent<TabDrag>, _window, cx| {
+                                this.on_tab_drag_move(id, event, cx);
+                            },
+                        ))
+                        .child(tab_element(id, slot, id == active_id, compact, lifted, cx))
+                        .into_any_element(),
+                )
             })
             .collect();
 
@@ -1028,9 +1212,10 @@ fn tab_element(
     slot: &TabSlot,
     active: bool,
     compact: bool,
-    width: f32,
-    view: &Entity<AppShell>,
+    lifted: bool,
+    cx: &mut Context<AppShell>,
 ) -> AnyElement {
+    let view = cx.entity();
     let title = tab_title(&slot.ui);
     let indicator = tab_indicator(&slot.ui);
     let tooltip_lines = tab_tooltip_lines(&slot.ui, &slot.remote);
@@ -1089,7 +1274,7 @@ fn tab_element(
                 .text_color(rgb(if active { TEXT } else { TEXT_SECONDARY }))
                 .whitespace_nowrap()
                 .truncate()
-                .child(title),
+                .child(title.clone()),
         );
 
     let view_close = view.clone();
@@ -1124,18 +1309,38 @@ fn tab_element(
         .group_hover(group.clone(), |style| style.visible());
 
     let view_middle = view.clone();
+    let view_drag = view.clone();
+    let drag = TabDrag {
+        id,
+        title: title.clone().into(),
+    };
     let mut tab = h_flex()
         .id(format!("rfm-tab-{}", id.raw()))
         .group(group)
-        .flex_shrink_0()
-        .w(px(width))
+        .w_full()
         .h(px(TAB_HEIGHT))
+        .flex_shrink_0()
         .items_center()
         .rounded(px(10.))
+        .border_1()
         .pr(px(if compact { 4. } else { 6. }))
         .occlude()
-        .when(active, |el| el.bg(rgb(WHITE)).shadow_sm())
-        .when(!active, |el| el.hover(|s| s.bg(rgb(0xE8F1FA))))
+        .when(active, |el| {
+            el.bg(rgb(WHITE)).border_color(rgb(BORDER)).shadow_sm()
+        })
+        .when(!active, |el| {
+            el.bg(rgb(0xE8EFF7))
+                .border_color(rgb(0xDDE7F2))
+                .hover(|s| s.bg(rgb(0xDCE8F5)).border_color(rgb(0xCEDCEC)))
+        })
+        .when(lifted, |el| el.invisible())
+        .on_drag(drag, move |drag, _, _, cx| {
+            cx.stop_propagation();
+            let payload = drag.clone();
+            let dragged_id = payload.id;
+            view_drag.update(cx, |this, cx| this.begin_tab_drag(dragged_id, cx));
+            cx.new(|_| payload)
+        })
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
             window.prevent_default();
@@ -1165,8 +1370,9 @@ fn tab_element(
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_TABS, TabIndicator, cycle_index, followed_profile, neighbor_index_after_close,
-        shortcut_index, tab_indicator, tab_title, tab_tooltip_lines, tab_width,
+        MAX_TABS, TabId, TabIndicator, crosses_midline, cycle_index, followed_profile, move_item,
+        neighbor_index_after_close, shortcut_index, tab_indicator, tab_title, tab_tooltip_lines,
+        tab_width,
     };
     use crate::config::{AuthMethod, Profile, ProfileId, Settings};
     use crate::ssh::{ConnectedInfo, ConnectionState, HostKeyPrompt, HostKeyPromptKind};
@@ -1195,6 +1401,36 @@ mod tests {
             settings.show_hidden,
             settings.column_widths,
         )
+    }
+
+    #[test]
+    fn moving_a_tab_keeps_other_tabs_in_order() {
+        let mut order = vec![TabId::new(1), TabId::new(2), TabId::new(3), TabId::new(4)];
+        move_item(&mut order, 0, 2);
+        assert_eq!(
+            order,
+            vec![TabId::new(2), TabId::new(3), TabId::new(1), TabId::new(4)]
+        );
+        move_item(&mut order, 3, 0);
+        assert_eq!(
+            order,
+            vec![TabId::new(4), TabId::new(2), TabId::new(3), TabId::new(1)]
+        );
+        let before = order.clone();
+        move_item(&mut order, 1, 1);
+        move_item(&mut order, 9, 0);
+        move_item(&mut order, 0, 9);
+        assert_eq!(order, before);
+    }
+
+    #[test]
+    fn reorder_crosses_the_midline_in_the_direction_of_travel() {
+        // Forward: past the midpoint of the slot on the right (32..62 -> mid 47).
+        assert!(!crosses_midline(0, 1, 40.0, 32.0, 30.0));
+        assert!(crosses_midline(0, 1, 48.0, 32.0, 30.0));
+        // Backward: left of the midpoint of the slot on the left.
+        assert!(!crosses_midline(2, 1, 50.0, 32.0, 30.0));
+        assert!(crosses_midline(2, 1, 46.0, 32.0, 30.0));
     }
 
     #[test]

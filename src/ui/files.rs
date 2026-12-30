@@ -566,6 +566,19 @@ impl RemoteBrowser {
         self.entries.len()
     }
 
+    /// Number of entries visible under the current hidden-file setting,
+    /// before applying the search filter.
+    pub fn visible_unfiltered_len(&self) -> usize {
+        if self.show_hidden {
+            self.total_len()
+        } else {
+            self.entries
+                .iter()
+                .filter(|entry| !is_hidden(&entry.name))
+                .count()
+        }
+    }
+
     /// Whether the filter input is non-empty.
     pub fn has_filter(&self) -> bool {
         !self.filter.trim().is_empty()
@@ -1371,14 +1384,20 @@ mod tests {
         let names: Vec<&str> = b.visible.iter().map(|e| e.name.as_str()).collect();
         // Hidden dot-entries use the normal Windows ordering, not a separate group.
         assert_eq!(names, vec!["adir", ".hidden", "a.txt", "b.txt"]);
+        assert_eq!(b.visible_unfiltered_len(), 4);
 
         b.set_show_hidden(false);
         let names: Vec<&str> = b.visible.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, vec!["adir", "a.txt", "b.txt"]);
+        assert_eq!(b.total_len(), 4);
+        assert_eq!(b.visible_len(), 3);
+        assert_eq!(b.visible_unfiltered_len(), 3);
 
         b.set_filter("TXT");
         let names: Vec<&str> = b.visible.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, vec!["a.txt", "b.txt"]);
+        assert_eq!(b.visible_len(), 2);
+        assert_eq!(b.visible_unfiltered_len(), 3);
         assert!(b.has_filter());
 
         b.set_filter("");

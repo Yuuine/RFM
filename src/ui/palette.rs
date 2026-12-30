@@ -32,6 +32,8 @@ pub const PRIMARY_HOVER: u32 = 0x1266B8;
 pub const PRIMARY_ACTIVE: u32 = 0x0F57A0;
 /// Selected row background (#E5F1FB).
 pub const PRIMARY_SOFT: u32 = 0xE3F0FD;
+/// Selected file/search row outline (1 px solid black).
+pub const SELECTED_ROW_BORDER: u32 = 0x000000;
 /// Soft primary outline used by "阳印" text buttons.
 pub const PRIMARY_BORDER: u32 = 0xB8D7F5;
 /// Success green (#107C10).

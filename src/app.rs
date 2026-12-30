@@ -49,17 +49,18 @@ use crate::theme::APP_NAME;
 use crate::transfer::TransferEvent;
 use crate::ui::connect_dialog::DialogMode;
 use crate::ui::crash::CrashView;
+use crate::ui::files::Breadcrumb;
 use crate::ui::log_console::LogConsoleState;
 use crate::ui::palette::{
     BAR_BG, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, TEXT, WINDOW_HEIGHT, WINDOW_WIDTH,
 };
-use crate::ui::remote::{RemoteDeleteConfirm, RemoteToolbarAction};
+use crate::ui::remote::{PinDragState, RemoteDeleteConfirm, RemoteToolbarAction};
 use crate::ui::search::{SearchScope, visible_hits};
 use crate::ui::state::{
     ConnectSource, HomeConnectAction, PendingRemote, Screen, ToastKind, ToastQueue, UiSignal,
     home_connect_action, should_reopen_connect_dialog,
 };
-use crate::ui::tabs::{RestoredRemoteLocation, TabEntry, TabId, TabSlot};
+use crate::ui::tabs::{RestoredRemoteLocation, TabDragState, TabEntry, TabId, TabSlot};
 
 /// Engine event / toast expiry poll interval on the UI thread.
 const POLL_INTERVAL_MS: u64 = 25;
@@ -212,6 +213,8 @@ pub(crate) enum MenuKind {
     Blank,
     /// Dropdown opened by the remote toolbar's `新建 ▾` button.
     ToolbarNew,
+    /// Omitted leading breadcrumbs opened by the remote path bar's `…`.
+    BreadcrumbOverflow { items: Vec<Breadcrumb> },
 }
 
 /// Open context menu (window-space anchor, clamped when rendered).
@@ -236,7 +239,7 @@ pub(crate) enum MenuAction {
     Duplicate,
     /// Profile: ask for confirmation, then delete (+ credentials).
     Delete,
-    /// Pill: open the new-connection dialog.
+    /// Pill: open the Home page connection list.
     NewConnection,
     /// Pill: disconnect the active session.
     Disconnect,
@@ -265,6 +268,8 @@ pub(crate) enum MenuAction {
     NewFile,
     /// Remote list blank area: refresh the directory.
     RefreshRemote,
+    /// Breadcrumb overflow: navigate to the omitted crumb at `index`.
+    NavigateBreadcrumb(usize),
 }
 
 /// Pending confirmation before disconnecting a tab with active transfers.
@@ -297,6 +302,10 @@ pub struct AppShell {
     pub(crate) tabs: Vec<TabEntry>,
     /// Id of the tab whose slot is stored in `active`.
     pub(crate) active_tab: TabId,
+    /// Active top-tab drag (lifted tab, pre-drag order, per-frame swap lock).
+    pub(crate) tab_drag: Option<TabDragState>,
+    /// Active 快捷访问 pin drag (lifted path, working order, swap lock).
+    pub(crate) pin_drag: Option<PinDragState>,
     /// State and services of the active tab.
     pub(crate) active: TabSlot,
     /// Id source for newly created tabs.
@@ -587,6 +596,8 @@ impl AppShell {
             toasts: ToastQueue::new(),
             tabs,
             active_tab,
+            tab_drag: None,
+            pin_drag: None,
             active,
             next_tab_id: next_id,
             ssh_config,
@@ -867,6 +878,80 @@ impl AppShell {
             }
         }
         cx.notify();
+    }
+
+    /// Per-frame drag bookkeeping, called at the start of every render:
+    /// resets the once-per-frame swap lock while a drag runs, and cancels a
+    /// drag whose release never reached our mouse-up watcher (for example a
+    /// release lost outside the window) by restoring the pre-drag order.
+    fn frame_drags(&mut self, dragging: bool) {
+        if !dragging {
+            self.cancel_tab_drag();
+            self.pin_drag = None;
+            return;
+        }
+        if let Some(drag) = self.tab_drag.as_mut() {
+            drag.moved = false;
+        }
+        if let Some(drag) = self.pin_drag.as_mut() {
+            drag.moved = false;
+        }
+    }
+
+    /// Left mouse-up while a tab or pin drag is active: keep the order
+    /// reached during the drag and persist it once. Pinning/pin reorder state
+    /// stays in memory until here, so dragging never writes `settings.json` on
+    /// every swap.
+    pub(crate) fn finish_drag_drop(&mut self, cx: &mut Context<Self>) {
+        if self.tab_drag.is_some() {
+            self.finish_tab_drag(cx);
+        }
+        if let Some(drag) = self.pin_drag.take()
+            && drag.changed
+            && let Err(error) = self.settings.update(|settings| {
+                crate::config::apply_pinned_order(
+                    &mut settings.pinned_paths,
+                    &drag.profile_id,
+                    &drag.order,
+                );
+            })
+        {
+            self.toasts.push(
+                ToastKind::Warning,
+                format!("无法保存设置：{}", error.user_message()),
+                Instant::now(),
+            );
+        }
+    }
+
+    /// Global mouse-up watcher for drag reorder: commits the drag exactly
+    /// once, wherever the pointer is released (no per-row drop hitboxes).
+    fn render_drag_end_watch(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.tab_drag.is_none() && self.pin_drag.is_none() {
+            return None;
+        }
+        let view = cx.entity().downgrade();
+        Some(
+            canvas(
+                |_, _, _| (),
+                move |_, (), window, _cx| {
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
+                        if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+                            return;
+                        }
+                        let _ = view.update(cx, |this, cx| {
+                            this.finish_drag_drop(cx);
+                            cx.notify();
+                        });
+                    });
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_0()
+            .into_any_element(),
+        )
     }
 
     /// Removes a pinned folder from the active profile's 快捷访问 list.
@@ -1491,11 +1576,9 @@ impl AppShell {
                 self.request_delete(&id, cx);
             }
             (MenuAction::NewConnection, MenuKind::Pill) => {
-                // A new connection from a remote tab opens in a fresh tab so
-                // the current session is never replaced.
-                if self.new_tab(window, cx).is_some() {
-                    self.open_connect_dialog(DialogMode::New, None, window, cx);
-                }
+                // Open the home connection list in its own tab so the current
+                // session is never replaced; the dialog opens from there.
+                self.open_home_tab(window, cx);
             }
             (MenuAction::Disconnect, MenuKind::Pill) => {
                 self.disconnect(cx);
@@ -1539,6 +1622,11 @@ impl AppShell {
             }
             (MenuAction::RefreshRemote, MenuKind::Blank) => {
                 self.remote_refresh(window, cx);
+            }
+            (MenuAction::NavigateBreadcrumb(index), MenuKind::BreadcrumbOverflow { items }) => {
+                if let Some(target) = items.get(index).map(|crumb| crumb.path.clone()) {
+                    self.remote_navigate_to(&target, window, cx);
+                }
             }
             _ => {}
         }
@@ -2281,6 +2369,7 @@ impl Render for AppShell {
         if let Some(crash) = &self.crash_view {
             return v_flex().size_full().child(crash.clone()).into_any_element();
         }
+        self.frame_drags(cx.has_active_drag());
         // A home attempt failed for a missing/unusable secret: open the
         // prefilled connection dialog (while still on the home view) with the
         // failure message in its banner and focus on the secret field.
@@ -2331,6 +2420,9 @@ impl Render for AppShell {
         // toasts, context menu, connection dialog, host-key modal, delete
         // confirmation, conflict.
         let mut overlays: Vec<AnyElement> = Vec::new();
+        if let Some(layer) = self.render_drag_end_watch(cx) {
+            overlays.push(layer);
+        }
         if let Some(layer) = drawer_layer {
             overlays.push(layer);
         }

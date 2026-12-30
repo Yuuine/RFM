@@ -4,12 +4,12 @@
 //! shows "未连接"). Collapsed, its right side shows the active transfer speed
 //! (value only), the read-only summary and a fixed `日志 ∧` toggle. Open, the
 //! bar is pushed up and doubles as the drawer header: the right cluster keeps
-//! fixed slot widths (`筛选日志` / `全部清除`, `仅错误/警告`, the sliding
-//! 传输/日志 switch, copy, speed, summary and `日志 ∨`) so controls never shift
+//! fixed slot widths (`筛选日志` / `全部清除`, `仅错误/警告`, the 传输/日志
+//! switch, copy, speed, summary and `日志 ∨`) so controls never shift
 //! when pages switch or labels change; the drawer body starts directly below.
 //! Entries come from the shared in-memory [`crate::logging::LogBuffer`].
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -22,6 +22,7 @@ use crate::config::{
 };
 use crate::logging::{LOG_BUFFER_CAPACITY, LogEntry, LogLevel};
 use crate::ssh::ConnectionState;
+use crate::ui::components::{SegmentedOption, segmented_control};
 use crate::ui::files::selection_summary;
 use crate::ui::font_scale::font_px;
 use crate::ui::palette::*;
@@ -65,11 +66,6 @@ const STATUS_COPY_SLOT_W: f32 = 30.0;
 const STATUS_SPEED_SLOT_W: f32 = 68.0;
 const STATUS_SUMMARY_SLOT_W: f32 = 116.0;
 const STATUS_LOG_BUTTON_W: f32 = 64.0;
-/// Sliding 传输/日志 switch and thumb metrics.
-const DRAWER_SWITCH_W: f32 = 96.0;
-const DRAWER_SWITCH_H: f32 = 30.0;
-const DRAWER_THUMB_W: f32 = 44.0;
-const DRAWER_THUMB_H: f32 = 24.0;
 /// Log filter dropdown menu size (header 22 + six 30 px options + padding).
 const LOG_FILTER_MENU_W: f32 = 152.0;
 const LOG_FILTER_MENU_H: f32 = 214.0;
@@ -207,9 +203,6 @@ pub(crate) struct LogConsoleState {
     pub(crate) only_errors_warnings: bool,
     /// Whether the `筛选日志` dropdown is open.
     pub(crate) filter_menu_open: bool,
-    /// Page the sliding switch thumb slides from (None = no motion; e.g. first
-    /// mount after opening the drawer).
-    switch_from: Option<DrawerPage>,
 }
 
 impl LogConsoleState {
@@ -236,7 +229,6 @@ impl LogConsoleState {
             module_filter: LogModuleFilter::All,
             only_errors_warnings: false,
             filter_menu_open: false,
-            switch_from: None,
         }
     }
 
@@ -369,9 +361,7 @@ impl AppShell {
     }
 
     /// Opens the shared drawer on `page`, or switches to it when already
-    /// open. Already showing `page` keeps it open unchanged. Switching while
-    /// open records the previous page so the sliding switch animates; opening
-    /// from collapsed mounts the thumb statically at its target slot.
+    /// open. Already showing `page` keeps it open unchanged.
     pub(crate) fn open_drawer(
         &mut self,
         page: DrawerPage,
@@ -379,12 +369,9 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         if !self.log_console.open || self.log_console.page != page {
-            let was_open = self.log_console.open;
-            let old_page = self.log_console.page;
             self.log_console.open = true;
             self.log_console.page = page;
             self.log_console.filter_menu_open = false;
-            self.log_console.switch_from = (was_open && old_page != page).then_some(old_page);
             if page == DrawerPage::Log {
                 self.poll_logs(cx);
                 self.log_console.scroll = UniformListScrollHandle::new();
@@ -417,7 +404,6 @@ impl AppShell {
         if self.log_console.open {
             self.log_console.open = false;
             self.log_console.filter_menu_open = false;
-            self.log_console.switch_from = None;
             self.log_console.scrollbar_drag = None;
             self.log_console.resize_origin = None;
             self.persist_drawer();
@@ -432,7 +418,6 @@ impl AppShell {
         if self.log_console.open {
             self.log_console.open = false;
             self.log_console.filter_menu_open = false;
-            self.log_console.switch_from = None;
             self.log_console.scrollbar_drag = None;
             self.log_console.resize_origin = None;
             self.persist_drawer();
@@ -764,7 +749,7 @@ impl AppShell {
         } else {
             SUCCESS
         };
-        let total = self.active.remote.total_len();
+        let total = self.active.remote.visible_unfiltered_len();
         let recursive = self.recursive_search_active();
         let selected = if recursive {
             selected_summary(&self.active.search.visible, &self.active.remote.selection)
@@ -899,11 +884,7 @@ impl AppShell {
             .px(px(16.))
             .border_b_1()
             .border_color(rgb(DIVIDER))
-            .child(drawer_page_switch(
-                page,
-                self.log_console.switch_from,
-                view.clone(),
-            ))
+            .child(drawer_page_switch(page, view.clone()))
             .child(div().w(px(1.)).h(px(20.)).flex_shrink_0().bg(rgb(DIVIDER)))
             .child(div().flex_1())
             .child(actions);
@@ -1038,7 +1019,7 @@ impl AppShell {
                         .border_color(rgb(BORDER))
                         .shadow_md()
                         .overflow_hidden()
-                        .block_mouse_except_scroll()
+                        .occlude()
                         .child(header)
                         .child(drawer_content)
                         .child(resize_handle),
@@ -1630,96 +1611,25 @@ fn log_toggle_button(open: bool, view: Entity<AppShell>) -> AnyElement {
     el.into_any_element()
 }
 
-/// Sliding 传输/日志 switch (96x24): light #E6E6E6 track, white 46x20 thumb
-/// with a subtle shadow. Switching pages slides the thumb over 180 ms
-/// ease-out; opening the drawer from collapsed mounts it statically.
-fn drawer_page_switch(
-    page: DrawerPage,
-    from: Option<DrawerPage>,
-    view: Entity<AppShell>,
-) -> AnyElement {
-    let thumb_x = |target: DrawerPage| {
-        if target == DrawerPage::Transfer {
-            3.0
-        } else {
-            DRAWER_SWITCH_W - DRAWER_THUMB_W - 3.0
-        }
-    };
-    let target_x = thumb_x(page);
-    let start_x = thumb_x(from.unwrap_or(page));
-    let animate = from.is_some_and(|previous| previous != page);
-    let thumb = div()
-        .absolute()
-        .top(px((DRAWER_SWITCH_H - DRAWER_THUMB_H) / 2.0))
-        .left(px(target_x))
-        .w(px(DRAWER_THUMB_W))
-        .h(px(DRAWER_THUMB_H))
-        .rounded(px(12.))
-        .bg(rgb(WHITE))
-        .shadow_sm();
-    let thumb_el: AnyElement = if animate {
-        thumb
-            .with_animation(
-                format!("drawer-page-thumb-{}", page.key()),
-                Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
-                move |el, t| el.left(px(start_x + (target_x - start_x) * t)),
-            )
-            .into_any_element()
-    } else {
-        thumb.into_any_element()
-    };
-
-    let mut segments = h_flex()
-        .absolute()
-        .top_0()
-        .left_0()
-        .w(px(DRAWER_SWITCH_W))
-        .h(px(DRAWER_SWITCH_H));
-    for target in [DrawerPage::Transfer, DrawerPage::Log] {
-        let active = page == target;
-        let target_view = view.clone();
-        let mut segment = div()
-            .id(format!("drawer-page-{}", target.key()))
-            .w(px(DRAWER_SWITCH_W / 2.0))
-            .h(px(DRAWER_SWITCH_H))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .occlude()
-            .cursor_pointer()
-            .text_size(font_px(12.))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(move |_, window, cx| {
-                target_view.update(cx, |this, cx| this.open_drawer(target, window, cx));
-            })
-            .child(target.label());
-        if active {
-            segment = segment
-                .text_color(rgb(TEXT))
-                .font_weight(FontWeight::SEMIBOLD);
-        } else {
-            segment = segment
-                .text_color(rgb(TEXT_SECONDARY))
-                .font_weight(FontWeight::MEDIUM);
-        }
-        segments = segments.child(segment);
-    }
-
-    div()
-        .id("drawer-page-switch")
-        .relative()
-        .w(px(DRAWER_SWITCH_W))
-        .h(px(DRAWER_SWITCH_H))
-        .flex_shrink_0()
-        .rounded(px(15.))
-        .bg(rgb(0xE7EEF6))
-        .border_1()
-        .border_color(rgb(BORDER))
-        .occlude()
-        .child(thumb_el)
-        .child(segments)
-        .into_any_element()
+/// 传输/日志 switch using the shared segmented control (matches Settings).
+fn drawer_page_switch(page: DrawerPage, view: Entity<AppShell>) -> Div {
+    let options = [
+        SegmentedOption {
+            id: "drawer-page-transfer".to_string(),
+            value: DrawerPage::Transfer,
+            label: DrawerPage::Transfer.label().into(),
+            width: 45.,
+        },
+        SegmentedOption {
+            id: "drawer-page-log".to_string(),
+            value: DrawerPage::Log,
+            label: DrawerPage::Log.label().into(),
+            width: 45.,
+        },
+    ];
+    segmented_control(&options, page, true, move |target, window, cx| {
+        view.update(cx, |this, cx| this.open_drawer(target, window, cx));
+    })
 }
 
 fn level_color(level: LogLevel) -> u32 {
