@@ -17,6 +17,7 @@
 mod entry;
 mod error;
 mod path;
+mod search;
 mod service;
 #[cfg(test)]
 mod tests;
@@ -31,4 +32,10 @@ pub use path::{
     parent_remote, resolve_link_target, validate_entry_name,
 };
 #[allow(unused_imports)]
-pub use service::{FsCommand, FsEvent, FsService, FsServiceError, FsSession, RequestId};
+pub use search::{MAX_SEARCH_DEPTH, MAX_SEARCH_DIRS, SearchHit, SearchLimits, SearchOptions};
+#[allow(unused_imports)]
+pub(crate) use search::{SEARCH_SNAPSHOT_MAX_HITS, name_matches};
+#[allow(unused_imports)]
+pub use service::{
+    ExecOpener, FsCommand, FsEvent, FsService, FsServiceError, FsSession, RequestId,
+};

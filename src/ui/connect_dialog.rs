@@ -1055,18 +1055,13 @@ impl AppShell {
             .when_some(
                 if connecting { pending_label } else { None },
                 |row, label| {
-                    row.child(spinning_icon(
-                        "spinner-connect-status",
-                        Icon::new(IconName::LoaderCircle)
-                            .size(px(14.))
-                            .text_color(rgb(PRIMARY)),
-                    ))
-                    .child(
-                        div()
-                            .text_size(font_px(13.))
-                            .text_color(rgb(TEXT_SECONDARY))
-                            .child(label),
-                    )
+                    row.child(spinner("spinner-connect-status", 14., rgb(PRIMARY)))
+                        .child(
+                            div()
+                                .text_size(font_px(13.))
+                                .text_color(rgb(TEXT_SECONDARY))
+                                .child(label),
+                        )
                 },
             );
         let footer = h_flex()

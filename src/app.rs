@@ -39,6 +39,7 @@ use crate::config::{
 use crate::credentials::{CredentialStore, KeyringCredentialStore, MemoryCredentialStore};
 use crate::launch::{AppPaths, AutomationScenario};
 use crate::logging::{AppLog, LogLevel, install_raw_log_bridge, raw_event};
+use crate::sftp::{EntryKind, FsEntry, SearchHit};
 use crate::ssh::{
     ConnectCredential, ConnectError, ConnectRequest, ConnectedInfo, ConnectionState,
     DisconnectReason, Event, HostKeyDecision, HostKeyPrompt, HostKeyPromptKind, ReconnectPhase,
@@ -53,6 +54,7 @@ use crate::ui::palette::{
     BAR_BG, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, TEXT, WINDOW_HEIGHT, WINDOW_WIDTH,
 };
 use crate::ui::remote::{RemoteDeleteConfirm, RemoteToolbarAction};
+use crate::ui::search::{SearchScope, visible_hits};
 use crate::ui::state::{
     ConnectSource, HomeConnectAction, PendingRemote, Screen, ToastKind, ToastQueue, UiSignal,
     home_connect_action, should_reopen_connect_dialog,
@@ -1850,10 +1852,142 @@ impl AppShell {
                 self.active.remote.loaded_once = true;
                 self.active.remote.loading = false;
             }
+            AutomationScenario::RemoteFilter => {
+                self.apply_connected_scenario(window, cx);
+                self.active.remote.set_filter("co");
+                set_input(&self.active.remote_ui.filter_input, "co", window, cx);
+            }
             AutomationScenario::RemoteFilterEmpty => {
                 self.apply_connected_scenario(window, cx);
                 self.active.remote.set_filter("pdf");
                 set_input(&self.active.remote_ui.filter_input, "pdf", window, cx);
+            }
+            AutomationScenario::RemoteSearch => {
+                self.apply_connected_scenario(window, cx);
+                self.active.search.scope = SearchScope::Recursive;
+                set_input(&self.active.remote_ui.filter_input, "read", window, cx);
+                // Drop the debounce task scheduled by the input change so the
+                // seeded demo index is not replaced by a real (offline) scan.
+                self.active.search_debounce_task = None;
+                self.active.remote.set_filter_text("read");
+                let root = self.active.remote.path.clone();
+                let request_id = self.active.search.begin_scan(&root, "read");
+                let hit = |name: &str,
+                           relative_dir: &str,
+                           kind: EntryKind,
+                           size: Option<u64>,
+                           mode: u32,
+                           modified: u64| {
+                    let path = if relative_dir.is_empty() {
+                        format!("/home/user/project/{name}")
+                    } else {
+                        format!("/home/user/project/{relative_dir}/{name}")
+                    };
+                    SearchHit {
+                        entry: FsEntry {
+                            name: name.to_string(),
+                            path,
+                            kind,
+                            size,
+                            modified: Some(modified),
+                            mode: Some(mode),
+                            symlink_target: None,
+                            symlink_resolved: None,
+                            symlink_is_dir: false,
+                        },
+                        relative_dir: relative_dir.to_string(),
+                    }
+                };
+                let hits = vec![
+                    hit(
+                        "README.md",
+                        "",
+                        EntryKind::File,
+                        Some(3_890),
+                        0o100_644,
+                        1_766_345_100,
+                    ),
+                    hit(
+                        "src",
+                        "src",
+                        EntryKind::Directory,
+                        None,
+                        0o040_755,
+                        1_766_229_000,
+                    ),
+                    hit(
+                        "Readme_Template.md",
+                        "src",
+                        EntryKind::File,
+                        Some(2_304),
+                        0o100_644,
+                        1_766_250_300,
+                    ),
+                    hit(
+                        "reading-list.md",
+                        "docs",
+                        EntryKind::File,
+                        Some(12_800),
+                        0o100_644,
+                        1_766_318_900,
+                    ),
+                    hit(
+                        "ThreadState.md",
+                        "src/ui",
+                        EntryKind::File,
+                        Some(6_400),
+                        0o100_644,
+                        1_766_401_200,
+                    ),
+                    hit(
+                        "read-bench.md",
+                        "docs/api",
+                        EntryKind::File,
+                        Some(9_100),
+                        0o100_644,
+                        1_766_412_000,
+                    ),
+                    // Non-matching entries keep the scanned progress realistic.
+                    hit(
+                        "Cargo.toml",
+                        "",
+                        EntryKind::File,
+                        Some(1_230),
+                        0o100_644,
+                        1_766_229_000,
+                    ),
+                    hit(
+                        "lib.rs",
+                        "src",
+                        EntryKind::File,
+                        Some(4_096),
+                        0o100_644,
+                        1_766_229_000,
+                    ),
+                    hit(
+                        "api.md",
+                        "docs/api",
+                        EntryKind::File,
+                        Some(3_000),
+                        0o100_644,
+                        1_766_401_200,
+                    ),
+                ];
+                let scanned = hits.len();
+                let hits: Arc<[SearchHit]> = Arc::from(visible_hits(&hits, "read", true));
+                let matched = hits.len();
+                let (search, remote) = (&mut self.active.search, &mut self.active.remote);
+                let _ = search.accept_snapshot(
+                    request_id,
+                    hits,
+                    matched,
+                    scanned,
+                    false,
+                    &mut remote.selection,
+                    &mut remote.anchor,
+                );
+                let _ = search.accept_finished(request_id, matched, scanned, false);
+                cx.notify();
             }
             AutomationScenario::RemoteDeleteConfirm => {
                 self.apply_connected_scenario(window, cx);

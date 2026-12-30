@@ -45,12 +45,7 @@ impl AppShell {
                 h_flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(spinning_icon(
-                        "spinner-follow-connecting",
-                        Icon::new(IconName::LoaderCircle)
-                            .size(px(18.))
-                            .text_color(rgb(PRIMARY)),
-                    ))
+                    .child(spinner("spinner-follow-connecting", 18., rgb(PRIMARY)))
                     .child(
                         div()
                             .text_size(font_px(13.))

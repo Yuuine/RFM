@@ -14,13 +14,13 @@
 //! OpenSSH does, and its own `inactivity_timeout` is disabled so that idle
 //! connections are only governed by the client's keepalive settings.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use russh::keys::PrivateKey;
 use russh::keys::key::safe_rng;
@@ -42,6 +42,32 @@ pub struct AuthRecord {
     pub algorithm: Option<String>,
 }
 
+/// How the in-process test server answers remote `exec` requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecBehavior {
+    /// `find --version` reports GNU findutils; `find` streams synthetic GNU
+    /// `-printf` records from the SFTP sandbox tree.
+    GnuFind,
+    /// `find --version` fails with a BSD-style error (no GNU marker).
+    NonGnuFind,
+    /// Every exec request is rejected with `CHANNEL_FAILURE`.
+    RejectExec,
+    /// Probe succeeds as GNU; the `find` command exits with status 127 and
+    /// no output.
+    FindExit127,
+    /// Probe succeeds as GNU; the `find` command prints an invalid record
+    /// and exits 0.
+    FindInvalidFirst,
+    /// Probe succeeds as GNU; the `find` command streams valid records but
+    /// exits with status 1 (e.g. unreadable subdirectory).
+    FindExit1Partial,
+    /// Exec requests are accepted but produce no output and never exit.
+    HangProbe,
+    /// Probe succeeds as GNU; the `find` command produces no output and
+    /// never exits.
+    HangFind,
+}
+
 /// Authentication policy and audit log shared by all connections.
 pub struct ServerState {
     pub user: String,
@@ -52,6 +78,14 @@ pub struct ServerState {
     pub sessions: AtomicU64,
     /// Subsystem requests answered with SFTP (one per open SFTP session).
     pub sftp_sessions: AtomicU64,
+    exec_behavior: Mutex<ExecBehavior>,
+    exec_chunk_size: AtomicUsize,
+    exec_chunk_delay_ms: AtomicU64,
+    exec_requests: AtomicU64,
+    exec_find_requests: AtomicU64,
+    exec_early_closes: AtomicU64,
+    exec_active: Mutex<HashSet<ChannelId>>,
+    exec_cancels: Mutex<HashMap<ChannelId, oneshot::Sender<()>>>,
 }
 
 impl ServerState {
@@ -63,6 +97,78 @@ impl ServerState {
             log: Mutex::new(Vec::new()),
             sessions: AtomicU64::new(0),
             sftp_sessions: AtomicU64::new(0),
+            exec_behavior: Mutex::new(ExecBehavior::GnuFind),
+            exec_chunk_size: AtomicUsize::new(16),
+            exec_chunk_delay_ms: AtomicU64::new(0),
+            exec_requests: AtomicU64::new(0),
+            exec_find_requests: AtomicU64::new(0),
+            exec_early_closes: AtomicU64::new(0),
+            exec_active: Mutex::new(HashSet::new()),
+            exec_cancels: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Sets how remote `exec` requests are answered.
+    pub fn set_exec_behavior(&self, behavior: ExecBehavior) {
+        *self.exec_behavior.lock().expect("exec behavior poisoned") = behavior;
+    }
+
+    /// Configures chunk size and inter-chunk delay for synthetic `find`
+    /// output (tests cancellation and NUL-boundary splitting).
+    pub fn set_exec_streaming(&self, chunk_size: usize, delay: Duration) {
+        self.exec_chunk_size
+            .store(chunk_size.max(1), Ordering::SeqCst);
+        self.exec_chunk_delay_ms
+            .store(delay.as_millis() as u64, Ordering::SeqCst);
+    }
+
+    /// Total remote `exec` requests seen (probe commands included).
+    pub fn exec_requests(&self) -> u64 {
+        self.exec_requests.load(Ordering::SeqCst)
+    }
+
+    /// Remote `find` search commands seen (excludes the version probe).
+    pub fn exec_find_requests(&self) -> u64 {
+        self.exec_find_requests.load(Ordering::SeqCst)
+    }
+
+    /// Exec channels closed by the client while the synthetic command was
+    /// still streaming (cancel / early truncation).
+    pub fn exec_early_closes(&self) -> u64 {
+        self.exec_early_closes.load(Ordering::SeqCst)
+    }
+
+    fn exec_behavior(&self) -> ExecBehavior {
+        *self.exec_behavior.lock().expect("exec behavior poisoned")
+    }
+
+    fn finish_exec_channel(&self, channel: ChannelId) {
+        self.exec_active
+            .lock()
+            .expect("exec active poisoned")
+            .remove(&channel);
+        self.exec_cancels
+            .lock()
+            .expect("exec cancels poisoned")
+            .remove(&channel);
+    }
+
+    fn handle_channel_closed(&self, channel: ChannelId) {
+        if let Some(cancel) = self
+            .exec_cancels
+            .lock()
+            .expect("exec cancels poisoned")
+            .remove(&channel)
+        {
+            let _ = cancel.send(());
+        }
+        if self
+            .exec_active
+            .lock()
+            .expect("exec active poisoned")
+            .remove(&channel)
+        {
+            self.exec_early_closes.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -192,6 +298,55 @@ impl russh::server::Handler for TestSession {
         Ok(())
     }
 
+    async fn exec_request(
+        &mut self,
+        channel_id: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let command = String::from_utf8_lossy(data).into_owned();
+        let behavior = self.state.exec_behavior();
+        self.state.exec_requests.fetch_add(1, Ordering::SeqCst);
+        if behavior == ExecBehavior::RejectExec {
+            session.channel_failure(channel_id)?;
+            return Ok(());
+        }
+        if !command.starts_with("find --version") {
+            self.state.exec_find_requests.fetch_add(1, Ordering::SeqCst);
+        }
+        session.channel_success(channel_id)?;
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        self.state
+            .exec_active
+            .lock()
+            .expect("exec active poisoned")
+            .insert(channel_id);
+        self.state
+            .exec_cancels
+            .lock()
+            .expect("exec cancels poisoned")
+            .insert(channel_id, cancel_tx);
+        let handle = session.handle();
+        let state = self.state.clone();
+        let sftp_root = self.sftp_root.clone();
+        tokio::spawn(async move {
+            run_test_exec(
+                handle, state, sftp_root, channel_id, command, behavior, cancel_rx,
+            )
+            .await;
+        });
+        Ok(())
+    }
+
+    async fn channel_close(
+        &mut self,
+        channel: ChannelId,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.state.handle_channel_closed(channel);
+        Ok(())
+    }
+
     async fn subsystem_request(
         &mut self,
         channel_id: ChannelId,
@@ -213,6 +368,323 @@ impl russh::server::Handler for TestSession {
         }
         Ok(())
     }
+}
+
+/// Runs one synthetic remote `exec` command for the test server.
+async fn run_test_exec(
+    handle: russh::server::Handle,
+    state: Arc<ServerState>,
+    sftp_root: PathBuf,
+    channel: ChannelId,
+    command: String,
+    behavior: ExecBehavior,
+    mut cancel_rx: oneshot::Receiver<()>,
+) {
+    if command.starts_with("find --version") {
+        match behavior {
+            ExecBehavior::HangProbe => {
+                let _ = cancel_rx.await;
+                state.finish_exec_channel(channel);
+                return;
+            }
+            ExecBehavior::NonGnuFind => {
+                send_exec_bytes(
+                    &handle,
+                    &state,
+                    channel,
+                    b"find: illegal option -- -\n",
+                    &mut cancel_rx,
+                )
+                .await;
+                finish_exec(&handle, &state, channel, 1).await;
+                return;
+            }
+            _ => {
+                send_exec_bytes(
+                    &handle,
+                    &state,
+                    channel,
+                    b"find (GNU findutils) 4.10.0\n",
+                    &mut cancel_rx,
+                )
+                .await;
+                finish_exec(&handle, &state, channel, 0).await;
+                return;
+            }
+        }
+    }
+
+    match behavior {
+        ExecBehavior::HangFind => {
+            let _ = cancel_rx.await;
+            state.finish_exec_channel(channel);
+            return;
+        }
+        ExecBehavior::FindExit127 => {
+            send_exec_bytes(&handle, &state, channel, &[EXEC_ACK], &mut cancel_rx).await;
+            finish_exec(&handle, &state, channel, 127).await;
+            return;
+        }
+        ExecBehavior::FindInvalidFirst => {
+            let mut bytes = vec![EXEC_ACK];
+            bytes.extend_from_slice(b"\x00\x00\x00\x05\x01not-a-find-record\0");
+            send_exec_bytes(&handle, &state, channel, &bytes, &mut cancel_rx).await;
+            finish_exec(&handle, &state, channel, 0).await;
+            return;
+        }
+        ExecBehavior::NonGnuFind => {
+            finish_exec(&handle, &state, channel, 1).await;
+            return;
+        }
+        _ => {}
+    }
+
+    let exit_code = if behavior == ExecBehavior::FindExit1Partial {
+        1
+    } else {
+        0
+    };
+    let Some((root, pattern)) = parse_find_command(&command) else {
+        finish_exec(&handle, &state, channel, 1).await;
+        return;
+    };
+    // The real command starts with `printf '\036';` before `find`, so the
+    // acknowledgment byte arrives even when the root does not exist.
+    if !send_exec_bytes(&handle, &state, channel, &[EXEC_ACK], &mut cancel_rx).await {
+        return;
+    }
+    let Some(local_root) = resolve_under(&sftp_root, &root) else {
+        finish_exec(&handle, &state, channel, 1).await;
+        return;
+    };
+    if !local_root.is_dir() {
+        finish_exec(&handle, &state, channel, 1).await;
+        return;
+    }
+    let prune_hidden = command.contains("-prune");
+    let mut records: Vec<u8> = Vec::new();
+    collect_find_records(&local_root, "", prune_hidden, &pattern, &mut records);
+    if !send_exec_bytes(&handle, &state, channel, &records, &mut cancel_rx).await {
+        return;
+    }
+    finish_exec(&handle, &state, channel, exit_code).await;
+}
+
+/// Streams bytes in configured chunks (optionally delayed) until the client
+/// closes the channel. Returns `false` when the stream was cancelled.
+async fn send_exec_bytes(
+    handle: &russh::server::Handle,
+    state: &ServerState,
+    channel: ChannelId,
+    bytes: &[u8],
+    cancel_rx: &mut oneshot::Receiver<()>,
+) -> bool {
+    let chunk_size = state.exec_chunk_size.load(Ordering::SeqCst).max(1);
+    let delay = Duration::from_millis(state.exec_chunk_delay_ms.load(Ordering::SeqCst));
+    for chunk in bytes.chunks(chunk_size) {
+        if !delay.is_zero() {
+            tokio::select! {
+                biased;
+                _ = &mut *cancel_rx => {
+                    state.finish_exec_channel(channel);
+                    return false;
+                }
+                _ = tokio::time::sleep(delay) => {}
+            }
+        }
+        tokio::select! {
+            biased;
+            _ = &mut *cancel_rx => {
+                state.finish_exec_channel(channel);
+                return false;
+            }
+            sent = handle.data(channel, chunk.to_vec()) => {
+                if sent.is_err() {
+                    state.finish_exec_channel(channel);
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+async fn finish_exec(
+    handle: &russh::server::Handle,
+    state: &ServerState,
+    channel: ChannelId,
+    exit_code: u32,
+) {
+    state.finish_exec_channel(channel);
+    let _ = handle.exit_status_request(channel, exit_code).await;
+    let _ = handle.eof(channel).await;
+    let _ = handle.close(channel).await;
+}
+
+/// Acknowledgment byte emitted by the command's `printf '\036';` prefix.
+const EXEC_ACK: u8 = 0x1e;
+
+/// Parses one shell single-quoted word starting at `input[0] == '\''`.
+/// Returns the decoded word and the remainder after the closing quote
+/// (handles shell `'\''` escapes).
+fn parse_single_quoted(input: &str) -> Option<(String, &str)> {
+    let mut rest = input.strip_prefix('\'')?;
+    let mut out = String::new();
+    loop {
+        let end = rest.find('\'')?;
+        out.push_str(&rest[..end]);
+        rest = &rest[end + 1..];
+        if let Some(after) = rest.strip_prefix("\\''") {
+            out.push('\'');
+            rest = after;
+        } else {
+            return Some((out, rest));
+        }
+    }
+}
+
+/// Extracts the quoted root and `-iname` glob pattern from the fixed command
+/// generated by the search engine.
+fn parse_find_command(command: &str) -> Option<(String, String)> {
+    let rest = command.strip_prefix("printf '\\036'; find ")?;
+    let (root, rest) = parse_single_quoted(rest)?;
+    let rest = rest.trim_start().strip_prefix("-mindepth 1")?;
+    let pattern_at = rest.find("-iname ")?;
+    let after_flag = &rest[pattern_at + "-iname ".len()..];
+    let (pattern, rest) = parse_single_quoted(after_flag)?;
+    if !rest.trim_start().starts_with("-printf ") {
+        return None;
+    }
+    Some((root, pattern))
+}
+
+/// Case-insensitive GNU `-iname` glob matching for the patterns produced by
+/// the search engine (`\` escapes, `*`, `?`; literal brackets never arrive
+/// unescaped because the client escapes them in the query).
+fn glob_matches(pattern: &str, text: &str) -> bool {
+    #[derive(Clone, Copy)]
+    enum Token {
+        Star,
+        Any,
+        Literal(char),
+    }
+    let lowered_pattern = pattern.to_lowercase();
+    let mut tokens = Vec::new();
+    let mut chars = lowered_pattern.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => match chars.next() {
+                Some(escaped) => tokens.push(Token::Literal(escaped)),
+                None => tokens.push(Token::Literal('\\')),
+            },
+            '*' => tokens.push(Token::Star),
+            '?' => tokens.push(Token::Any),
+            other => tokens.push(Token::Literal(other)),
+        }
+    }
+    let text: Vec<char> = text.to_lowercase().chars().collect();
+    let mut previous = vec![false; text.len() + 1];
+    previous[0] = true;
+    for token in tokens {
+        let mut current = vec![false; text.len() + 1];
+        match token {
+            Token::Star => {
+                current[0] = previous[0];
+                for index in 1..=text.len() {
+                    current[index] = previous[index] || current[index - 1];
+                }
+            }
+            Token::Any => {
+                if !text.is_empty() {
+                    current[1..].copy_from_slice(&previous[..text.len()]);
+                }
+            }
+            Token::Literal(expected) => {
+                for index in 1..=text.len() {
+                    current[index] = previous[index - 1] && text[index - 1] == expected;
+                }
+            }
+        }
+        previous = current;
+    }
+    previous[text.len()]
+}
+
+/// Appends GNU `-printf '%y\t%s\t%T@\t%m\t%P\0'` records for matching
+/// entries and `S\0` progress markers for non-matching entries of the sandbox
+/// directory tree rooted at `dir` (root itself excluded); directories are
+/// still descended even when their own name does not match.
+fn collect_find_records(
+    dir: &Path,
+    rel_prefix: &str,
+    prune_hidden: bool,
+    pattern: &str,
+    out: &mut Vec<u8>,
+) {
+    let Ok(read_dir) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut items: Vec<(String, PathBuf)> = read_dir
+        .filter_map(|entry| entry.ok())
+        .map(|entry| {
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                entry.path(),
+            )
+        })
+        .collect();
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, path) in items {
+        if prune_hidden && name.starts_with('.') {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let file_type = meta.file_type();
+        let kind = if file_type.is_symlink() {
+            'l'
+        } else if file_type.is_dir() {
+            'd'
+        } else if file_type.is_file() {
+            'f'
+        } else {
+            'p'
+        };
+        let rel = if rel_prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{rel_prefix}/{name}")
+        };
+        if glob_matches(pattern, &name) {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_secs())
+                .unwrap_or(0);
+            let mode = file_mode(&meta, kind == 'd');
+            let size = meta.len();
+            let line = format!("{kind}\t{size}\t{mtime}.0000000000\t{mode:o}\t{rel}\0");
+            out.extend_from_slice(line.as_bytes());
+        } else {
+            out.extend_from_slice(b"S\0");
+        }
+        if kind == 'd' {
+            collect_find_records(&path, &rel, prune_hidden, pattern, out);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn file_mode(meta: &std::fs::Metadata, _is_dir: bool) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o7777
+}
+
+#[cfg(not(unix))]
+fn file_mode(_meta: &std::fs::Metadata, is_dir: bool) -> u32 {
+    if is_dir { 0o755 } else { 0o644 }
 }
 
 /// Starts an in-process SSH server on an ephemeral 127.0.0.1 port.

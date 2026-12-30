@@ -201,6 +201,11 @@ pub struct RemoteBrowser {
     pub delete_failures: Vec<(String, String)>,
     /// Successful deletions in the active batch.
     pub deleted_count: usize,
+    /// Path to select (and reveal) once the next normal listing arrives;
+    /// set when opening a file from recursive search results.
+    pub pending_select: Option<String>,
+    /// Visible row index to scroll to after a pending selection was applied.
+    pub reveal_index: Option<usize>,
     next_request_id: RequestId,
 }
 
@@ -238,6 +243,8 @@ impl RemoteBrowser {
             delete_paths: Vec::new(),
             delete_failures: Vec::new(),
             deleted_count: 0,
+            pending_select: None,
+            reveal_index: None,
             next_request_id: 0,
         }
     }
@@ -335,6 +342,8 @@ impl RemoteBrowser {
         self.load_error = None;
         self.loaded_once = false;
         self.deleting.clear();
+        self.pending_select = None;
+        self.reveal_index = None;
     }
 
     /// Navigates to `target` (normalized), pushing the current path to the
@@ -422,6 +431,8 @@ impl RemoteBrowser {
             self.filter.clear();
             self.inline_edit = None;
             self.deleting.clear();
+            self.pending_select = None;
+            self.reveal_index = None;
             self.rebuild_visible();
             return ListOutcome::Listed { probe: true };
         }
@@ -433,6 +444,15 @@ impl RemoteBrowser {
             && !visible.contains(anchor.as_str())
         {
             self.anchor = None;
+        }
+        self.reveal_index = None;
+        if let Some(pending) = self.pending_select.take()
+            && let Some(index) = self.visible_index_of(&pending)
+        {
+            self.selection.clear();
+            self.selection.insert(pending.clone());
+            self.anchor = Some(pending);
+            self.reveal_index = Some(index);
         }
         ListOutcome::Listed { probe: false }
     }
@@ -458,6 +478,8 @@ impl RemoteBrowser {
         self.loading = false;
         self.loaded_once = true;
         self.load_error = Some(error.clone());
+        self.pending_select = None;
+        self.reveal_index = None;
         ListOutcome::Failed(error)
     }
 
@@ -490,6 +512,13 @@ impl RemoteBrowser {
     pub fn set_filter(&mut self, filter: &str) {
         self.filter = filter.to_string();
         self.rebuild_visible();
+    }
+
+    /// Updates the filter text without recomputing the visible rows or
+    /// pruning the selection (used while recursive search results own the
+    /// list view; the text stays as the fallback current-directory filter).
+    pub fn set_filter_text(&mut self, filter: &str) {
+        self.filter = filter.to_string();
     }
 
     /// Toggles hidden-file visibility and recomputes the visible row set.
@@ -767,6 +796,14 @@ pub fn sort_entries(entries: &mut [FsEntry], sort: SortPreference) {
             })
             .then_with(|| compare_names(a, b))
     });
+}
+
+/// Folder-first then natural-name ordering used by recursive search result
+/// rows inside one directory.
+pub(crate) fn compare_entries_folder_then_name(a: &FsEntry, b: &FsEntry) -> std::cmp::Ordering {
+    is_folder_like(b)
+        .cmp(&is_folder_like(a))
+        .then_with(|| compare_names(a, b))
 }
 
 fn directional(ordering: std::cmp::Ordering, ascending: bool) -> std::cmp::Ordering {
@@ -1263,6 +1300,62 @@ mod tests {
         assert!(b.filter.is_empty());
         assert_eq!(b.back, vec!["/home/user"]);
         assert_eq!(b.visible[0].name, "b.md");
+    }
+
+    #[test]
+    fn pending_select_selects_and_reveals_entry_after_listing() {
+        let mut b = browser();
+        let (id, path) = b.navigate_request("/home/user/docs");
+        let mut a = entry("a.txt", EntryKind::File, Some(1), None);
+        a.path = "/home/user/docs/a.txt".to_string();
+        let mut note = entry("note.txt", EntryKind::File, Some(2), None);
+        note.path = "/home/user/docs/note.txt".to_string();
+        b.pending_select = Some("/home/user/docs/note.txt".to_string());
+        assert!(matches!(
+            b.on_listed(id, &path, vec![a.clone(), note.clone()]),
+            ListOutcome::Listed { probe: false }
+        ));
+        assert_eq!(b.selection.len(), 1);
+        assert!(b.selection.contains("/home/user/docs/note.txt"));
+        assert_eq!(b.anchor.as_deref(), Some("/home/user/docs/note.txt"));
+        assert_eq!(
+            b.reveal_index,
+            Some(b.visible_index_of("/home/user/docs/note.txt").unwrap())
+        );
+        assert!(b.pending_select.is_none());
+
+        // Missing pending paths are dropped without changing the selection.
+        let (id, path) = b.refresh_request();
+        b.pending_select = Some("/home/user/docs/missing.txt".to_string());
+        assert!(matches!(
+            b.on_listed(id, &path, vec![a, note]),
+            ListOutcome::Listed { probe: false }
+        ));
+        assert!(b.pending_select.is_none());
+        assert!(b.reveal_index.is_none());
+        assert_eq!(b.selection.len(), 1);
+    }
+
+    #[test]
+    fn set_filter_text_keeps_visible_rows_and_selection_until_rebuilt() {
+        let mut b = browser();
+        listed(
+            &mut b,
+            vec![
+                entry("a.txt", EntryKind::File, Some(1), None),
+                entry("b.log", EntryKind::File, Some(2), None),
+            ],
+        );
+        b.select_all_visible();
+        b.set_filter_text("a");
+        assert_eq!(b.filter, "a");
+        // Recursive results own the view: rows/selection are not pruned yet.
+        assert_eq!(b.visible_len(), 2);
+        assert_eq!(b.selected_count(), 2);
+        // Switching back to the current-directory filter prunes as usual.
+        b.set_filter("a");
+        assert_eq!(b.visible_len(), 1);
+        assert_eq!(b.selected_count(), 1);
     }
 
     #[test]

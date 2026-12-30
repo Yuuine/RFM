@@ -8,6 +8,7 @@
 //! their slot. Only one tab's slot is active at a time and its `TabEntry` has
 //! `slot: None`.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::InputState;
@@ -28,6 +29,7 @@ use crate::ui::files::RemoteBrowser;
 use crate::ui::font_scale::font_px;
 use crate::ui::palette::*;
 use crate::ui::remote::{RemoteDeleteConfirm, RemoteUi};
+use crate::ui::search::SearchState;
 use crate::ui::state::{ConnectionUi, Screen, ToastKind};
 use crate::ui::transfer::TransferUi;
 use crate::ui::widgets::{app_icon_logo, dot};
@@ -277,6 +279,10 @@ pub(crate) struct TabSlot {
     /// When a restored directory fails its first listing, fall back once to
     /// this profile home directory (and clear the restored history).
     pub(crate) restore_fallback_home: Option<String>,
+    /// Search box state (scope toggle, recursive scan index/progress).
+    pub(crate) search: SearchState,
+    /// Debounce task that starts a recursive scan after typing pauses.
+    pub(crate) search_debounce_task: Option<Task<()>>,
 }
 
 impl TabSlot {
@@ -289,7 +295,7 @@ impl TabSlot {
         fs: FsService,
         transfer: TransferService,
     ) -> Self {
-        let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("过滤当前目录"));
+        let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索当前目录"));
         let path_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("输入绝对路径或以 ~ 开头的路径"));
         let filter_subscription =
@@ -345,6 +351,8 @@ impl TabSlot {
             paste_focus_pending: false,
             restored_remote: None,
             restore_fallback_home: None,
+            search: SearchState::default(),
+            search_debounce_task: None,
         }
     }
 
@@ -360,7 +368,7 @@ impl TabSlot {
     ) -> Result<Self, String> {
         let ssh = SshService::new(ssh_config.clone())
             .map_err(|error| format!("无法新建标签页：{}", error.user_message()))?;
-        let fs = FsService::new(Some(log.clone()))
+        let fs = FsService::with_exec_opener(Some(log.clone()), Arc::new(ssh.exec_handle()))
             .map_err(|error| format!("无法新建标签页：{}", error.user_message()))?;
         let transfer = TransferService::new(Some(log.clone()))
             .map_err(|message| format!("无法新建标签页：{message}"))?;

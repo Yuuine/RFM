@@ -114,13 +114,21 @@ impl AppShell {
         let view = cx.entity();
 
         // 6 px padding top/bottom, 32 px per item, 9 px per separator.
+        let searching = self.recursive_search_active();
         let file_row_is_dir = match &menu.kind {
-            MenuKind::FileRow { path } => self
-                .active
-                .remote
-                .visible
-                .iter()
-                .any(|entry| entry.path == *path && entry.enter_path().is_some()),
+            MenuKind::FileRow { path } => {
+                self.active
+                    .remote
+                    .visible
+                    .iter()
+                    .any(|entry| entry.path == *path && entry.enter_path().is_some())
+                    || self
+                        .active
+                        .search
+                        .visible
+                        .iter()
+                        .any(|hit| hit.entry.path == *path && hit.entry.enter_path().is_some())
+            }
             _ => false,
         };
         let (width, height) = match menu.kind {
@@ -307,7 +315,7 @@ impl AppShell {
                         "重命名",
                         Icon::new(ExtraIcon::Pencil),
                         false,
-                        selected == 1,
+                        selected == 1 && !searching,
                         Some("F2"),
                     )
                     .into_any_element(),
@@ -328,6 +336,7 @@ impl AppShell {
             }
             MenuKind::ToolbarNew => {
                 let can_create = self.active.ui.reconnect.is_none()
+                    && !searching
                     && self.active.remote.pending_new_folder.is_none()
                     && self.active.remote.pending_new_file.is_none();
                 let highlight = menu.highlight;
@@ -359,7 +368,8 @@ impl AppShell {
                 );
             }
             MenuKind::Blank => {
-                let can_create = self.active.remote.pending_new_folder.is_none()
+                let can_create = !searching
+                    && self.active.remote.pending_new_folder.is_none()
                     && self.active.remote.pending_new_file.is_none();
                 children.push(
                     menu_item_full(

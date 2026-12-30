@@ -29,6 +29,7 @@ icon_assets!(
         FolderUp,
         FilePlus,
         Folder,
+        FolderTree,
         Eye,
         AppWindow,
         SlidersHorizontal,

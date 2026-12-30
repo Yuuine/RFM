@@ -30,6 +30,7 @@ pub mod overlays;
 pub mod palette;
 pub mod recovery;
 pub mod remote;
+pub mod search;
 pub mod settings;
 pub mod state;
 pub mod tabs;

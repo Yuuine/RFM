@@ -1404,6 +1404,22 @@ mod tests {
         assert_eq!(reopened.settings().tabs, Some(saved));
     }
     #[test]
+    fn legacy_search_max_results_field_is_ignored() {
+        let dir = TempDir::new("search-limit-legacy");
+        let legacy = r#"{"version":1,"show_hidden":false,"search_max_results":100000}"#;
+        fs::write(dir.path(), legacy).unwrap();
+        let (mut store, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        assert!(!store.settings().show_hidden);
+        store
+            .update(|settings| settings.show_hidden = true)
+            .unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.path()).unwrap()).unwrap();
+        assert!(saved.get("search_max_results").is_none());
+    }
+
+    #[test]
     fn remember_tabs_off_clears_saved_tabs() {
         let dir = TempDir::new("remember-tabs");
         let (mut store, notice) = SettingsStore::open(dir.path(), fixed_clock());

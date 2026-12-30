@@ -73,10 +73,12 @@ $catalog = [ordered]@{
             'connected',
             'remote-empty',
             'remote-error',
+            'remote-filter',
             'remote-filter-empty',
             'remote-delete-confirm',
             'remote-file-menu',
             'remote-blank-menu',
+            'remote-search',
             'paste-confirm',
             'new-menu',
             'remote-rename'

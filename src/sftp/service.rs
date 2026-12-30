@@ -5,22 +5,50 @@
 //! commands with caller-chosen `request_id`s and drains events on its timer.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use russh_sftp::client::SftpSession;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::protocol::{OpenFlags, StatusCode};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::config::ProfileId;
 use crate::logging::{AppLog, LogLevel, raw_event};
 use crate::sftp::entry::{EntryKind, FsEntry};
 use crate::sftp::error::{FsError, FsErrorKind};
 use crate::sftp::path::{join_remote, normalize_remote, resolve_link_target, validate_entry_name};
-use crate::ssh::{ActiveSftp, runtime_handle};
+use crate::sftp::search::{
+    ExecFallback, ExecSearchOutcome, ExecTimeouts, ProbeOutcome, SearchHit, SearchLimits,
+    SearchOptions, SearchSnapshot, probe_gnu_find, scan_exec, scan_recursive,
+};
+use crate::ssh::{ActiveSftp, ExecError, ExecStream, SshExecHandle, runtime_handle};
 
 /// Caller-chosen request identifier echoed on the completion event.
 pub type RequestId = u64;
+
+/// Source of one-shot remote `exec` streams used by the search engine.
+///
+/// Production wires it to [`SshExecHandle`]; tests may inject another
+/// implementation.
+pub trait ExecOpener: Send + Sync {
+    /// Requests a one-shot remote command stream on the active connection.
+    fn open_exec(
+        &self,
+        command: String,
+        timeout: Duration,
+    ) -> Option<oneshot::Receiver<Result<ExecStream, ExecError>>>;
+}
+
+impl ExecOpener for SshExecHandle {
+    fn open_exec(
+        &self,
+        command: String,
+        timeout: Duration,
+    ) -> Option<oneshot::Receiver<Result<ExecStream, ExecError>>> {
+        SshExecHandle::open_exec(self, command, timeout)
+    }
+}
 
 /// Live control SFTP session handed to the service after `Connected`.
 #[derive(Clone)]
@@ -88,6 +116,18 @@ pub enum FsCommand {
         request_id: RequestId,
         paths: Vec<String>,
     },
+    /// Recursively search entries below `root` whose names match `query`;
+    /// throttled top-K `SearchSnapshot` events arrive while scanning followed
+    /// by `SearchFinished` (or `SearchFailed`). A new `StartSearch` cancels
+    /// the previous search.
+    StartSearch {
+        request_id: RequestId,
+        root: String,
+        show_hidden: bool,
+        query: String,
+    },
+    /// Cancels the in-flight search when `request_id` matches it.
+    CancelSearch { request_id: RequestId },
 }
 
 /// Events emitted by [`FsService`].
@@ -154,6 +194,27 @@ pub enum FsEvent {
     },
     /// All top-level items of a delete request have been processed.
     DeleteFinished { request_id: RequestId },
+    /// Throttled top-K snapshot of a recursive search, replacing the UI list.
+    SearchSnapshot {
+        request_id: RequestId,
+        hits: Arc<[SearchHit]>,
+        matched: usize,
+        scanned: usize,
+        truncated: bool,
+    },
+    /// A recursive search finished normally (after its final snapshot).
+    SearchFinished {
+        request_id: RequestId,
+        matched: usize,
+        scanned: usize,
+        truncated: bool,
+    },
+    /// A recursive search could not start or its root directory was unreadable.
+    SearchFailed {
+        request_id: RequestId,
+        root: String,
+        error: FsError,
+    },
 }
 
 /// Why the service could not start.
@@ -194,11 +255,34 @@ impl FsService {
         Ok(Self::with_runtime_handle(handle, log))
     }
 
+    /// Creates the service with a remote `exec` opener (recursive searches
+    /// use the server-side find engine when available and fall back to SFTP).
+    pub fn with_exec_opener(
+        log: Option<AppLog>,
+        opener: Arc<dyn ExecOpener>,
+    ) -> Result<Self, FsServiceError> {
+        let handle =
+            runtime_handle().map_err(|error| FsServiceError::Runtime(error.to_string()))?;
+        Ok(Self::with_runtime_handle_and_opener(
+            handle,
+            log,
+            Some(opener),
+        ))
+    }
+
     /// Creates the service on an explicit runtime (tests).
     pub(crate) fn with_runtime_handle(handle: tokio::runtime::Handle, log: Option<AppLog>) -> Self {
+        Self::with_runtime_handle_and_opener(handle, log, None)
+    }
+
+    fn with_runtime_handle_and_opener(
+        handle: tokio::runtime::Handle,
+        log: Option<AppLog>,
+        exec_opener: Option<Arc<dyn ExecOpener>>,
+    ) -> Self {
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
-        handle.spawn(run_worker(command_rx, event_tx, log));
+        handle.spawn(run_worker(command_rx, event_tx, log, exec_opener));
         Self {
             command_tx,
             event_rx,
@@ -235,16 +319,100 @@ impl FsService {
 // Worker
 // ---------------------------------------------------------------------------
 
+/// Cached result of the per-session GNU find capability probe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExecMode {
+    GnuFind,
+    Unsupported,
+}
+
+struct ExecCapability {
+    generation: u64,
+    mode: Option<ExecMode>,
+}
+
+fn reset_capability(capability: &Mutex<ExecCapability>) {
+    let mut guard = capability.lock().unwrap_or_else(|e| e.into_inner());
+    guard.generation = guard.generation.wrapping_add(1);
+    guard.mode = None;
+}
+
+fn set_capability(capability: &Mutex<ExecCapability>, generation: u64, mode: ExecMode) {
+    let mut guard = capability.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.generation == generation {
+        guard.mode = Some(mode);
+    }
+}
+
 async fn run_worker(
     mut command_rx: mpsc::UnboundedReceiver<FsCommand>,
     event_tx: mpsc::UnboundedSender<FsEvent>,
     log: Option<AppLog>,
+    exec_opener: Option<Arc<dyn ExecOpener>>,
 ) {
     let mut session: Option<FsSession> = None;
+    let mut active_search: Option<(RequestId, watch::Sender<bool>)> = None;
+    let capability = Arc::new(Mutex::new(ExecCapability {
+        generation: 0,
+        mode: None,
+    }));
     while let Some(command) = command_rx.recv().await {
         match command {
-            FsCommand::Attach(attached) => session = Some(attached),
-            FsCommand::Detach => session = None,
+            FsCommand::Attach(attached) => {
+                session = Some(attached);
+                reset_capability(&capability);
+            }
+            FsCommand::Detach => {
+                cancel_search(&mut active_search);
+                session = None;
+                reset_capability(&capability);
+            }
+            FsCommand::CancelSearch { request_id } => {
+                if active_search
+                    .as_ref()
+                    .is_some_and(|(active_id, _)| *active_id == request_id)
+                {
+                    cancel_search(&mut active_search);
+                }
+            }
+            FsCommand::StartSearch {
+                request_id,
+                root,
+                show_hidden,
+                query,
+            } => {
+                cancel_search(&mut active_search);
+                let root = normalize_remote(&root);
+                let Some(active) = session.clone() else {
+                    let error = FsError::new(FsErrorKind::NotConnected);
+                    log_failure(&log, "search", &root, &error);
+                    let _ = event_tx.send(FsEvent::SearchFailed {
+                        request_id,
+                        root,
+                        error,
+                    });
+                    continue;
+                };
+                let (cancel_tx, cancel_rx) = watch::channel(false);
+                active_search = Some((request_id, cancel_tx));
+                let generation = capability
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .generation;
+                tokio::spawn(run_search_task(
+                    request_id,
+                    root,
+                    show_hidden,
+                    query,
+                    active,
+                    exec_opener.clone(),
+                    capability.clone(),
+                    generation,
+                    cancel_rx,
+                    event_tx.clone(),
+                    log.clone(),
+                ));
+            }
             other => {
                 let Some(active) = session.clone() else {
                     send_not_connected(&event_tx, other, &log);
@@ -257,6 +425,197 @@ async fn run_worker(
                 });
             }
         }
+    }
+    cancel_search(&mut active_search);
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_search_task(
+    request_id: RequestId,
+    root: String,
+    show_hidden: bool,
+    query: String,
+    active: FsSession,
+    exec_opener: Option<Arc<dyn ExecOpener>>,
+    capability: Arc<Mutex<ExecCapability>>,
+    generation: u64,
+    mut cancel_rx: watch::Receiver<bool>,
+    event_tx: mpsc::UnboundedSender<FsEvent>,
+    log: Option<AppLog>,
+) {
+    let options = SearchOptions {
+        show_hidden,
+        limits: SearchLimits::default(),
+    };
+
+    if let Some(opener) = exec_opener {
+        let mut mode = {
+            let guard = capability.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.generation == generation {
+                guard.mode
+            } else {
+                None
+            }
+        };
+        if mode.is_none() {
+            match probe_gnu_find(
+                opener.as_ref(),
+                ExecTimeouts::default().probe,
+                &mut cancel_rx,
+            )
+            .await
+            {
+                ProbeOutcome::Cancelled => return,
+                ProbeOutcome::Gnu => {
+                    set_capability(&capability, generation, ExecMode::GnuFind);
+                    mode = Some(ExecMode::GnuFind);
+                    record_event(&log, LogLevel::Info, "exec_probe", &[("ok", "1")]);
+                }
+                ProbeOutcome::Unsupported => {
+                    set_capability(&capability, generation, ExecMode::Unsupported);
+                    mode = Some(ExecMode::Unsupported);
+                    record_event(&log, LogLevel::Info, "exec_probe", &[("ok", "0")]);
+                }
+            }
+        }
+        if mode == Some(ExecMode::GnuFind) {
+            let emit_tx = event_tx.clone();
+            let outcome = scan_exec(
+                opener.as_ref(),
+                &root,
+                &query,
+                options,
+                &mut cancel_rx,
+                ExecTimeouts::default(),
+                |snapshot| {
+                    send_search_snapshot(&emit_tx, request_id, snapshot);
+                },
+            )
+            .await;
+            match outcome {
+                ExecSearchOutcome::Finished(summary) => {
+                    log_search_finished(
+                        &log,
+                        "exec",
+                        summary.scanned,
+                        summary.matched,
+                        summary.truncated,
+                    );
+                    let _ = event_tx.send(FsEvent::SearchFinished {
+                        request_id,
+                        matched: summary.matched,
+                        scanned: summary.scanned,
+                        truncated: summary.truncated,
+                    });
+                    return;
+                }
+                ExecSearchOutcome::Cancelled => return,
+                ExecSearchOutcome::Fallback(reason) => {
+                    record_fallback(&log, reason);
+                    set_capability(&capability, generation, ExecMode::Unsupported);
+                }
+                ExecSearchOutcome::Failed(error) => {
+                    log_failure(&log, "search", &root, &error);
+                    let _ = event_tx.send(FsEvent::SearchFailed {
+                        request_id,
+                        root,
+                        error,
+                    });
+                    return;
+                }
+            }
+        }
+    }
+
+    let emit_tx = event_tx.clone();
+    let result = scan_recursive(
+        active.sftp.clone(),
+        &root,
+        &query,
+        options,
+        &mut cancel_rx,
+        |snapshot| {
+            send_search_snapshot(&emit_tx, request_id, snapshot);
+        },
+    )
+    .await;
+    match result {
+        Ok(summary) if summary.cancelled => {}
+        Ok(summary) => {
+            log_search_finished(
+                &log,
+                "sftp",
+                summary.scanned,
+                summary.matched,
+                summary.truncated,
+            );
+            let _ = event_tx.send(FsEvent::SearchFinished {
+                request_id,
+                matched: summary.matched,
+                scanned: summary.scanned,
+                truncated: summary.truncated,
+            });
+        }
+        Err(error) => {
+            log_failure(&log, "search", &root, &error);
+            let _ = event_tx.send(FsEvent::SearchFailed {
+                request_id,
+                root,
+                error,
+            });
+        }
+    }
+}
+
+fn send_search_snapshot(
+    event_tx: &mpsc::UnboundedSender<FsEvent>,
+    request_id: RequestId,
+    snapshot: SearchSnapshot,
+) {
+    let _ = event_tx.send(FsEvent::SearchSnapshot {
+        request_id,
+        hits: snapshot.hits,
+        matched: snapshot.matched,
+        scanned: snapshot.scanned,
+        truncated: snapshot.truncated,
+    });
+}
+
+fn log_search_finished(
+    log: &Option<AppLog>,
+    engine: &str,
+    scanned: usize,
+    matched: usize,
+    truncated: bool,
+) {
+    let scanned = scanned.to_string();
+    let matched = matched.to_string();
+    let truncated = if truncated { "1" } else { "0" };
+    record_event(
+        log,
+        LogLevel::Info,
+        "search_finished",
+        &[
+            ("engine", engine),
+            ("scanned", &scanned),
+            ("matched", &matched),
+            ("truncated", truncated),
+        ],
+    );
+}
+
+fn record_fallback(log: &Option<AppLog>, reason: ExecFallback) {
+    record_event(
+        log,
+        LogLevel::Info,
+        "exec_fallback",
+        &[("reason", reason.reason())],
+    );
+}
+
+fn cancel_search(active: &mut Option<(RequestId, watch::Sender<bool>)>) {
+    if let Some((_, cancel)) = active.take() {
+        let _ = cancel.send(true);
     }
 }
 
@@ -337,6 +696,19 @@ fn send_not_connected(
             );
             let _ = event_tx.send(FsEvent::DeleteFinished { request_id });
         }
+        FsCommand::StartSearch {
+            request_id, root, ..
+        } => {
+            let error = error();
+            let root = normalize_remote(&root);
+            log_failure(log, "search", &root, &error);
+            let _ = event_tx.send(FsEvent::SearchFailed {
+                request_id,
+                root,
+                error,
+            });
+        }
+        FsCommand::CancelSearch { .. } => {}
         FsCommand::Attach(_) | FsCommand::Detach => {}
     }
 }
@@ -509,7 +881,10 @@ async fn handle_command(
             }
             let _ = event_tx.send(FsEvent::DeleteFinished { request_id });
         }
-        FsCommand::Attach(_) | FsCommand::Detach => {}
+        FsCommand::Attach(_)
+        | FsCommand::Detach
+        | FsCommand::StartSearch { .. }
+        | FsCommand::CancelSearch { .. } => {}
     }
 }
 

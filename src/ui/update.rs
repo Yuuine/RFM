@@ -491,12 +491,7 @@ impl AppShell {
             UpdateState::Checking => h_flex()
                 .items_center()
                 .gap(px(8.))
-                .child(spinning_icon(
-                    "settings-update-spinner",
-                    Icon::new(IconName::LoaderCircle)
-                        .size(px(16.))
-                        .text_color(rgb(PRIMARY)),
-                ))
+                .child(spinner("settings-update-spinner", 16., rgb(PRIMARY)))
                 .child(
                     div()
                         .text_size(font_px(13.))
@@ -507,12 +502,7 @@ impl AppShell {
             UpdateState::Verifying(_) => h_flex()
                 .items_center()
                 .gap(px(8.))
-                .child(spinning_icon(
-                    "settings-update-spinner",
-                    Icon::new(IconName::LoaderCircle)
-                        .size(px(16.))
-                        .text_color(rgb(PRIMARY)),
-                ))
+                .child(spinner("settings-update-spinner", 16., rgb(PRIMARY)))
                 .child(
                     div()
                         .text_size(font_px(13.))
@@ -547,12 +537,7 @@ impl AppShell {
                     h_flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(spinning_icon(
-                            "settings-update-spinner",
-                            Icon::new(IconName::LoaderCircle)
-                                .size(px(16.))
-                                .text_color(rgb(PRIMARY)),
-                        ))
+                        .child(spinner("settings-update-spinner", 16., rgb(PRIMARY)))
                         .child(
                             div()
                                 .text_size(font_px(13.))

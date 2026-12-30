@@ -1,8 +1,6 @@
-//! Low-level shared UI primitives (spinners, icons, checkbox/radio, dots) and
+//! Low-level shared UI primitives (icons, checkbox/radio, dots) and
 //! compatibility re-exports of the reusable component layer in
 //! [`crate::ui::components`].
-
-use std::time::Duration;
 
 use gpui_kit::component::IconName;
 use gpui_kit::component::{Icon, h_flex};
@@ -14,26 +12,8 @@ use crate::ui::font_scale::font_px;
 // Keep existing `crate::ui::widgets::*` imports working; new code should
 // prefer `crate::ui::components::*`.
 pub(crate) use crate::ui::components::{
-    BtnKind, btn, btn_disabled, icon_btn, modal_layer, switch, yang_btn,
+    BtnKind, btn, btn_disabled, icon_btn, modal_layer, spinner, switch, yang_btn,
 };
-
-/// Duration of one full turn of the in-progress status icons.
-const SPINNER_TURN: Duration = Duration::from_millis(900);
-
-/// A status icon that rotates continuously (one turn every 0.9 s, capped at
-/// 30 fps) for in-progress states: connecting / authenticating, reconnecting,
-/// loading a directory and deleting rows. The caller passes a stable element
-/// id so re-renders (including label changes such as 正在连接 → 正在认证) keep
-/// the current angle instead of restarting. `with_animation` schedules frames
-/// only while the element stays mounted and automatically renders a static
-/// frame without requesting frames when reduced motion is enabled.
-pub fn spinning_icon(id: impl Into<ElementId>, icon: Icon) -> impl IntoElement {
-    icon.with_animation(
-        id,
-        Animation::new(SPINNER_TURN).repeat().with_max_fps(30.0),
-        |icon, delta| icon.transform(Transformation::rotate(percentage(delta.clamp(0., 1.)))),
-    )
-}
 
 /// Renders a two-colour glyph (main + accent SVG layers) as one sized box.
 pub fn layered_glyph(icon: &crate::assets::LayeredIcon, size: f32) -> Div {
