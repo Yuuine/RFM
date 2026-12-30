@@ -201,6 +201,11 @@ pub struct RemoteBrowser {
     pub delete_failures: Vec<(String, String)>,
     /// Successful deletions in the active batch.
     pub deleted_count: usize,
+    /// Path to select (and reveal) once the next normal listing arrives;
+    /// set when opening a file from recursive search results.
+    pub pending_select: Option<String>,
+    /// Visible row index to scroll to after a pending selection was applied.
+    pub reveal_index: Option<usize>,
     next_request_id: RequestId,
 }
 
@@ -238,6 +243,8 @@ impl RemoteBrowser {
             delete_paths: Vec::new(),
             delete_failures: Vec::new(),
             deleted_count: 0,
+            pending_select: None,
+            reveal_index: None,
             next_request_id: 0,
         }
     }
@@ -335,6 +342,8 @@ impl RemoteBrowser {
         self.load_error = None;
         self.loaded_once = false;
         self.deleting.clear();
+        self.pending_select = None;
+        self.reveal_index = None;
     }
 
     /// Navigates to `target` (normalized), pushing the current path to the
@@ -422,6 +431,8 @@ impl RemoteBrowser {
             self.filter.clear();
             self.inline_edit = None;
             self.deleting.clear();
+            self.pending_select = None;
+            self.reveal_index = None;
             self.rebuild_visible();
             return ListOutcome::Listed { probe: true };
         }
@@ -433,6 +444,15 @@ impl RemoteBrowser {
             && !visible.contains(anchor.as_str())
         {
             self.anchor = None;
+        }
+        self.reveal_index = None;
+        if let Some(pending) = self.pending_select.take()
+            && let Some(index) = self.visible_index_of(&pending)
+        {
+            self.selection.clear();
+            self.selection.insert(pending.clone());
+            self.anchor = Some(pending);
+            self.reveal_index = Some(index);
         }
         ListOutcome::Listed { probe: false }
     }
@@ -458,6 +478,8 @@ impl RemoteBrowser {
         self.loading = false;
         self.loaded_once = true;
         self.load_error = Some(error.clone());
+        self.pending_select = None;
+        self.reveal_index = None;
         ListOutcome::Failed(error)
     }
 
@@ -490,6 +512,13 @@ impl RemoteBrowser {
     pub fn set_filter(&mut self, filter: &str) {
         self.filter = filter.to_string();
         self.rebuild_visible();
+    }
+
+    /// Updates the filter text without recomputing the visible rows or
+    /// pruning the selection (used while recursive search results own the
+    /// list view; the text stays as the fallback current-directory filter).
+    pub fn set_filter_text(&mut self, filter: &str) {
+        self.filter = filter.to_string();
     }
 
     /// Toggles hidden-file visibility and recomputes the visible row set.
@@ -535,6 +564,19 @@ impl RemoteBrowser {
     /// Total number of entries in the current directory (before filtering).
     pub fn total_len(&self) -> usize {
         self.entries.len()
+    }
+
+    /// Number of entries visible under the current hidden-file setting,
+    /// before applying the search filter.
+    pub fn visible_unfiltered_len(&self) -> usize {
+        if self.show_hidden {
+            self.total_len()
+        } else {
+            self.entries
+                .iter()
+                .filter(|entry| !is_hidden(&entry.name))
+                .count()
+        }
     }
 
     /// Whether the filter input is non-empty.
@@ -769,6 +811,14 @@ pub fn sort_entries(entries: &mut [FsEntry], sort: SortPreference) {
     });
 }
 
+/// Folder-first then natural-name ordering used by recursive search result
+/// rows inside one directory.
+pub(crate) fn compare_entries_folder_then_name(a: &FsEntry, b: &FsEntry) -> std::cmp::Ordering {
+    is_folder_like(b)
+        .cmp(&is_folder_like(a))
+        .then_with(|| compare_names(a, b))
+}
+
 fn directional(ordering: std::cmp::Ordering, ascending: bool) -> std::cmp::Ordering {
     if ascending {
         ordering
@@ -892,6 +942,90 @@ pub fn breadcrumbs(path: &str, home_dir: &str) -> Vec<Breadcrumb> {
         });
     }
     crumbs
+}
+
+/// Horizontal padding (left and right) of one breadcrumb segment.
+pub(crate) const CRUMB_PADDING_X: f32 = 8.0;
+/// Icon (16 px) plus gap (5 px) before a Home/Root crumb label.
+const CRUMB_ICON_AND_GAP: f32 = 21.0;
+/// Width of a `›` separator icon.
+const CRUMB_SEPARATOR_WIDTH: f32 = 12.0;
+/// Gap between children in the path bar (`h_flex().gap(px(2.))`).
+const CRUMB_BAR_GAP: f32 = 2.0;
+/// Minimum empty distance kept between the last visible crumb and the right
+/// content edge of the path bar.
+pub(crate) const BREADCRUMB_RIGHT_GAP: f32 = 12.0;
+
+/// Which trailing breadcrumbs remain visible after width-based truncation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BreadcrumbLayout {
+    /// Index of the first visible crumb in the original [`breadcrumbs`] list.
+    pub start: usize,
+    /// Whether a leading `…` segment is shown before `crumbs[start]`.
+    pub ellipsis: bool,
+}
+
+fn crumb_width(crumb: &Breadcrumb, measure: &impl Fn(&str) -> f32) -> f32 {
+    let icon = if crumb.kind == CrumbKind::Segment {
+        0.0
+    } else {
+        CRUMB_ICON_AND_GAP
+    };
+    CRUMB_PADDING_X * 2.0 + icon + measure(&crumb.label)
+}
+
+fn crumbs_total_width(widths: &[f32], ellipsis_width: f32, ellipsis: bool) -> f32 {
+    let count = widths.len();
+    if count == 0 {
+        return 0.0;
+    }
+    let separators = if ellipsis { count } else { count - 1 };
+    let items = count + separators + usize::from(ellipsis);
+    let labels: f32 = widths.iter().sum();
+    let ellipsis_part = if ellipsis { ellipsis_width } else { 0.0 };
+    let gaps = items.saturating_sub(1) as f32 * CRUMB_BAR_GAP;
+    labels + ellipsis_part + separators as f32 * CRUMB_SEPARATOR_WIDTH + gaps
+}
+
+/// Chooses the trailing breadcrumbs that fit in `content_width` (the path
+/// bar's inner width, before the trailing blank click area). When the full
+/// trail does not fit, the prefix is replaced by a leading `…` item and the
+/// rightmost (current directory) crumbs are kept; [`BREADCRUMB_RIGHT_GAP`] is
+/// always reserved on the right so the last crumb never touches the border.
+pub fn layout_breadcrumbs(
+    crumbs: &[Breadcrumb],
+    content_width: f32,
+    measure: impl Fn(&str) -> f32,
+) -> BreadcrumbLayout {
+    let full = BreadcrumbLayout {
+        start: 0,
+        ellipsis: false,
+    };
+    if crumbs.is_empty() {
+        return full;
+    }
+    let budget = (content_width - BREADCRUMB_RIGHT_GAP).max(0.0);
+    let widths: Vec<f32> = crumbs
+        .iter()
+        .map(|crumb| crumb_width(crumb, &measure))
+        .collect();
+    if crumbs_total_width(&widths, 0.0, false) <= budget {
+        return full;
+    }
+    let ellipsis_width = CRUMB_PADDING_X * 2.0 + measure("…");
+    let mut start = crumbs.len() - 1;
+    while start > 0 {
+        let candidate = start - 1;
+        if crumbs_total_width(&widths[candidate..], ellipsis_width, true) <= budget {
+            start = candidate;
+        } else {
+            break;
+        }
+    }
+    BreadcrumbLayout {
+        start,
+        ellipsis: true,
+    }
 }
 
 /// Formats a size in bytes with B / KB / MB / GB / TB (1 decimal for >= KB).
@@ -1182,6 +1316,62 @@ mod tests {
     }
 
     #[test]
+    fn pending_select_selects_and_reveals_entry_after_listing() {
+        let mut b = browser();
+        let (id, path) = b.navigate_request("/home/user/docs");
+        let mut a = entry("a.txt", EntryKind::File, Some(1), None);
+        a.path = "/home/user/docs/a.txt".to_string();
+        let mut note = entry("note.txt", EntryKind::File, Some(2), None);
+        note.path = "/home/user/docs/note.txt".to_string();
+        b.pending_select = Some("/home/user/docs/note.txt".to_string());
+        assert!(matches!(
+            b.on_listed(id, &path, vec![a.clone(), note.clone()]),
+            ListOutcome::Listed { probe: false }
+        ));
+        assert_eq!(b.selection.len(), 1);
+        assert!(b.selection.contains("/home/user/docs/note.txt"));
+        assert_eq!(b.anchor.as_deref(), Some("/home/user/docs/note.txt"));
+        assert_eq!(
+            b.reveal_index,
+            Some(b.visible_index_of("/home/user/docs/note.txt").unwrap())
+        );
+        assert!(b.pending_select.is_none());
+
+        // Missing pending paths are dropped without changing the selection.
+        let (id, path) = b.refresh_request();
+        b.pending_select = Some("/home/user/docs/missing.txt".to_string());
+        assert!(matches!(
+            b.on_listed(id, &path, vec![a, note]),
+            ListOutcome::Listed { probe: false }
+        ));
+        assert!(b.pending_select.is_none());
+        assert!(b.reveal_index.is_none());
+        assert_eq!(b.selection.len(), 1);
+    }
+
+    #[test]
+    fn set_filter_text_keeps_visible_rows_and_selection_until_rebuilt() {
+        let mut b = browser();
+        listed(
+            &mut b,
+            vec![
+                entry("a.txt", EntryKind::File, Some(1), None),
+                entry("b.log", EntryKind::File, Some(2), None),
+            ],
+        );
+        b.select_all_visible();
+        b.set_filter_text("a");
+        assert_eq!(b.filter, "a");
+        // Recursive results own the view: rows/selection are not pruned yet.
+        assert_eq!(b.visible_len(), 2);
+        assert_eq!(b.selected_count(), 2);
+        // Switching back to the current-directory filter prunes as usual.
+        b.set_filter("a");
+        assert_eq!(b.visible_len(), 1);
+        assert_eq!(b.selected_count(), 1);
+    }
+
+    #[test]
     fn hidden_filter_and_windows_default_sorting() {
         let mut b = browser();
         let entries = vec![
@@ -1194,14 +1384,20 @@ mod tests {
         let names: Vec<&str> = b.visible.iter().map(|e| e.name.as_str()).collect();
         // Hidden dot-entries use the normal Windows ordering, not a separate group.
         assert_eq!(names, vec!["adir", ".hidden", "a.txt", "b.txt"]);
+        assert_eq!(b.visible_unfiltered_len(), 4);
 
         b.set_show_hidden(false);
         let names: Vec<&str> = b.visible.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, vec!["adir", "a.txt", "b.txt"]);
+        assert_eq!(b.total_len(), 4);
+        assert_eq!(b.visible_len(), 3);
+        assert_eq!(b.visible_unfiltered_len(), 3);
 
         b.set_filter("TXT");
         let names: Vec<&str> = b.visible.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, vec!["a.txt", "b.txt"]);
+        assert_eq!(b.visible_len(), 2);
+        assert_eq!(b.visible_unfiltered_len(), 3);
         assert!(b.has_filter());
 
         b.set_filter("");
@@ -1554,5 +1750,63 @@ mod tests {
             b.on_listed(id, &path, Vec::new()),
             ListOutcome::Listed { probe: false }
         ));
+    }
+    #[test]
+    fn breadcrumb_layout_keeps_everything_when_it_fits() {
+        let crumbs = breadcrumbs("/home/user/projects/rust", "/home/user");
+        let layout =
+            layout_breadcrumbs(&crumbs, 1000.0, |label| label.chars().count() as f32 * 10.0);
+        assert_eq!(
+            layout,
+            BreadcrumbLayout {
+                start: 0,
+                ellipsis: false,
+            }
+        );
+    }
+
+    #[test]
+    fn breadcrumb_layout_truncates_from_the_left_with_ellipsis_when_narrow() {
+        let crumbs = breadcrumbs(
+            "/home/user/projects/markdown/W19-first/module/W19-L8-10/deep/current",
+            "/home/user",
+        );
+        let measure = |label: &str| label.chars().count() as f32 * 10.0;
+        let narrow = layout_breadcrumbs(&crumbs, 220.0, measure);
+        assert!(narrow.ellipsis);
+        assert!(narrow.start > 0);
+        assert_eq!(crumbs.last().unwrap().label, "current");
+        assert_eq!(
+            crumbs.last().unwrap().label,
+            crumbs[narrow.start..].last().unwrap().label
+        );
+        // The visible suffix must fit inside the content width minus the right gap.
+        let widths: Vec<f32> = crumbs[narrow.start..]
+            .iter()
+            .map(|crumb| {
+                let icon = if crumb.kind == CrumbKind::Segment {
+                    0.0
+                } else {
+                    CRUMB_ICON_AND_GAP
+                };
+                CRUMB_PADDING_X * 2.0 + icon + measure(&crumb.label)
+            })
+            .collect();
+        let ellipsis_width = CRUMB_PADDING_X * 2.0 + measure("…");
+        assert!(crumbs_total_width(&widths, ellipsis_width, true) <= 220.0 - BREADCRUMB_RIGHT_GAP);
+    }
+
+    #[test]
+    fn breadcrumb_layout_grows_the_visible_suffix_with_width() {
+        let crumbs = breadcrumbs(
+            "/home/user/projects/markdown/W19-first/module/W19-L8-10/deep/current",
+            "/home/user",
+        );
+        let measure = |label: &str| label.chars().count() as f32 * 10.0;
+        let narrow = layout_breadcrumbs(&crumbs, 180.0, measure);
+        let wide = layout_breadcrumbs(&crumbs, 420.0, measure);
+        assert!(narrow.ellipsis && wide.ellipsis);
+        assert!(wide.start <= narrow.start);
+        assert!(wide.start < crumbs.len());
     }
 }

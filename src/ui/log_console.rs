@@ -4,12 +4,12 @@
 //! shows "未连接"). Collapsed, its right side shows the active transfer speed
 //! (value only), the read-only summary and a fixed `日志 ∧` toggle. Open, the
 //! bar is pushed up and doubles as the drawer header: the right cluster keeps
-//! fixed slot widths (`筛选日志` / `全部清除`, `仅错误/警告`, the sliding
-//! 传输/日志 switch, copy, speed, summary and `日志 ∨`) so controls never shift
+//! fixed slot widths (`筛选日志` / `全部清除`, `仅错误/警告`, the 传输/日志
+//! switch, copy, speed, summary and `日志 ∨`) so controls never shift
 //! when pages switch or labels change; the drawer body starts directly below.
 //! Entries come from the shared in-memory [`crate::logging::LogBuffer`].
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -22,13 +22,15 @@ use crate::config::{
 };
 use crate::logging::{LOG_BUFFER_CAPACITY, LogEntry, LogLevel};
 use crate::ssh::ConnectionState;
+use crate::ui::components::{SegmentedOption, segmented_control};
 use crate::ui::files::selection_summary;
 use crate::ui::font_scale::font_px;
 use crate::ui::palette::*;
 use crate::ui::remote::match_count;
+use crate::ui::search::{SearchState, selected_summary, status_summary};
 use crate::ui::state::{Screen, ToastKind, format_local_clock, local_offset_secs};
 use crate::ui::transfer::{has_active_transfer, total_transfer_speed, transfer_summary};
-use crate::ui::widgets::dot;
+use crate::ui::widgets::{dot, spinner};
 
 /// Default height of the shared bottom drawer content (excluding status bar).
 const LOG_CONSOLE_HEIGHT: f32 = DEFAULT_DRAWER_HEIGHT;
@@ -64,14 +66,9 @@ const STATUS_COPY_SLOT_W: f32 = 30.0;
 const STATUS_SPEED_SLOT_W: f32 = 68.0;
 const STATUS_SUMMARY_SLOT_W: f32 = 116.0;
 const STATUS_LOG_BUTTON_W: f32 = 64.0;
-/// Sliding 传输/日志 switch and thumb metrics.
-const DRAWER_SWITCH_W: f32 = 96.0;
-const DRAWER_SWITCH_H: f32 = 30.0;
-const DRAWER_THUMB_W: f32 = 44.0;
-const DRAWER_THUMB_H: f32 = 24.0;
-/// Log filter dropdown menu size (header 22 + five 30 px options + padding).
+/// Log filter dropdown menu size (header 22 + six 30 px options + padding).
 const LOG_FILTER_MENU_W: f32 = 152.0;
-const LOG_FILTER_MENU_H: f32 = 184.0;
+const LOG_FILTER_MENU_H: f32 = 214.0;
 
 /// Module grouping offered by the `筛选日志` dropdown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -81,16 +78,18 @@ pub(crate) enum LogModuleFilter {
     Connection,
     Files,
     Transfer,
+    Commands,
     App,
 }
 
 impl LogModuleFilter {
     /// Options shown in the dropdown, in display order.
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::All,
         Self::Connection,
         Self::Files,
         Self::Transfer,
+        Self::Commands,
         Self::App,
     ];
 
@@ -100,6 +99,7 @@ impl LogModuleFilter {
             Self::Connection => "connection",
             Self::Files => "files",
             Self::Transfer => "transfer",
+            Self::Commands => "commands",
             Self::App => "app",
         }
     }
@@ -110,6 +110,7 @@ impl LogModuleFilter {
             Self::Connection => "连接",
             Self::Files => "文件",
             Self::Transfer => "传输",
+            Self::Commands => "命令",
             Self::App => "应用",
         }
     }
@@ -121,7 +122,11 @@ impl LogModuleFilter {
             Self::Connection => matches!(module, "connect" | "ssh" | "hostkey"),
             Self::Files => module == "fs",
             Self::Transfer => module == "transfer",
-            Self::App => !matches!(module, "connect" | "ssh" | "hostkey" | "fs" | "transfer"),
+            Self::Commands => module == "exec",
+            Self::App => !matches!(
+                module,
+                "connect" | "ssh" | "hostkey" | "fs" | "transfer" | "exec"
+            ),
         }
     }
 }
@@ -198,9 +203,6 @@ pub(crate) struct LogConsoleState {
     pub(crate) only_errors_warnings: bool,
     /// Whether the `筛选日志` dropdown is open.
     pub(crate) filter_menu_open: bool,
-    /// Page the sliding switch thumb slides from (None = no motion; e.g. first
-    /// mount after opening the drawer).
-    switch_from: Option<DrawerPage>,
 }
 
 impl LogConsoleState {
@@ -227,7 +229,6 @@ impl LogConsoleState {
             module_filter: LogModuleFilter::All,
             only_errors_warnings: false,
             filter_menu_open: false,
-            switch_from: None,
         }
     }
 
@@ -360,9 +361,7 @@ impl AppShell {
     }
 
     /// Opens the shared drawer on `page`, or switches to it when already
-    /// open. Already showing `page` keeps it open unchanged. Switching while
-    /// open records the previous page so the sliding switch animates; opening
-    /// from collapsed mounts the thumb statically at its target slot.
+    /// open. Already showing `page` keeps it open unchanged.
     pub(crate) fn open_drawer(
         &mut self,
         page: DrawerPage,
@@ -370,12 +369,9 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         if !self.log_console.open || self.log_console.page != page {
-            let was_open = self.log_console.open;
-            let old_page = self.log_console.page;
             self.log_console.open = true;
             self.log_console.page = page;
             self.log_console.filter_menu_open = false;
-            self.log_console.switch_from = (was_open && old_page != page).then_some(old_page);
             if page == DrawerPage::Log {
                 self.poll_logs(cx);
                 self.log_console.scroll = UniformListScrollHandle::new();
@@ -408,7 +404,6 @@ impl AppShell {
         if self.log_console.open {
             self.log_console.open = false;
             self.log_console.filter_menu_open = false;
-            self.log_console.switch_from = None;
             self.log_console.scrollbar_drag = None;
             self.log_console.resize_origin = None;
             self.persist_drawer();
@@ -423,7 +418,6 @@ impl AppShell {
         if self.log_console.open {
             self.log_console.open = false;
             self.log_console.filter_menu_open = false;
-            self.log_console.switch_from = None;
             self.log_console.scrollbar_drag = None;
             self.log_console.resize_origin = None;
             self.persist_drawer();
@@ -609,10 +603,9 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let view = cx.entity();
-        let mono = cx.theme().mono_font_family.clone();
         let open = self.log_console.open;
         let corner_radii = gpui_kit::component::window_corner_radii(window, cx);
-        let mut bar = h_flex()
+        let bar = h_flex()
             .id("global-status-bar")
             .relative()
             .items_center()
@@ -628,9 +621,13 @@ impl AppShell {
             .pr(px(16.))
             .gap(px(8.));
 
+        let mut left = h_flex().items_center().gap(px(8.)).min_w_0();
+        let mut center_status: Option<AnyElement> = None;
         match &self.active.ui.screen {
             Screen::Remote(_) => {
-                bar = bar.children(self.status_bar_remote_left(&mono));
+                let (items, status) = self.status_bar_remote_left();
+                center_status = status;
+                left = left.children(items);
             }
             Screen::Home => {
                 if self.active.follow_connecting && self.active.ui.pending.is_some() {
@@ -641,7 +638,7 @@ impl AppShell {
                         .as_ref()
                         .map(|pending| pending.progress_label())
                         .unwrap_or("正在连接…");
-                    bar = bar.child(dot(7., WARNING)).child(
+                    left = left.child(dot(7., WARNING)).child(
                         div()
                             .text_size(font_px(12.))
                             .text_color(rgb(TEXT_SECONDARY))
@@ -649,7 +646,7 @@ impl AppShell {
                             .child(label),
                     );
                 } else {
-                    bar = bar.child(dot(7., TEXT_DISABLED)).child(
+                    left = left.child(dot(7., TEXT_DISABLED)).child(
                         div()
                             .text_size(font_px(12.))
                             .text_color(rgb(TEXT_SECONDARY))
@@ -659,7 +656,7 @@ impl AppShell {
                 }
             }
             Screen::RemotePending(_) => {
-                bar = bar.child(dot(7., TEXT_DISABLED)).child(
+                left = left.child(dot(7., TEXT_DISABLED)).child(
                     div()
                         .text_size(font_px(12.))
                         .text_color(rgb(TEXT_SECONDARY))
@@ -668,7 +665,7 @@ impl AppShell {
                 );
             }
             Screen::Settings => {
-                bar = bar
+                left = left
                     .child(
                         Icon::new(ExtraIcon::Settings)
                             .size(px(14.))
@@ -683,7 +680,7 @@ impl AppShell {
                     );
             }
             Screen::WhatsNew => {
-                bar = bar
+                left = left
                     .child(
                         Icon::new(ExtraIcon::Info)
                             .size(px(14.))
@@ -726,10 +723,25 @@ impl AppShell {
         }
         right = right.child(log_toggle_button(open, view));
 
-        bar.child(div().flex_1()).child(right)
+        if let Some(center) = center_status {
+            // Equal-flex side columns keep the search status pill centered in
+            // the full status bar regardless of left/right content widths.
+            bar.child(left.flex_1().min_w_0().overflow_hidden())
+                .child(center)
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .justify_end()
+                        .child(right),
+                )
+        } else {
+            bar.child(left).child(div().flex_1()).child(right)
+        }
     }
 
-    fn status_bar_remote_left(&self, mono: &SharedString) -> Vec<AnyElement> {
+    fn status_bar_remote_left(&self) -> (Vec<AnyElement>, Option<AnyElement>) {
         let icon_color = if self.active.ui.reconnect.is_some() {
             WARNING
         } else if self.active.ui.state == ConnectionState::Disconnecting {
@@ -737,32 +749,42 @@ impl AppShell {
         } else {
             SUCCESS
         };
-        let total = self.active.remote.total_len();
-        let selected = selection_summary(&self.active.remote);
-        let filter_text = self
-            .active
-            .remote
-            .has_filter()
-            .then(|| match_count(&self.active.remote));
+        let total = self.active.remote.visible_unfiltered_len();
+        let recursive = self.recursive_search_active();
+        let selected = if recursive {
+            selected_summary(&self.active.search.visible, &self.active.remote.selection)
+        } else {
+            selection_summary(&self.active.remote)
+        };
+        let center_status = if recursive {
+            status_summary(
+                &self.active.search,
+                &self.active.remote.filter,
+                total,
+                self.active.remote.visible_len(),
+            )
+            .map(|text| search_status_pill(&self.active.search, text))
+        } else {
+            None
+        };
+        let filter_text = if recursive {
+            None
+        } else {
+            self.active
+                .remote
+                .has_filter()
+                .then(|| match_count(&self.active.remote))
+        };
         let mut items: Vec<AnyElement> = vec![
             Icon::new(ExtraIcon::Plug)
                 .size(px(14.))
                 .text_color(rgb(icon_color))
                 .into_any_element(),
             div()
-                .min_w_0()
-                .font_family(mono.clone())
                 .text_size(font_px(12.))
                 .text_color(rgb(TEXT_SECONDARY))
                 .whitespace_nowrap()
-                .truncate()
-                .child(self.active.remote.path.clone())
-                .into_any_element(),
-            div()
-                .text_size(font_px(12.))
-                .text_color(rgb(TEXT_SECONDARY))
-                .whitespace_nowrap()
-                .child(format!("· {total} 项"))
+                .child(format!("{total} 项"))
                 .into_any_element(),
         ];
         if !selected.is_empty() {
@@ -785,7 +807,7 @@ impl AppShell {
                     .into_any_element(),
             );
         }
-        items
+        (items, center_status)
     }
 
     /// Shared bottom drawer body (transfer / log pages). Rendered only when
@@ -862,11 +884,7 @@ impl AppShell {
             .px(px(16.))
             .border_b_1()
             .border_color(rgb(DIVIDER))
-            .child(drawer_page_switch(
-                page,
-                self.log_console.switch_from,
-                view.clone(),
-            ))
+            .child(drawer_page_switch(page, view.clone()))
             .child(div().w(px(1.)).h(px(20.)).flex_shrink_0().bg(rgb(DIVIDER)))
             .child(div().flex_1())
             .child(actions);
@@ -1001,7 +1019,7 @@ impl AppShell {
                         .border_color(rgb(BORDER))
                         .shadow_md()
                         .overflow_hidden()
-                        .block_mouse_except_scroll()
+                        .occlude()
                         .child(header)
                         .child(drawer_content)
                         .child(resize_handle),
@@ -1238,6 +1256,57 @@ impl AppShell {
                 .child(down),
         )
     }
+}
+
+/// Centered recursive-search status pill: primary-soft surface, primary
+/// semibold text, an active spinner while scanning and a search glyph once
+/// finished; errors use the warning palette.
+fn search_status_pill(search: &SearchState, text: String) -> AnyElement {
+    let failed = search.error.is_some();
+    let pending = search.is_pending();
+    let (bg, border, fg) = if failed {
+        (WARNING_BG, 0xF1D08A, WARNING)
+    } else {
+        (PRIMARY_SOFT, PRIMARY_BORDER, PRIMARY)
+    };
+    let mut pill = h_flex()
+        .id("remote-search-status")
+        .h(px(20.))
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(6.))
+        .px(px(10.))
+        .rounded_full()
+        .bg(rgb(bg))
+        .border_1()
+        .border_color(rgb(border));
+    if failed {
+        pill = pill.child(
+            Icon::new(IconName::TriangleAlert)
+                .size(px(12.))
+                .flex_shrink_0()
+                .text_color(rgb(fg)),
+        );
+    } else if pending {
+        pill = pill.child(spinner("spinner-search-status", 12., rgb(fg)));
+    } else {
+        pill = pill.child(
+            Icon::new(IconName::Search)
+                .size(px(12.))
+                .flex_shrink_0()
+                .text_color(rgb(fg)),
+        );
+    }
+    pill.child(
+        div()
+            .text_size(font_px(12.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .line_height(font_px(16.))
+            .text_color(rgb(fg))
+            .whitespace_nowrap()
+            .child(text),
+    )
+    .into_any_element()
 }
 
 fn status_bar_divider() -> AnyElement {
@@ -1542,96 +1611,25 @@ fn log_toggle_button(open: bool, view: Entity<AppShell>) -> AnyElement {
     el.into_any_element()
 }
 
-/// Sliding 传输/日志 switch (96x24): light #E6E6E6 track, white 46x20 thumb
-/// with a subtle shadow. Switching pages slides the thumb over 180 ms
-/// ease-out; opening the drawer from collapsed mounts it statically.
-fn drawer_page_switch(
-    page: DrawerPage,
-    from: Option<DrawerPage>,
-    view: Entity<AppShell>,
-) -> AnyElement {
-    let thumb_x = |target: DrawerPage| {
-        if target == DrawerPage::Transfer {
-            3.0
-        } else {
-            DRAWER_SWITCH_W - DRAWER_THUMB_W - 3.0
-        }
-    };
-    let target_x = thumb_x(page);
-    let start_x = thumb_x(from.unwrap_or(page));
-    let animate = from.is_some_and(|previous| previous != page);
-    let thumb = div()
-        .absolute()
-        .top(px((DRAWER_SWITCH_H - DRAWER_THUMB_H) / 2.0))
-        .left(px(target_x))
-        .w(px(DRAWER_THUMB_W))
-        .h(px(DRAWER_THUMB_H))
-        .rounded(px(12.))
-        .bg(rgb(WHITE))
-        .shadow_sm();
-    let thumb_el: AnyElement = if animate {
-        thumb
-            .with_animation(
-                format!("drawer-page-thumb-{}", page.key()),
-                Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
-                move |el, t| el.left(px(start_x + (target_x - start_x) * t)),
-            )
-            .into_any_element()
-    } else {
-        thumb.into_any_element()
-    };
-
-    let mut segments = h_flex()
-        .absolute()
-        .top_0()
-        .left_0()
-        .w(px(DRAWER_SWITCH_W))
-        .h(px(DRAWER_SWITCH_H));
-    for target in [DrawerPage::Transfer, DrawerPage::Log] {
-        let active = page == target;
-        let target_view = view.clone();
-        let mut segment = div()
-            .id(format!("drawer-page-{}", target.key()))
-            .w(px(DRAWER_SWITCH_W / 2.0))
-            .h(px(DRAWER_SWITCH_H))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .occlude()
-            .cursor_pointer()
-            .text_size(font_px(12.))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(move |_, window, cx| {
-                target_view.update(cx, |this, cx| this.open_drawer(target, window, cx));
-            })
-            .child(target.label());
-        if active {
-            segment = segment
-                .text_color(rgb(TEXT))
-                .font_weight(FontWeight::SEMIBOLD);
-        } else {
-            segment = segment
-                .text_color(rgb(TEXT_SECONDARY))
-                .font_weight(FontWeight::MEDIUM);
-        }
-        segments = segments.child(segment);
-    }
-
-    div()
-        .id("drawer-page-switch")
-        .relative()
-        .w(px(DRAWER_SWITCH_W))
-        .h(px(DRAWER_SWITCH_H))
-        .flex_shrink_0()
-        .rounded(px(15.))
-        .bg(rgb(0xE7EEF6))
-        .border_1()
-        .border_color(rgb(BORDER))
-        .occlude()
-        .child(thumb_el)
-        .child(segments)
-        .into_any_element()
+/// 传输/日志 switch using the shared segmented control (matches Settings).
+fn drawer_page_switch(page: DrawerPage, view: Entity<AppShell>) -> Div {
+    let options = [
+        SegmentedOption {
+            id: "drawer-page-transfer".to_string(),
+            value: DrawerPage::Transfer,
+            label: DrawerPage::Transfer.label().into(),
+            width: 45.,
+        },
+        SegmentedOption {
+            id: "drawer-page-log".to_string(),
+            value: DrawerPage::Log,
+            label: DrawerPage::Log.label().into(),
+            width: 45.,
+        },
+    ];
+    segmented_control(&options, page, true, move |target, window, cx| {
+        view.update(cx, |this, cx| this.open_drawer(target, window, cx));
+    })
 }
 
 fn level_color(level: LogLevel) -> u32 {
@@ -1688,7 +1686,10 @@ fn build_log_row(entry: &LogEntry, offset_secs: i64, mono: SharedString) -> AnyE
 
 #[cfg(test)]
 mod tests {
-    use super::{LogModuleFilter, log_entry_visible, scrollbar_geometry, visible_log_indices};
+    use super::{
+        LOG_FILTER_MENU_H, LogModuleFilter, log_entry_visible, scrollbar_geometry,
+        visible_log_indices,
+    };
     use crate::logging::{LogEntry, LogLevel};
 
     fn entry(seq: u64, level: LogLevel, module: &str) -> LogEntry {
@@ -1707,13 +1708,19 @@ mod tests {
             assert!(LogModuleFilter::Connection.matches(module));
             assert!(!LogModuleFilter::Files.matches(module));
             assert!(!LogModuleFilter::Transfer.matches(module));
+            assert!(!LogModuleFilter::Commands.matches(module));
             assert!(!LogModuleFilter::App.matches(module));
         }
         assert!(LogModuleFilter::Files.matches("fs"));
         assert!(LogModuleFilter::Transfer.matches("transfer"));
+        assert!(LogModuleFilter::Commands.matches("exec"));
+        for module in ["connect", "ssh", "hostkey", "fs", "transfer", "exec"] {
+            assert!(!LogModuleFilter::App.matches(module));
+        }
         for module in ["app", "config", "library"] {
             assert!(LogModuleFilter::App.matches(module));
             assert!(!LogModuleFilter::Connection.matches(module));
+            assert!(!LogModuleFilter::Commands.matches(module));
         }
         assert!(LogModuleFilter::All.matches("anything"));
         let keys: Vec<_> = LogModuleFilter::ALL.iter().map(|f| f.key()).collect();
@@ -1721,6 +1728,12 @@ mod tests {
         dedup.sort_unstable();
         dedup.dedup();
         assert_eq!(keys.len(), dedup.len());
+        let labels: Vec<_> = LogModuleFilter::ALL.iter().map(|f| f.label()).collect();
+        assert_eq!(labels, vec!["全部", "连接", "文件", "传输", "命令", "应用"]);
+        assert_eq!(
+            LOG_FILTER_MENU_H,
+            22.0 + LogModuleFilter::ALL.len() as f32 * 30.0 + 12.0
+        );
     }
 
     #[test]
@@ -1734,10 +1747,12 @@ mod tests {
             entry(6, LogLevel::Error, "app"),
             entry(7, LogLevel::Warn, "hostkey"),
             entry(8, LogLevel::Info, "ssh"),
+            entry(9, LogLevel::Info, "exec"),
+            entry(10, LogLevel::Warn, "exec"),
         ];
         assert_eq!(
             visible_log_indices(&entries, LogModuleFilter::All, false),
-            vec![0, 1, 2, 3, 4, 5, 6, 7]
+            vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
         );
         assert_eq!(
             visible_log_indices(&entries, LogModuleFilter::Connection, false),
@@ -1752,16 +1767,24 @@ mod tests {
             vec![4]
         );
         assert_eq!(
+            visible_log_indices(&entries, LogModuleFilter::Commands, false),
+            vec![8, 9]
+        );
+        assert_eq!(
             visible_log_indices(&entries, LogModuleFilter::App, false),
             vec![5]
         );
         assert_eq!(
             visible_log_indices(&entries, LogModuleFilter::All, true),
-            vec![1, 2, 5, 6]
+            vec![1, 2, 5, 6, 9]
         );
         assert_eq!(
             visible_log_indices(&entries, LogModuleFilter::Connection, true),
             vec![1, 6]
+        );
+        assert_eq!(
+            visible_log_indices(&entries, LogModuleFilter::Commands, true),
+            vec![9]
         );
         assert!(
             visible_log_indices(&entries, LogModuleFilter::Files, true)

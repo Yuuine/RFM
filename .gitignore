@@ -1,7 +1,8 @@
 # Local agent / dev tooling (not part of the project)
 CLAUDE.md
 AGENTS.md
-.claude/
+.agent/*
+!.agent/skills/
 .cursor/
 .cursorrules
 .windsurf/

@@ -1,6 +1,6 @@
-//! Remote view: top bar (history navigation, breadcrumbs / path input,
-//! filter box, connection pill), left navigation, view toolbar, virtualised
-//! file list, empty/loading/error states and the status bar.
+//! Remote view: top bar (connection pill, breadcrumbs / path input, search
+//! box), left navigation, view toolbar, virtualised file list,
+//! empty/loading/error states and the status bar.
 //!
 //! The pure browser state lives in [`crate::ui::files`]; this module owns the
 //! GPUI inputs, scrolling and event handlers (`impl AppShell`), forwarding
@@ -21,19 +21,21 @@ use crate::app::{AppShell, MenuAction, MenuKind, OpenMenu};
 use crate::assets::{ExtraIcon, ToolbarGlyph, chevron_down, plus_circle};
 use crate::config::{ColumnWidths, DrawerPage, PermissionFormat, SettingsStore, SortColumn};
 use crate::sftp::{
-    EntryKind, FsCommand, FsEntry, FsError, FsErrorKind, expand_path_input, file_name_remote,
-    join_remote, validate_entry_name,
+    EntryKind, FsCommand, FsEntry, FsError, FsErrorKind, SearchHit, expand_path_input,
+    file_name_remote, join_remote, parent_remote, validate_entry_name,
 };
 use crate::ssh::ConnectionState;
 use crate::ui::files::{
-    Column, CrumbKind, InlineEdit, InlineEditKind, ListOutcome, MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH,
-    RemoteBrowser, breadcrumbs, display_name, format_entry_mode, format_entry_modified,
-    format_entry_size,
+    Breadcrumb, Column, CrumbKind, InlineEdit, InlineEditKind, ListOutcome, MAX_COLUMN_WIDTH,
+    MIN_COLUMN_WIDTH, RemoteBrowser, breadcrumbs, display_name, format_entry_mode,
+    format_entry_modified, format_entry_size, layout_breadcrumbs,
 };
 use crate::ui::font_scale::font_px;
 use crate::ui::home::click_position;
 use crate::ui::palette::*;
+use crate::ui::search::{SearchScope, highlighted_text, hit_dir_label};
 use crate::ui::state::{RemoteSession, Screen, ToastKind, reconnect_banner_message};
+use crate::ui::tabs::{TabId, TabSlot};
 use crate::ui::widgets::*;
 
 /// Row height of the file list (design 02 / §3: 28 px).
@@ -42,6 +44,10 @@ const FILE_ROW_HEIGHT: f32 = 30.0;
 pub(crate) const REMOTE_TOOLBAR_HEIGHT: f32 = 52.0;
 /// Delay before the loading indicator appears, to avoid flicker.
 const LOADING_INDICATOR_DELAY: Duration = Duration::from_millis(100);
+/// Pause after the last keystroke before a recursive scan starts.
+pub(crate) const SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
+/// Width of the top-bar search box (input + embedded scope toggle).
+pub(crate) const SEARCH_BOX_WIDTH: f32 = 240.0;
 /// Scrollbar overlay hit width (fits inside the list's 24 px right padding).
 const SCROLLBAR_WIDTH: f32 = 12.0;
 /// Scrollbar thumb width at rest / on hover / while dragging.
@@ -49,12 +55,75 @@ const SCROLLBAR_THUMB_WIDTH: f32 = 6.0;
 const SCROLLBAR_THUMB_WIDTH_ACTIVE: f32 = 8.0;
 /// Minimum thumb height so it stays easy to grab on very long lists.
 const SCROLLBAR_MIN_THUMB: f32 = 28.0;
+/// Horizontal inset of list rows (left and, without the overlay scrollbar, right).
+const ROW_INSET: f32 = 8.0;
+/// Distance of the overlay scrollbar from the list area's right edge.
+const SCROLLBAR_RIGHT_OFFSET: f32 = 4.0;
+/// Gap between the overlay scrollbar and the selected-row border.
+const SCROLLBAR_ROW_GAP: f32 = 4.0;
+
+/// Right inset of list rows so the selected-row border stays clear of the
+/// overlay scrollbar when it is visible.
+fn row_right_inset(scrollbar_visible: bool) -> f32 {
+    if scrollbar_visible {
+        SCROLLBAR_RIGHT_OFFSET + SCROLLBAR_WIDTH + SCROLLBAR_ROW_GAP
+    } else {
+        ROW_INSET
+    }
+}
+
+/// Horizontal padding of the remote body around the sidebar and main area.
+pub(crate) const REMOTE_BODY_PADDING: f32 = 10.0;
+/// Gap between the sidebar and the main content area.
+pub(crate) const REMOTE_BODY_GAP: f32 = 10.0;
+/// Left edge of the remote body's main content area (padding + sidebar + gap);
+/// the top bar path field aligns with this edge.
+pub(crate) const REMOTE_CONTENT_LEFT: f32 = REMOTE_BODY_PADDING + NAV_WIDTH + REMOTE_BODY_GAP;
+/// Top bar outer padding: left before the pill, right after the search box.
+const TOP_BAR_LEFT_PADDING: f32 = 12.0;
+const TOP_BAR_RIGHT_PADDING: f32 = 8.0;
+/// Fixed left slot for the connection pill so the path bar starts exactly at
+/// [`REMOTE_CONTENT_LEFT`].
+const TOP_BAR_PILL_SLOT: f32 = REMOTE_CONTENT_LEFT - TOP_BAR_LEFT_PADDING;
+/// Search box gap plus its fixed width at the right side of the top bar.
+const TOP_BAR_FILTER_SLOT: f32 = 10.0 + SEARCH_BOX_WIDTH;
+/// Path bar horizontal chrome: pl 4 + pr 4 + 1 px border on each side.
+const PATH_BAR_CHROME: f32 = 10.0;
+
+fn measure_text_width(window: &Window, font: &Font, text: &str, size: Pixels) -> f32 {
+    let run = TextRun {
+        len: text.len(),
+        font: font.clone(),
+        ..Default::default()
+    };
+    f32::from(
+        window
+            .text_system()
+            .layout_line(text, size, &[run], None)
+            .width,
+    )
+}
+
+/// Inner content width of the remote path bar after subtracting the fixed
+/// connection-pill slot, the right-aligned search box slot, outer padding and
+/// bar chrome.
+fn path_bar_content_width(window: &Window) -> f32 {
+    let viewport = f32::from(window.viewport_size().width);
+    (viewport
+        - TOP_BAR_LEFT_PADDING
+        - TOP_BAR_PILL_SLOT
+        - TOP_BAR_FILTER_SLOT
+        - TOP_BAR_RIGHT_PADDING
+        - PATH_BAR_CHROME)
+        .max(0.0)
+}
 
 /// Which toolbar button was clicked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RemoteToolbarAction {
     UploadFile,
     UploadFolder,
+    Paste,
     Download,
     Rename,
     Delete,
@@ -187,6 +256,52 @@ impl RemoteUi {
     }
 }
 
+// -- per-tab search helpers --------------------------------------------------
+
+/// Cancels the in-flight recursive scan of a tab (if any) and clears its
+/// index/progress while keeping the scope and the request-id counter.
+fn cancel_slot_search(slot: &mut TabSlot) {
+    slot.search_debounce_task = None;
+    if let Some(request_id) = slot.search.request_id.take() {
+        let _ = slot.fs.send(FsCommand::CancelSearch { request_id });
+    }
+    slot.search.reset_scan();
+}
+
+/// Starts a recursive scan for the tab's current directory and `query`.
+fn start_slot_search(slot: &mut TabSlot, query: &str) {
+    let query = query.trim();
+    if slot.search.scope != SearchScope::Recursive || query.is_empty() {
+        return;
+    }
+    if let Some(request_id) = slot.search.request_id.take() {
+        let _ = slot.fs.send(FsCommand::CancelSearch { request_id });
+    }
+    let root = slot.remote.path.clone();
+    let show_hidden = slot.remote.show_hidden;
+    let request_id = slot.search.begin_scan(&root, query);
+    slot.remote.clear_selection();
+    if !slot.fs.send(FsCommand::StartSearch {
+        request_id,
+        root,
+        show_hidden,
+        query: query.to_string(),
+    }) {
+        slot.search
+            .fail_scan(request_id, FsError::new(FsErrorKind::NotConnected));
+    }
+}
+
+/// Restarts the recursive scan of a tab when it is still in recursive search
+/// mode (used after a refresh or a hidden-files change).
+fn restart_slot_search(slot: &mut TabSlot) {
+    if slot.search.scope == SearchScope::Recursive && !slot.remote.filter.trim().is_empty() {
+        slot.search_debounce_task = None;
+        let query = slot.remote.filter.clone();
+        start_slot_search(slot, &query);
+    }
+}
+
 impl AppShell {
     // -- session lifecycle --------------------------------------------------
 
@@ -221,6 +336,7 @@ impl AppShell {
                 self.active.restore_fallback_home = Some(self.active.remote.home_dir.clone());
             }
         }
+        cancel_slot_search(&mut self.active);
         self.active.remote_ui.clear_inputs(window, cx);
         self.active.remote_ui.close_inline_input();
         self.active.remote_ui.scroll = UniformListScrollHandle::new();
@@ -229,6 +345,8 @@ impl AppShell {
         self.active.remote_ui.mark_loading_finished();
         self.active.remote_ui.focus_root_pending = true;
         self.active.remote_delete = None;
+        self.active.paste_confirm = None;
+        self.active.paste_focus_pending = false;
 
         if let Some(active) = self.active.ssh.active_sftp() {
             self.active.fs.attach(active);
@@ -243,10 +361,13 @@ impl AppShell {
     /// Called when a session ends: detach the SFTP worker and drop transient
     /// remote-view UI state.
     pub(crate) fn end_remote_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cancel_slot_search(&mut self.active);
         self.active.fs.detach();
         self.active.restored_remote = None;
         self.active.restore_fallback_home = None;
         self.active.remote_delete = None;
+        self.active.paste_confirm = None;
+        self.active.paste_focus_pending = false;
         self.active.remote.pending_list = None;
         self.active.remote.loading = false;
         self.active.remote.inline_edit = None;
@@ -267,12 +388,17 @@ impl AppShell {
     /// while automatic reconnect is in progress. Filter text, sorting,
     /// selection, entries and scroll position are preserved.
     pub(crate) fn suspend_remote_session_for_reconnect(&mut self, cx: &mut Context<Self>) {
+        cancel_slot_search(&mut self.active);
+        self.active.remote.pending_select = None;
+        self.active.remote.reveal_index = None;
         self.active.fs.detach();
         self.active.reconnect_target = None;
         self.active.menu = None;
         self.active.delete_confirm = None;
         self.active.delete_focus_pending = false;
         self.active.remote_delete = None;
+        self.active.paste_confirm = None;
+        self.active.paste_focus_pending = false;
         self.active.remote_ui.close_inline_input();
         self.active.remote.inline_edit = None;
         self.active.remote.pending_new_folder = None;
@@ -329,6 +455,11 @@ impl AppShell {
                 let (id, path) = self.active.remote.refresh_request();
                 self.active.remote_ui.mark_loading_started();
                 self.send_list_dir(id, path, cx);
+            }
+            if self.active.search.scope == SearchScope::Recursive
+                && !self.active.remote.filter.trim().is_empty()
+            {
+                restart_slot_search(&mut self.active);
             }
         } else {
             self.active.remote.loading = false;
@@ -523,6 +654,12 @@ impl AppShell {
                         self.focus_root(window, cx);
                     } else if !self.active.remote.has_filter() {
                         self.clear_filter_input(window, cx);
+                    }
+                    if let Some(index) = self.active.remote.reveal_index.take() {
+                        self.active
+                            .remote_ui
+                            .scroll
+                            .scroll_to_item(index, ScrollStrategy::Center);
                     }
                     cx.notify();
                 }
@@ -719,6 +856,7 @@ impl AppShell {
                     Ok(()) => {
                         self.active.remote.deleted_count += 1;
                         self.active.remote.remove_entry(&path);
+                        self.active.search.remove_path(&path);
                     }
                     Err(error) => {
                         self.active.remote.deleting.remove(&path);
@@ -766,6 +904,49 @@ impl AppShell {
                 }
                 cx.notify();
             }
+            FsEvent::SearchSnapshot {
+                request_id,
+                hits,
+                matched,
+                scanned,
+                truncated,
+            } => {
+                let (search, remote) = (&mut self.active.search, &mut self.active.remote);
+                if search.accept_snapshot(
+                    request_id,
+                    hits,
+                    matched,
+                    scanned,
+                    truncated,
+                    &mut remote.selection,
+                    &mut remote.anchor,
+                ) {
+                    cx.notify();
+                }
+            }
+            FsEvent::SearchFinished {
+                request_id,
+                matched,
+                scanned,
+                truncated,
+            } => {
+                if self
+                    .active
+                    .search
+                    .accept_finished(request_id, matched, scanned, truncated)
+                {
+                    cx.notify();
+                }
+            }
+            FsEvent::SearchFailed {
+                request_id,
+                root,
+                error,
+            } => {
+                if self.active.search.accept_failed(request_id, &root, error) {
+                    cx.notify();
+                }
+            }
         }
     }
 
@@ -788,6 +969,13 @@ impl AppShell {
     }
 
     pub(crate) fn request_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.active.search.scope == SearchScope::Recursive
+            && !self.active.remote.filter.trim().is_empty()
+        {
+            self.active.search_debounce_task = None;
+            let query = self.active.remote.filter.clone();
+            start_slot_search(&mut self.active, &query);
+        }
         let (id, path) = self.active.remote.refresh_request();
         self.active.remote_ui.mark_loading_started();
         self.send_list_dir(id, path, cx);
@@ -876,6 +1064,15 @@ impl AppShell {
     }
 
     fn clear_filter_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cancel_slot_search(&mut self.active);
+        // Clear the browser filter as well as the input: when navigating to
+        // the current directory (e.g. opening a search hit located in the
+        // search root), `navigate_request` degrades to a refresh and keeps
+        // `remote.filter`, which would otherwise leave the recursive view
+        // active and spinning after the search state was reset.
+        if !self.active.remote.filter.is_empty() {
+            self.active.remote.set_filter("");
+        }
         if !self
             .active
             .remote_ui
@@ -946,7 +1143,16 @@ impl AppShell {
                 }
             }
             InputEvent::PressEnter { .. } => self.submit_path_input(window, cx),
-            InputEvent::Focus | InputEvent::Blur => {}
+            // Losing focus cancels the edit and restores the current path's
+            // breadcrumbs instead of leaving the edited text on screen.
+            InputEvent::Blur => {
+                if self.active.remote_ui.path_editing {
+                    self.active.remote_ui.path_editing = false;
+                    self.active.remote_ui.path_error = None;
+                    cx.notify();
+                }
+            }
+            InputEvent::Focus => {}
         }
     }
 
@@ -986,27 +1192,199 @@ impl AppShell {
         cx.notify();
     }
 
-    // -- filter / hidden / sort / columns -----------------------------------
+    // -- search / filter / hidden / sort / columns ---------------------------
+
+    /// True when the recursive search results view is shown for this tab.
+    pub(crate) fn recursive_search_active(&self) -> bool {
+        self.active
+            .search
+            .recursive_active(&self.active.remote.filter)
+    }
+
+    /// Schedules a debounced recursive scan for the active tab when the
+    /// current state is not already valid for the query.
+    fn schedule_recursive_scan(&mut self, cx: &mut Context<Self>) {
+        if self.active.search.scope != SearchScope::Recursive
+            || self.active.remote.filter.trim().is_empty()
+        {
+            return;
+        }
+        if self
+            .active
+            .search
+            .is_current_for(&self.active.remote.path, &self.active.remote.filter)
+        {
+            self.active.search_debounce_task = None;
+            return;
+        }
+        let tab_id = self.active.id;
+        self.active.search_debounce_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SEARCH_DEBOUNCE).await;
+            let _ = this.update(cx, |this, cx| {
+                this.start_debounced_search(tab_id);
+                cx.notify();
+            });
+        }));
+    }
+
+    fn start_debounced_search(&mut self, tab_id: TabId) {
+        if self.active.id == tab_id {
+            if self.active.search.scope != SearchScope::Recursive
+                || self.active.remote.filter.trim().is_empty()
+                || self
+                    .active
+                    .search
+                    .is_current_for(&self.active.remote.path, &self.active.remote.filter)
+            {
+                return;
+            }
+            let query = self.active.remote.filter.clone();
+            start_slot_search(&mut self.active, &query);
+            return;
+        }
+        if let Some(slot) = self
+            .tabs
+            .iter_mut()
+            .find(|entry| entry.id == tab_id)
+            .and_then(|entry| entry.slot.as_mut())
+            && slot.search.scope == SearchScope::Recursive
+            && !slot.remote.filter.trim().is_empty()
+            && !slot
+                .search
+                .is_current_for(&slot.remote.path, &slot.remote.filter)
+        {
+            let query = slot.remote.filter.clone();
+            start_slot_search(slot, &query);
+        }
+    }
+
+    /// Toggles the「包含子文件夹」scope of the active tab.
+    pub(crate) fn toggle_search_scope(&mut self, cx: &mut Context<Self>) {
+        if self.active.ui.reconnect.is_some() {
+            return;
+        }
+        let scope = self.active.search.scope.toggled();
+        self.active.search_debounce_task = None;
+        match scope {
+            SearchScope::Recursive => {
+                self.active.search.scope = SearchScope::Recursive;
+                if !self.active.remote.filter.trim().is_empty() {
+                    cancel_slot_search(&mut self.active);
+                    self.active.remote.clear_selection();
+                    self.active.remote_ui.scroll = UniformListScrollHandle::new();
+                    self.schedule_recursive_scan(cx);
+                }
+            }
+            SearchScope::CurrentDir => {
+                self.active.search.scope = SearchScope::CurrentDir;
+                cancel_slot_search(&mut self.active);
+                let filter = self.active.remote.filter.clone();
+                self.active.remote.set_filter(&filter);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Retries a failed recursive scan immediately.
+    fn retry_recursive_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active.ui.reconnect.is_some() {
+            return;
+        }
+        self.focus_root(window, cx);
+        self.active.search_debounce_task = None;
+        let query = self.active.remote.filter.clone();
+        start_slot_search(&mut self.active, &query);
+        cx.notify();
+    }
 
     pub(crate) fn on_filter_input_event(
         &mut self,
         event: &InputEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(event, InputEvent::Change) {
-            let value = self
-                .active
-                .remote_ui
-                .filter_input
-                .read(cx)
-                .value()
-                .to_string();
-            if self.active.remote.filter != value {
-                self.active.remote.set_filter(&value);
+        match event {
+            InputEvent::Change => {
+                let value = self
+                    .active
+                    .remote_ui
+                    .filter_input
+                    .read(cx)
+                    .value()
+                    .to_string();
+                let recursive_scope = self.active.search.scope == SearchScope::Recursive;
+                if recursive_scope && !value.trim().is_empty() {
+                    // While recursive results own the list, keep the typed
+                    // fallback filter text without pruning the search selection.
+                    self.active.remote.set_filter_text(&value);
+                    let root = self.active.remote.path.clone();
+                    if self.active.search.is_current_for(&root, &value) {
+                        self.active.search_debounce_task = None;
+                        if self.active.search.completed {
+                            let (search, remote) =
+                                (&mut self.active.search, &mut self.active.remote);
+                            let _ =
+                                search.narrow_to(&value, &mut remote.selection, &mut remote.anchor);
+                        }
+                    } else if self.active.search.can_narrow_locally(&root, &value) {
+                        self.active.search_debounce_task = None;
+                        let (search, remote) = (&mut self.active.search, &mut self.active.remote);
+                        let _ = search.narrow_to(&value, &mut remote.selection, &mut remote.anchor);
+                    } else {
+                        // Not a safe local narrowing: cancel the old scan, clear
+                        // the snapshot and start a new debounced scan.
+                        cancel_slot_search(&mut self.active);
+                        self.active.remote.clear_selection();
+                        self.active.remote_ui.scroll = UniformListScrollHandle::new();
+                        self.schedule_recursive_scan(cx);
+                    }
+                } else if self.active.remote.filter != value
+                    || self.active.search.scan_started
+                    || self.active.search_debounce_task.is_some()
+                {
+                    cancel_slot_search(&mut self.active);
+                    self.active.remote.set_filter(&value);
+                }
                 cx.notify();
             }
+            InputEvent::PressEnter { .. } => self.search_enter_select(window, cx),
+            InputEvent::Focus | InputEvent::Blur => {}
         }
+    }
+
+    /// Enter inside the search box: with nothing selected, selects the first
+    /// result and returns focus to the list.
+    fn search_enter_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active.ui.reconnect.is_some() || self.active.remote.selected_count() > 0 {
+            return;
+        }
+        let first = if self.recursive_search_active() {
+            self.active
+                .search
+                .visible
+                .first()
+                .map(|hit| hit.entry.path.clone())
+        } else if self.active.remote.has_filter() {
+            self.active
+                .remote
+                .visible
+                .first()
+                .map(|entry| entry.path.clone())
+        } else {
+            None
+        };
+        let Some(path) = first else {
+            return;
+        };
+        self.active.remote.selection.clear();
+        self.active.remote.selection.insert(path.clone());
+        self.active.remote.anchor = Some(path);
+        self.active
+            .remote_ui
+            .scroll
+            .scroll_to_item(0, ScrollStrategy::Top);
+        self.focus_root(window, cx);
+        cx.notify();
     }
 
     pub(crate) fn toggle_show_hidden(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1018,9 +1396,11 @@ impl AppShell {
         // in sync across tabs.
         let show = !self.settings.settings().show_hidden;
         self.active.remote.set_show_hidden(show);
+        restart_slot_search(&mut self.active);
         for entry in &mut self.tabs {
             if let Some(slot) = entry.slot.as_mut() {
                 slot.remote.set_show_hidden(show);
+                restart_slot_search(slot);
             }
         }
         if let Err(error) = self.settings.update(|settings| settings.show_hidden = show) {
@@ -1039,6 +1419,9 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.recursive_search_active() {
+            return;
+        }
         if self.active.remote.inline_edit.is_some() {
             self.cancel_inline_edit(window, cx);
         }
@@ -1214,6 +1597,22 @@ impl AppShell {
         self.open_file_menu(index, x, y, window, cx);
     }
 
+    /// Entries the file actions (download / copy path / delete) apply to:
+    /// selected recursive-search hits while the search results view is shown,
+    /// otherwise the selected current-directory rows.
+    fn selected_action_entries(&self) -> Vec<FsEntry> {
+        if self.recursive_search_active() {
+            self.active
+                .search
+                .selected_hits(&self.active.remote.selection)
+                .into_iter()
+                .map(|hit| hit.entry)
+                .collect()
+        } else {
+            self.active.remote.selected_entries()
+        }
+    }
+
     pub(crate) fn open_file_menu(
         &mut self,
         index: usize,
@@ -1233,6 +1632,21 @@ impl AppShell {
         else {
             return;
         };
+        self.open_file_menu_path(path, x, y, window, cx);
+    }
+
+    /// Opens the file-row context menu for an explicit absolute `path`.
+    pub(crate) fn open_file_menu_path(
+        &mut self,
+        path: String,
+        x: Pixels,
+        y: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active.ui.reconnect.is_some() {
+            return;
+        }
         self.focus_root(window, cx);
         self.log_console.filter_menu_open = false;
         self.active.menu = Some(OpenMenu {
@@ -1242,6 +1656,84 @@ impl AppShell {
             highlight: 0,
         });
         cx.notify();
+    }
+
+    // -- recursive search rows ----------------------------------------------
+
+    /// Left click / double-click on a recursive-search result row.
+    pub(crate) fn on_search_row_click(
+        &mut self,
+        index: usize,
+        ctrl: bool,
+        shift: bool,
+        double_click: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active.ui.reconnect.is_some() {
+            return;
+        }
+        self.focus_root(window, cx);
+        if double_click
+            && !ctrl
+            && !shift
+            && let Some(hit) = self.active.search.visible.get(index).cloned()
+        {
+            self.open_search_entry(&hit.entry, window, cx);
+            return;
+        }
+        let (search, remote) = (&mut self.active.search, &mut self.active.remote);
+        search.click_row(
+            index,
+            ctrl,
+            shift,
+            &mut remote.selection,
+            &mut remote.anchor,
+        );
+        cx.notify();
+    }
+
+    /// Right click on a recursive-search result row.
+    pub(crate) fn on_search_row_right_click(
+        &mut self,
+        index: usize,
+        x: Pixels,
+        y: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active.ui.reconnect.is_some() {
+            return;
+        }
+        let Some(path) = self
+            .active
+            .search
+            .visible
+            .get(index)
+            .map(|hit| hit.entry.path.clone())
+        else {
+            return;
+        };
+        if !self.active.remote.selection.contains(&path) {
+            let (search, remote) = (&mut self.active.search, &mut self.active.remote);
+            search.select_only(index, &mut remote.selection, &mut remote.anchor);
+        }
+        self.open_file_menu_path(path, x, y, window, cx);
+    }
+
+    /// Opens a recursive-search hit: enters its containing directory (the
+    /// location shown in the 位置 column) and selects/reveals the hit once
+    /// the listing arrives, highlighting files and folders alike.
+    fn open_search_entry(&mut self, entry: &FsEntry, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active.ui.reconnect.is_some() {
+            return;
+        }
+        let Some(parent) = parent_remote(&entry.path) else {
+            return;
+        };
+        let select = entry.path.clone();
+        self.remote_navigate_to(&parent, window, cx);
+        self.active.remote.pending_select = Some(select);
     }
 
     pub(crate) fn open_blank_menu(
@@ -1260,6 +1752,28 @@ impl AppShell {
             kind: MenuKind::Blank,
             x,
             y,
+            highlight: 0,
+        });
+        cx.notify();
+    }
+
+    /// Opens the breadcrumb overflow dropdown below the path bar.
+    pub(crate) fn open_breadcrumb_overflow_menu(
+        &mut self,
+        items: Vec<Breadcrumb>,
+        x: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active.ui.reconnect.is_some() || items.is_empty() {
+            return;
+        }
+        window.focus(&self.root_focus, cx);
+        self.log_console.filter_menu_open = false;
+        self.active.menu = Some(OpenMenu {
+            kind: MenuKind::BreadcrumbOverflow { items },
+            x,
+            y: px(0.),
             highlight: 0,
         });
         cx.notify();
@@ -1295,6 +1809,7 @@ impl AppShell {
         match action {
             RemoteToolbarAction::UploadFile => self.pick_upload_files(window, cx),
             RemoteToolbarAction::UploadFolder => self.pick_upload_folder(window, cx),
+            RemoteToolbarAction::Paste => self.paste_from_clipboard(None, window, cx),
             RemoteToolbarAction::Download => self.pick_download_dir(window, cx),
             RemoteToolbarAction::Rename => self.begin_rename_selected(window, cx),
             RemoteToolbarAction::Delete => self.request_delete_selected(window, cx),
@@ -1458,9 +1973,7 @@ impl AppShell {
             return;
         }
         let paths: Vec<String> = self
-            .active
-            .remote
-            .selected_entries()
+            .selected_action_entries()
             .into_iter()
             .map(|entry| entry.path)
             .collect();
@@ -1504,9 +2017,7 @@ impl AppShell {
 
     pub(crate) fn copy_remote_path(&mut self, fallback_path: Option<&str>, cx: &mut Context<Self>) {
         let mut paths: Vec<String> = self
-            .active
-            .remote
-            .selected_entries()
+            .selected_action_entries()
             .into_iter()
             .map(|entry| entry.path)
             .collect();
@@ -1545,7 +2056,28 @@ impl AppShell {
             return true;
         }
         if self.filter_focused(window, cx) {
-            self.focus_root(window, cx);
+            if !self.active.remote.filter.trim().is_empty() {
+                // First Esc clears the query (and cancels a recursive scan)
+                // while keeping the search box focused.
+                cancel_slot_search(&mut self.active);
+                self.active
+                    .remote_ui
+                    .filter_input
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                let value = self
+                    .active
+                    .remote_ui
+                    .filter_input
+                    .read(cx)
+                    .value()
+                    .to_string();
+                if self.active.remote.filter != value {
+                    self.active.remote.set_filter(&value);
+                }
+                cx.notify();
+            } else {
+                self.focus_root(window, cx);
+            }
             return true;
         }
         if self.active.remote.selected_count() > 0 {
@@ -1586,6 +2118,10 @@ impl AppShell {
         self.active.remote_ui.path_editing = false;
         let handle = self.active.remote_ui.filter_input.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
+        self.active
+            .remote_ui
+            .filter_input
+            .update(cx, |state, cx| state.select_all(window, cx));
         cx.notify();
     }
 
@@ -1604,6 +2140,7 @@ impl AppShell {
             || self.active.ui.host_key.is_some()
             || self.active.delete_confirm.is_some()
             || self.active.remote_delete.is_some()
+            || self.active.paste_confirm.is_some()
         {
             return false;
         }
@@ -1656,7 +2193,17 @@ impl AppShell {
                 true
             }
             "enter" if plain => {
-                if let Some(entry) = self.active.remote.selected_single()
+                if self.recursive_search_active() {
+                    if let Some(hit) = self
+                        .active
+                        .search
+                        .selected_hits(&self.active.remote.selection)
+                        .into_iter()
+                        .next()
+                    {
+                        self.open_search_entry(&hit.entry, window, cx);
+                    }
+                } else if let Some(entry) = self.active.remote.selected_single()
                     && let Some(target) = entry.enter_path()
                 {
                     let target = target.to_string();
@@ -1681,7 +2228,12 @@ impl AppShell {
                 true
             }
             "a" if ctrl => {
-                self.active.remote.select_all_visible();
+                if self.recursive_search_active() {
+                    let (search, remote) = (&mut self.active.search, &mut self.active.remote);
+                    search.select_all(&mut remote.selection, &mut remote.anchor);
+                } else {
+                    self.active.remote.select_all_visible();
+                }
                 cx.notify();
                 true
             }
@@ -1705,6 +2257,10 @@ impl AppShell {
                 self.on_remote_toolbar(RemoteToolbarAction::Download, window, cx);
                 true
             }
+            "v" if ctrl => {
+                self.paste_from_clipboard(None, window, cx);
+                true
+            }
             _ => false,
         }
     }
@@ -1712,7 +2268,8 @@ impl AppShell {
     // -- file operations ----------------------------------------------------
 
     pub(crate) fn start_new_folder(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.active.remote.pending_new_folder.is_some()
+        if self.recursive_search_active()
+            || self.active.remote.pending_new_folder.is_some()
             || self.active.remote.inline_edit.is_some()
         {
             return;
@@ -1738,7 +2295,8 @@ impl AppShell {
     /// Creates an empty file named `新建文件` (auto-numbered on clashes) in
     /// the current directory, then starts inline naming on the new row.
     pub(crate) fn start_new_file(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.active.remote.pending_new_file.is_some()
+        if self.recursive_search_active()
+            || self.active.remote.pending_new_file.is_some()
             || self.active.remote.pending_new_folder.is_some()
             || self.active.remote.inline_edit.is_some()
         {
@@ -1764,7 +2322,7 @@ impl AppShell {
 
     /// Opens or closes the toolbar `新建 ▾` dropdown.
     pub(crate) fn toggle_new_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active.ui.reconnect.is_some() {
+        if self.active.ui.reconnect.is_some() || self.recursive_search_active() {
             return;
         }
         if self
@@ -1852,7 +2410,7 @@ impl AppShell {
     }
 
     pub(crate) fn begin_rename_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active.remote.inline_edit.is_some() {
+        if self.recursive_search_active() || self.active.remote.inline_edit.is_some() {
             return;
         }
         let Some(entry) = self.active.remote.selected_single() else {
@@ -2000,7 +2558,7 @@ impl AppShell {
         if self.active.remote_delete.is_some() || self.active.remote.inline_edit.is_some() {
             return;
         }
-        let entries = self.active.remote.selected_entries();
+        let entries = self.selected_action_entries();
         if entries.is_empty() {
             return;
         }
@@ -2262,6 +2820,55 @@ fn toolbar_icon_button(
     }
 }
 
+/// "包含子文件夹" toggle embedded at the right edge of the search box.
+fn search_scope_button(view: Entity<AppShell>, active: bool, enabled: bool) -> Stateful<Div> {
+    let icon_color = if !enabled {
+        TEXT_DISABLED
+    } else if active {
+        PRIMARY
+    } else {
+        TEXT_SECONDARY
+    };
+    let base = h_flex()
+        .id("remote-search-scope")
+        .flex_shrink_0()
+        .size(px(26.))
+        .mr(px(4.))
+        .items_center()
+        .justify_center()
+        .rounded(px(13.))
+        .when(active, |el| el.bg(rgb(PRIMARY_SOFT)));
+    if !enabled {
+        return base.child(
+            Icon::new(ExtraIcon::FolderTree)
+                .size(px(15.))
+                .text_color(rgb(icon_color)),
+        );
+    }
+    base.occlude()
+        .cursor_pointer()
+        .hover(move |s| {
+            if active {
+                s.bg(rgb(PRIMARY_SOFT))
+            } else {
+                s.bg(rgb(0xEAF2FB))
+            }
+        })
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
+        .on_click(move |_, _, cx| {
+            view.update(cx, |this, cx| this.toggle_search_scope(cx));
+        })
+        .child(
+            Icon::new(ExtraIcon::FolderTree)
+                .size(px(15.))
+                .text_color(rgb(icon_color)),
+        )
+        .tooltip(|window, cx| Tooltip::new("包含子文件夹").build(window, cx))
+}
+
 fn state_button(
     view: Entity<AppShell>,
     id: &'static str,
@@ -2314,22 +2921,26 @@ fn state_button(
 
 pub(crate) fn match_count(browser: &RemoteBrowser) -> String {
     format!(
-        "匹配 {} / 共 {} 项",
+        "找到 {} / 共 {} 项",
         browser.visible_len(),
-        browser.total_len()
+        browser.visible_unfiltered_len()
     )
 }
 
 impl AppShell {
-    /// Remote top bar (design 02, 48 px, #F3F3F3): navigation buttons, the
-    /// breadcrumb / path-input bar, the filter box and the connection pill.
-    pub(crate) fn render_remote_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Remote top bar (48 px, #F3F3F3): connection pill, breadcrumb /
+    /// path-input bar and the search box aligned to the right edge.
+    pub(crate) fn render_remote_top_bar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let mut bar = h_flex()
             .id("remote-top-bar")
             .w_full()
             .h(px(REMOTE_TOP_BAR_HEIGHT))
             .flex_shrink_0()
-            .pl(px(12.))
+            .pl(px(TOP_BAR_LEFT_PADDING))
             .bg(rgb(BAR_BG))
             .border_b_1()
             .border_color(rgb(BAR_BG));
@@ -2337,41 +2948,15 @@ impl AppShell {
         if let Screen::Remote(session) = &self.active.ui.screen {
             let reconnecting = self.active.ui.reconnect.is_some();
             let view = cx.entity();
-            let nav = h_flex()
-                .items_center()
-                .flex_shrink_0()
-                .child(nav_button(
-                    view.clone(),
-                    "remote-nav-back",
-                    IconName::ArrowLeft,
-                    !reconnecting && self.active.remote.can_back(),
-                    "后退 (Alt+← / Backspace)",
-                    NavAction::Back,
-                ))
-                .child(nav_button(
-                    view.clone(),
-                    "remote-nav-forward",
-                    IconName::ArrowRight,
-                    !reconnecting && self.active.remote.can_forward(),
-                    "前进 (Alt+→)",
-                    NavAction::Forward,
-                ))
-                .child(nav_button(
-                    view.clone(),
-                    "remote-nav-up",
-                    IconName::ArrowUp,
-                    !reconnecting && self.active.remote.can_up(),
-                    "上一级 (Alt+↑)",
-                    NavAction::Up,
-                ))
-                .child(nav_button(
-                    view.clone(),
-                    "remote-nav-refresh",
-                    IconName::RefreshCw,
-                    !reconnecting,
-                    "刷新 (F5)",
-                    NavAction::Refresh,
-                ));
+            let disconnecting = self.active.ui.state == ConnectionState::Disconnecting;
+            let (dot_color, pill_label) = if disconnecting {
+                (TEXT_DISABLED, "正在断开…".to_string())
+            } else if reconnecting {
+                (WARNING, "重连中…".to_string())
+            } else {
+                (SUCCESS, format!("已连接 · {}", session.display_name))
+            };
+            let ui_font = font(cx.theme().font_family.clone());
 
             let path_bar: AnyElement = if self.active.remote_ui.path_editing {
                 let error = self.active.remote_ui.path_error.is_some();
@@ -2395,7 +2980,6 @@ impl AppShell {
                     .id("remote-path-wrap")
                     .flex_1()
                     .min_w_0()
-                    .ml(px(10.))
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         if event.keystroke.key == "escape" {
                             this.cancel_path_edit(window, cx);
@@ -2408,9 +2992,67 @@ impl AppShell {
                 let bar_view = view.clone();
                 let crumbs = breadcrumbs(&self.active.remote.path, &self.active.remote.home_dir);
                 let home_path = self.active.remote.home_dir.clone();
+                let path_width = path_bar_content_width(window);
+                let layout = layout_breadcrumbs(&crumbs, path_width, |label| {
+                    measure_text_width(window, &ui_font, label, font_px(13.5))
+                });
                 let mut children: Vec<AnyElement> = Vec::new();
-                for (index, crumb) in crumbs.iter().enumerate() {
-                    if index > 0 {
+                let omitted = crumbs[..layout.start].to_vec();
+                if layout.ellipsis {
+                    let has_omitted = !omitted.is_empty();
+                    let view_edit = view.clone();
+                    let view_menu = view.clone();
+                    children.push(
+                        h_flex()
+                            .id("remote-crumb-ellipsis")
+                            .h(px(26.))
+                            .px(px(8.))
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(8.))
+                            .occlude()
+                            .when(!reconnecting, |el| {
+                                el.cursor_pointer()
+                                    .hover(|s| s.bg(rgb(0xEAF2FB)))
+                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                        window.prevent_default()
+                                    })
+                                    .on_click(move |event: &ClickEvent, window, cx| {
+                                        if has_omitted {
+                                            let (x, _) = click_position(event);
+                                            let items = omitted.clone();
+                                            view_menu.update(cx, |this, cx| {
+                                                this.open_breadcrumb_overflow_menu(
+                                                    items,
+                                                    x - px(12.),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        } else {
+                                            view_edit.update(cx, |this, cx| {
+                                                this.begin_path_edit(window, cx)
+                                            });
+                                        }
+                                    })
+                            })
+                            .tooltip(move |window, cx| {
+                                Tooltip::new("显示被省略的路径".to_string()).build(window, cx)
+                            })
+                            .child(
+                                div()
+                                    .text_size(font_px(13.5))
+                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .child("…"),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                let visible = &crumbs[layout.start..];
+                let total = crumbs.len();
+                for (offset, crumb) in visible.iter().enumerate() {
+                    let index = layout.start + offset;
+                    if offset > 0 || layout.ellipsis {
                         children.push(
                             Icon::new(IconName::ChevronRight)
                                 .size(px(12.))
@@ -2426,7 +3068,7 @@ impl AppShell {
                         CrumbKind::Segment => None,
                     };
                     let is_home = crumb.kind == CrumbKind::Home;
-                    let is_last = index + 1 == crumbs.len();
+                    let is_last = index + 1 == total;
                     let mut seg = h_flex()
                         .id(format!("remote-crumb-{index}"))
                         .h(px(26.))
@@ -2475,7 +3117,7 @@ impl AppShell {
                         .id("remote-crumb-blank")
                         .flex_1()
                         .h_full()
-                        .min_w(px(16.))
+                        .min_w(px(0.))
                         .occlude()
                         .when(!reconnecting, |el| {
                             el.on_click(move |_, window, cx| {
@@ -2489,7 +3131,6 @@ impl AppShell {
                     .flex_1()
                     .min_w_0()
                     .h(px(34.))
-                    .ml(px(10.))
                     .pl(px(4.))
                     .pr(px(4.))
                     .gap(px(2.))
@@ -2498,6 +3139,7 @@ impl AppShell {
                     .bg(rgb(WHITE))
                     .border_1()
                     .border_color(rgb(BORDER))
+                    .overflow_hidden()
                     .occlude()
                     .when(!reconnecting, |el| {
                         el.cursor_pointer()
@@ -2511,24 +3153,31 @@ impl AppShell {
             };
 
             let view_filter = view.clone();
-            let filter = div()
+            let recursive = self.active.search.scope == SearchScope::Recursive;
+            let filter = h_flex()
                 .id("remote-filter-wrap")
                 .flex_shrink_0()
-                .w(px(196.))
+                .w(px(SEARCH_BOX_WIDTH))
+                .h(px(34.))
                 .ml(px(10.))
+                .items_center()
+                .rounded(px(17.))
+                .bg(rgb(WHITE))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .overflow_hidden()
                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
                         this.remote_escape(window, cx);
                         cx.stop_propagation();
                     }
                 }))
-                .child({
+                .child(div().flex_1().min_w_0().child({
                     let input = Input::new(&self.active.remote_ui.filter_input)
                         .id("remote-filter-input")
+                        .appearance(false)
+                        .bordered(false)
                         .w_full()
-                        .rounded(px(17.))
-                        .bg(rgb(WHITE))
-                        .border_color(rgb(BORDER))
                         .text_color(rgb(TEXT))
                         .text_size(font_px(13.))
                         .line_height(font_px(20.))
@@ -2538,23 +3187,15 @@ impl AppShell {
                                 .size(px(15.))
                                 .text_color(rgb(TEXT_SECONDARY)),
                         );
-                    Styled::h(input, px(34.))
-                });
-            let _ = view_filter;
+                    Styled::h(input, px(32.))
+                }))
+                .child(search_scope_button(view_filter, recursive, !reconnecting));
 
-            let disconnecting = self.active.ui.state == ConnectionState::Disconnecting;
-            let (dot_color, pill_label) = if disconnecting {
-                (TEXT_DISABLED, "正在断开…".to_string())
-            } else if reconnecting {
-                (WARNING, "重连中…".to_string())
-            } else {
-                (SUCCESS, format!("已连接 · {}", session.display_name))
-            };
             let view_pill = cx.entity();
             let pill = h_flex()
                 .id("remote-connection-pill")
-                .flex_shrink_0()
-                .ml(px(10.))
+                .min_w_0()
+                .max_w_full()
                 .items_center()
                 .h(px(34.))
                 .px(px(12.))
@@ -2568,17 +3209,20 @@ impl AppShell {
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .hover(|s| s.bg(rgb(0xF2F7FC)))
                 .active(|s| s.bg(rgb(0xE7F0F9)))
-                .child(dot(7., dot_color))
+                .child(dot(7., dot_color).flex_shrink_0())
                 .child(
                     div()
+                        .min_w_0()
                         .text_size(font_px(13.))
                         .text_color(rgb(TEXT))
                         .whitespace_nowrap()
+                        .truncate()
                         .child(pill_label),
                 )
                 .child(
                     Icon::new(IconName::ChevronDown)
                         .size(px(14.))
+                        .flex_shrink_0()
                         .text_color(rgb(TEXT_SECONDARY)),
                 )
                 .on_click(move |event: &ClickEvent, window, cx| {
@@ -2588,16 +3232,23 @@ impl AppShell {
                     });
                 });
 
+            let pill_slot = h_flex()
+                .w(px(TOP_BAR_PILL_SLOT))
+                .h_full()
+                .flex_shrink_0()
+                .items_center()
+                .pr(px(8.))
+                .child(pill);
+
             bar = bar.child(
                 h_flex()
                     .flex_1()
                     .min_w_0()
                     .items_center()
-                    .pr(px(8.))
-                    .child(nav)
+                    .pr(px(TOP_BAR_RIGHT_PADDING))
+                    .child(pill_slot)
                     .child(path_bar)
-                    .child(filter)
-                    .child(pill),
+                    .child(filter),
             );
         }
         bar
@@ -2722,14 +3373,22 @@ impl AppShell {
         } else {
             self.active.remote.is_root()
         };
-        let pinned_paths: Vec<String> = self
-            .settings
-            .settings()
-            .pinned_paths
-            .iter()
-            .filter(|entry| entry.profile_id == session.profile_id.as_str())
-            .map(|entry| entry.path.clone())
-            .collect();
+        let profile_id = session.profile_id.as_str().to_string();
+        let pinned_paths: Vec<String> = match self
+            .pin_drag
+            .as_ref()
+            .filter(|drag| drag.profile_id == profile_id)
+        {
+            Some(drag) => drag.order.clone(),
+            None => self
+                .settings
+                .settings()
+                .pinned_paths
+                .iter()
+                .filter(|entry| entry.profile_id == profile_id)
+                .map(|entry| entry.path.clone())
+                .collect(),
+        };
         let mut sidebar_nav = v_flex()
             .mt(px(6.))
             .child(sidebar_row(
@@ -2762,8 +3421,30 @@ impl AppShell {
                 );
             for (index, path) in pinned_paths.into_iter().enumerate() {
                 let selected = effective_path == path;
-                sidebar_nav =
-                    sidebar_nav.child(sidebar_pinned_row(view.clone(), index, path, selected));
+                let lifted = self
+                    .pin_drag
+                    .as_ref()
+                    .is_some_and(|drag| drag.profile_id == profile_id && drag.path == path);
+                let over_path = path.clone();
+                sidebar_nav = sidebar_nav.child(
+                    div()
+                        .id(format!("remote-pin-slot-{index}"))
+                        .relative()
+                        .w_full()
+                        .h(px(36.))
+                        .on_drag_move(cx.listener(
+                            move |this, event: &DragMoveEvent<PinnedDrag>, _window, cx| {
+                                this.on_pin_drag_move(&over_path, event, cx);
+                            },
+                        ))
+                        .child(sidebar_pinned_row(
+                            view.clone(),
+                            index,
+                            path,
+                            selected,
+                            lifted,
+                        )),
+                );
             }
         }
         let sidebar = v_flex()
@@ -2870,12 +3551,17 @@ impl AppShell {
                     .child(error),
             );
         }
+        let header = if self.recursive_search_active() {
+            self.render_search_file_header()
+        } else {
+            self.render_file_header(cx)
+        };
         let mut content = v_flex()
             .relative()
             .flex_1()
             .min_h_0()
             .w_full()
-            .child(self.render_file_header(cx))
+            .child(header)
             .child(self.render_list_area(&mono, window, cx));
         if reconnecting {
             content = content.child(
@@ -2898,8 +3584,8 @@ impl AppShell {
             .min_w_0()
             .min_h_0()
             .w_full()
-            .p(px(10.))
-            .gap(px(10.))
+            .p(px(REMOTE_BODY_PADDING))
+            .gap(px(REMOTE_BODY_GAP))
             .bg(rgb(BAR_BG))
             .child(sidebar)
             .child(main);
@@ -2990,13 +3676,7 @@ impl AppShell {
                 .bg(rgb(WARNING_BG))
                 .border_b_1()
                 .border_color(rgb(0xF1D08A))
-                .child(spinning_icon(
-                    "spinner-reconnect-banner",
-                    Icon::new(IconName::RefreshCw)
-                        .size(px(16.))
-                        .flex_shrink_0()
-                        .text_color(rgb(WARNING)),
-                ))
+                .child(spinner("spinner-reconnect-banner", 16., rgb(WARNING)))
                 .child(
                     div()
                         .flex_1()
@@ -3019,12 +3699,48 @@ impl AppShell {
         let reconnecting = self.active.ui.reconnect.is_some();
         let creating = self.active.remote.pending_new_folder.is_some()
             || self.active.remote.pending_new_file.is_some();
-        let new_enabled = !reconnecting && !creating;
+        let searching = self.recursive_search_active();
+        let new_enabled = !reconnecting && !creating && !searching;
         let new_open = self
             .active
             .menu
             .as_ref()
             .is_some_and(|menu| menu.kind == MenuKind::ToolbarNew);
+        let nav = h_flex()
+            .items_center()
+            .flex_shrink_0()
+            .child(nav_button(
+                view.clone(),
+                "remote-nav-back",
+                IconName::ArrowLeft,
+                !reconnecting && self.active.remote.can_back(),
+                "后退 (Alt+← / Backspace)",
+                NavAction::Back,
+            ))
+            .child(nav_button(
+                view.clone(),
+                "remote-nav-forward",
+                IconName::ArrowRight,
+                !reconnecting && self.active.remote.can_forward(),
+                "前进 (Alt+→)",
+                NavAction::Forward,
+            ))
+            .child(nav_button(
+                view.clone(),
+                "remote-nav-up",
+                IconName::ArrowUp,
+                !reconnecting && self.active.remote.can_up(),
+                "上一级 (Alt+↑)",
+                NavAction::Up,
+            ))
+            .child(nav_button(
+                view.clone(),
+                "remote-nav-refresh",
+                IconName::RefreshCw,
+                !reconnecting,
+                "刷新 (F5)",
+                NavAction::Refresh,
+            ));
         h_flex()
             .id("remote-toolbar")
             .h(px(REMOTE_TOOLBAR_HEIGHT))
@@ -3043,6 +3759,7 @@ impl AppShell {
             )
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .items_center()
                     .gap(px(4.))
                     .child(toolbar_icon_button(
@@ -3065,6 +3782,15 @@ impl AppShell {
                     ))
                     .child(toolbar_icon_button(
                         view.clone(),
+                        "toolbar-paste",
+                        ToolbarGlyph::Paste,
+                        "粘贴 (Ctrl+V)",
+                        RemoteToolbarAction::Paste,
+                        !uploading && !reconnecting,
+                        false,
+                    ))
+                    .child(toolbar_icon_button(
+                        view.clone(),
                         "toolbar-download",
                         ToolbarGlyph::Download,
                         "下载 (Ctrl+D)",
@@ -3078,7 +3804,7 @@ impl AppShell {
                         ToolbarGlyph::Rename,
                         "重命名 (F2)",
                         RemoteToolbarAction::Rename,
-                        selected == 1 && !reconnecting,
+                        selected == 1 && !reconnecting && !searching,
                         false,
                     ))
                     .child(toolbar_icon_button(
@@ -3092,19 +3818,90 @@ impl AppShell {
                     )),
             )
             .child(
-                h_flex().flex_1().min_w_0().justify_end().child(
-                    checkbox(
-                        "remote-show-hidden",
-                        "显示隐藏文件",
-                        self.active.remote.show_hidden,
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        h_flex().flex_shrink_0().child(
+                            checkbox(
+                                "remote-show-hidden",
+                                "显示隐藏文件",
+                                self.active.remote.show_hidden,
+                            )
+                            .on_click({
+                                let view = view.clone();
+                                move |_, window, cx| {
+                                    view.update(cx, |this, cx| this.toggle_show_hidden(window, cx));
+                                }
+                            }),
+                        ),
                     )
-                    .on_click({
-                        let view = view.clone();
-                        move |_, window, cx| {
-                            view.update(cx, |this, cx| this.toggle_show_hidden(window, cx));
-                        }
-                    }),
-                ),
+                    .child(nav),
+            )
+    }
+
+    /// Header of the recursive-search results view: 名称、位置、修改时间、大小.
+    fn render_search_file_header(&self) -> Stateful<Div> {
+        let widths = self.active.remote.column_widths;
+        let label = |text: &'static str| {
+            div()
+                .text_size(font_px(12.))
+                .text_color(rgb(TEXT_SECONDARY))
+                .whitespace_nowrap()
+                .child(text)
+        };
+        h_flex()
+            .id("remote-search-header")
+            .w_full()
+            .h(px(FILE_ROW_HEIGHT))
+            .flex_shrink_0()
+            .px(px(24.))
+            .bg(rgb(SECONDARY_BG))
+            .border_b_1()
+            .border_color(rgb(DIVIDER))
+            .items_center()
+            .child(
+                h_flex()
+                    .id("search-col-name")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .items_center()
+                    .child(label("名称")),
+            )
+            .child(
+                h_flex()
+                    .id("search-col-location")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .items_center()
+                    .px(px(8.))
+                    .child(label("位置")),
+            )
+            .child(
+                h_flex()
+                    .id("search-col-modified")
+                    .w(px(widths.modified.max(24.)))
+                    .h_full()
+                    .flex_shrink_0()
+                    .items_center()
+                    .px(px(8.))
+                    .child(label("修改时间")),
+            )
+            .child(
+                h_flex()
+                    .id("search-col-size")
+                    .w(px(widths.size.max(24.)))
+                    .h_full()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_end()
+                    .px(px(8.))
+                    .child(label("大小")),
             )
     }
 
@@ -3253,7 +4050,7 @@ impl AppShell {
     fn render_list_area(
         &mut self,
         mono: &SharedString,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let view = cx.entity();
@@ -3304,12 +4101,7 @@ impl AppShell {
                         h_flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(spinning_icon(
-                                "spinner-remote-loading",
-                                Icon::new(IconName::LoaderCircle)
-                                    .size(px(18.))
-                                    .text_color(rgb(PRIMARY)),
-                            ))
+                            .child(spinner("spinner-remote-loading", 18., rgb(PRIMARY)))
                             .child(
                                 div()
                                     .text_size(font_px(13.))
@@ -3325,6 +4117,10 @@ impl AppShell {
             return area.child(self.render_list_error_state(&error, &view, cx));
         }
 
+        if self.recursive_search_active() {
+            return area.child(self.render_search_list_content(mono, window, cx));
+        }
+
         if self.active.remote.loaded_once && self.active.remote.visible.is_empty() {
             if self.active.remote.has_filter() {
                 return area.child(self.render_filter_empty_state(&view, cx));
@@ -3333,9 +4129,11 @@ impl AppShell {
         }
 
         let count = self.active.remote.visible_len();
+        let scrollbar_visible = self.current_scrollbar_geometry().is_some();
         let scroll = self.active.remote_ui.scroll.clone();
         let row_view = view.clone();
         let row_mono = mono.clone();
+        let row_query: SharedString = self.active.remote.filter.trim().to_string().into();
         let list = uniform_list("remote-file-list", count, move |range, _window, cx| {
             let mut rows: Vec<AnyElement> = Vec::with_capacity(range.len());
             for index in range {
@@ -3374,6 +4172,8 @@ impl AppShell {
                     permission_format,
                     row_mono.clone(),
                     offset,
+                    row_query.clone(),
+                    scrollbar_visible,
                 ));
             }
             rows
@@ -3485,7 +4285,7 @@ impl AppShell {
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .right(px(4.))
+                .right(px(SCROLLBAR_RIGHT_OFFSET))
                 .w(px(SCROLLBAR_WIDTH))
                 .items_center()
                 .rounded_full()
@@ -3549,6 +4349,218 @@ impl AppShell {
             )
     }
 
+    /// Content of the list area while the recursive search results view is
+    /// shown: scan error, scanning placeholder, empty state or result rows
+    /// (with a progress/limit banner when needed).
+    fn render_search_list_content(
+        &mut self,
+        mono: &SharedString,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let view = cx.entity();
+        let offset = crate::ui::state::local_offset_secs();
+        let query = self.active.remote.filter.trim().to_string();
+        if let Some(error) = self.active.search.error.as_ref() {
+            let message = error.user_message();
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .size(px(56.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(rgb(WARNING_BG))
+                        .child(
+                            Icon::new(IconName::TriangleAlert)
+                                .size(px(26.))
+                                .text_color(rgb(WARNING)),
+                        ),
+                )
+                .child(
+                    div()
+                        .mt(px(16.))
+                        .text_size(font_px(16.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(TEXT))
+                        .child("搜索失败"),
+                )
+                .child(
+                    div()
+                        .mt(px(6.))
+                        .text_size(font_px(13.))
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .child(message),
+                )
+                .child(h_flex().mt(px(18.)).child(state_button(
+                    view.clone(),
+                    "search-retry",
+                    Icon::new(IconName::RefreshCw),
+                    "重试搜索",
+                    true,
+                    move |this, window, cx| this.retry_recursive_search(window, cx),
+                )))
+                .into_any_element();
+        }
+
+        let visible_count = self.active.search.visible.len();
+        if visible_count == 0 {
+            if self.active.search.is_pending() {
+                return v_flex()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .child(spinner("spinner-search-scanning", 22., rgb(PRIMARY)))
+                    .child(
+                        div()
+                            .mt(px(14.))
+                            .text_size(font_px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT))
+                            .child(format!("正在搜索「{query}」…")),
+                    )
+                    .into_any_element();
+            }
+            return self
+                .render_search_empty_state(&view, &query)
+                .into_any_element();
+        }
+
+        let scroll = self.active.remote_ui.scroll.clone();
+        let scrollbar_visible = self.current_scrollbar_geometry().is_some();
+        let row_view = view.clone();
+        let row_mono = mono.clone();
+        let row_query: SharedString = query.into();
+        let list = uniform_list(
+            "remote-search-list",
+            visible_count,
+            move |range, _window, cx| {
+                let mut rows: Vec<AnyElement> = Vec::with_capacity(range.len());
+                for index in range {
+                    let this = row_view.read(cx);
+                    let Some(hit) = this.active.search.visible.get(index).cloned() else {
+                        continue;
+                    };
+                    let selected = this.active.remote.selection.contains(&hit.entry.path);
+                    let deleting = this.active.remote.deleting.contains(&hit.entry.path);
+                    let widths = this.active.remote.column_widths;
+                    rows.push(build_search_row(
+                        row_view.clone(),
+                        index,
+                        hit,
+                        selected,
+                        deleting,
+                        widths,
+                        row_mono.clone(),
+                        offset,
+                        row_query.clone(),
+                        scrollbar_visible,
+                    ));
+                }
+                rows
+            },
+        )
+        .track_scroll(&scroll)
+        .size_full();
+
+        let mut column = v_flex().size_full();
+        if !self.active.search.is_pending() && self.active.search.truncated {
+            column = column.child(
+                h_flex()
+                    .id("remote-search-truncated")
+                    .w_full()
+                    .h(px(26.))
+                    .flex_shrink_0()
+                    .px(px(20.))
+                    .gap(px(6.))
+                    .items_center()
+                    .bg(rgb(WARNING_BG))
+                    .border_t_1()
+                    .border_b_1()
+                    .border_color(rgb(0xF1D08A))
+                    .child(
+                        Icon::new(IconName::TriangleAlert)
+                            .size(px(12.))
+                            .text_color(rgb(WARNING)),
+                    )
+                    .child(
+                        div()
+                            .text_size(font_px(12.))
+                            .text_color(rgb(WARNING))
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child("结果可能不完整（远程目录超出遍历限制或数据流过大）"),
+                    ),
+            );
+        }
+        let mut list_wrap = div().relative().flex_1().min_h_0().w_full().child(list);
+        if let Some(bar) = self.render_remote_scrollbar(cx) {
+            list_wrap = list_wrap.child(bar);
+        }
+        column.child(list_wrap).into_any_element()
+    }
+
+    fn render_search_empty_state(&self, view: &Entity<AppShell>, query: &str) -> Div {
+        let subtitle = if self.active.search.truncated {
+            "未找到匹配项，远程目录超出遍历限制或数据流过大，可以尝试更精确的关键词。".to_string()
+        } else {
+            "未在当前文件夹及其子文件夹中找到匹配的项目。".to_string()
+        };
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .size(px(56.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(rgb(PRIMARY_SOFT))
+                    .child(
+                        Icon::new(IconName::Search)
+                            .size(px(26.))
+                            .text_color(rgb(PRIMARY)),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(px(16.))
+                    .text_size(font_px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT))
+                    .child(format!("没有找到「{query}」")),
+            )
+            .child(
+                div()
+                    .mt(px(6.))
+                    .text_size(font_px(13.))
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .child(subtitle),
+            )
+            .child(h_flex().mt(px(18.)).child(state_button(
+                view.clone(),
+                "search-clear",
+                Icon::new(ExtraIcon::X),
+                "清除搜索",
+                false,
+                move |this, window, cx| {
+                    cancel_slot_search(&mut this.active);
+                    this.active
+                        .remote_ui
+                        .filter_input
+                        .update(cx, |state, cx| state.set_value("", window, cx));
+                    this.active.remote.set_filter("");
+                    cx.notify();
+                },
+            )))
+    }
+
     fn render_filter_empty_state(&self, view: &Entity<AppShell>, _cx: &mut Context<Self>) -> Div {
         let filter = self.active.remote.filter.trim().to_string();
         v_flex()
@@ -3575,22 +4587,23 @@ impl AppShell {
                     .text_size(font_px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
-                    .child(format!("没有匹配「{filter}」的项目")),
+                    .child(format!("没有找到「{filter}」")),
             )
             .child(
                 div()
                     .mt(px(6.))
                     .text_size(font_px(13.))
                     .text_color(rgb(TEXT_SECONDARY))
-                    .child("试试其他关键词，或清除过滤条件查看全部项目。"),
+                    .child("试试其他关键词，或打开搜索框右侧的「包含子文件夹」搜索子文件夹。"),
             )
             .child(h_flex().mt(px(18.)).child(state_button(
                 view.clone(),
                 "filter-clear",
                 Icon::new(ExtraIcon::X),
-                "清除过滤",
+                "清除搜索",
                 false,
                 move |this, window, cx| {
+                    cancel_slot_search(&mut this.active);
                     this.active
                         .remote_ui
                         .filter_input
@@ -3762,14 +4775,145 @@ fn sidebar_row(
     })
 }
 
+/// Drag payload for reordering a pinned folder in 快捷访问.
+#[derive(Clone)]
+struct PinnedDrag {
+    path: String,
+    label: String,
+}
+
+/// Active 快捷访问 pin drag: dragged path, owning profile and the working
+/// order of that profile's pins. The working order lives here (not in
+/// `settings.json`) until the drop, so dragging never writes the file on every
+/// swap; `moved` blocks more than one swap until the next frame.
+#[derive(Clone, Debug)]
+pub(crate) struct PinDragState {
+    pub(crate) profile_id: String,
+    pub(crate) path: String,
+    pub(crate) order: Vec<String>,
+    pub(crate) moved: bool,
+    pub(crate) changed: bool,
+}
+
+impl AppShell {
+    /// A pinned row drag started (`on_drag`): snapshot the visible pin order
+    /// and hide the original row while its copy follows the pointer.
+    fn begin_pin_drag(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Screen::Remote(session) = &self.active.ui.screen else {
+            return;
+        };
+        let profile_id = session.profile_id.as_str().to_string();
+        if self
+            .pin_drag
+            .as_ref()
+            .is_some_and(|drag| drag.profile_id == profile_id && drag.path == path)
+        {
+            return;
+        }
+        let order: Vec<String> = self
+            .settings
+            .settings()
+            .pinned_paths
+            .iter()
+            .filter(|entry| entry.profile_id == profile_id)
+            .map(|entry| entry.path.clone())
+            .collect();
+        if !order.iter().any(|pinned| pinned == path) {
+            return;
+        }
+        self.pin_drag = Some(PinDragState {
+            profile_id,
+            path: path.to_string(),
+            order,
+            moved: false,
+            changed: false,
+        });
+        cx.notify();
+    }
+
+    /// `on_drag_move` for one pinned slot. Every slot listener is invoked on
+    /// every mouse move, so it only reacts when the pointer is inside this
+    /// slot and has crossed that row's midline in the direction of travel.
+    fn on_pin_drag_move(
+        &mut self,
+        over_path: &str,
+        event: &DragMoveEvent<PinnedDrag>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.pin_drag.as_ref() else {
+            return;
+        };
+        if drag.moved || drag.path != event.drag(cx).path {
+            return;
+        }
+        let position = event.event.position;
+        if !event.bounds.contains(&position) {
+            return;
+        }
+        let Some(from) = drag.order.iter().position(|pinned| *pinned == drag.path) else {
+            return;
+        };
+        let Some(over) = drag.order.iter().position(|pinned| pinned == over_path) else {
+            return;
+        };
+        if from == over {
+            return;
+        }
+        let pos = f32::from(position.y);
+        let start = f32::from(event.bounds.origin.y);
+        let len = f32::from(event.bounds.size.height);
+        if !crate::ui::tabs::crosses_midline(from, over, pos, start, len) {
+            return;
+        }
+        if let Some(drag) = self.pin_drag.as_mut() {
+            crate::ui::tabs::move_item(&mut drag.order, from, over);
+            drag.moved = true;
+            drag.changed = true;
+        }
+        cx.notify();
+    }
+}
+
+impl Render for PinnedDrag {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .h(px(32.))
+            .max_w(px(180.))
+            .px(px(10.))
+            .gap(px(8.))
+            .items_center()
+            .rounded(px(9.))
+            .bg(rgb(WHITE))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .shadow_md()
+            .child(crate::ui::file_icons::entry_icon(
+                EntryKind::Directory,
+                &self.label,
+                16.,
+            ))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(font_px(12.5))
+                    .text_color(rgb(TEXT))
+                    .whitespace_nowrap()
+                    .child(self.label.clone()),
+            )
+    }
+}
+
 fn sidebar_pinned_row(
     view: Entity<AppShell>,
     index: usize,
     path: String,
     selected: bool,
+    lifted: bool,
 ) -> Stateful<Div> {
     let view_open = view.clone();
     let view_remove = view.clone();
+    let view_drag = view.clone();
     let target = path.clone();
     let remove_path = path.clone();
     let tooltip_path = path.clone();
@@ -3780,6 +4924,10 @@ fn sidebar_pinned_row(
             .find(|part| !part.is_empty())
             .unwrap_or(path.as_str())
             .to_string()
+    };
+    let drag = PinnedDrag {
+        path: path.clone(),
+        label: label.clone(),
     };
     h_flex()
         .id(format!("remote-pin-{index}"))
@@ -3795,13 +4943,20 @@ fn sidebar_pinned_row(
         .cursor_pointer()
         .hover(|s| s.bg(rgb(0xEAF2FB)))
         .when(selected, |el| el.bg(rgb(PRIMARY_SOFT)))
+        .when(lifted, |el| el.invisible())
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .child(
-            Icon::new(ExtraIcon::Folder)
-                .size(px(16.))
-                .flex_shrink_0()
-                .text_color(rgb(if selected { PRIMARY } else { TEXT_SECONDARY })),
-        )
+        .on_drag(drag, move |drag, _, _, cx| {
+            cx.stop_propagation();
+            let payload = drag.clone();
+            let path = payload.path.clone();
+            view_drag.update(cx, |this, cx| this.begin_pin_drag(&path, cx));
+            cx.new(|_| payload)
+        })
+        .child(crate::ui::file_icons::entry_icon(
+            EntryKind::Directory,
+            &label,
+            16.,
+        ))
         .child(
             div()
                 .flex_1()
@@ -3872,6 +5027,8 @@ fn build_file_row(
     permission_format: PermissionFormat,
     mono: SharedString,
     offset: i64,
+    query: SharedString,
+    scrollbar_visible: bool,
 ) -> AnyElement {
     let view_down = view.clone();
     let view_click = view.clone();
@@ -3880,7 +5037,8 @@ fn build_file_row(
         .id(format!("file-row-{index}"))
         .w_full()
         .h(px(FILE_ROW_HEIGHT))
-        .px(px(8.))
+        .pl(px(ROW_INSET))
+        .pr(px(row_right_inset(scrollbar_visible)))
         .items_center();
     // Inset the row surface vertically so adjacent selected rows keep a
     // visible gap (rounded pill look) instead of merging into one block.
@@ -3892,6 +5050,9 @@ fn build_file_row(
         .items_center()
         .rounded(px(8.))
         .bg(rgb(if selected { PRIMARY_SOFT } else { WHITE }))
+        .when(selected, |el| {
+            el.border_1().border_color(rgb(SELECTED_ROW_BORDER))
+        })
         .when(!selected, |el| el.hover(|s| s.bg(rgb(0xEDF4FC))))
         .block_mouse_except_scroll()
         .cursor_pointer()
@@ -3971,6 +5132,7 @@ fn build_file_row(
                 .text_color(rgb(PRIMARY))
                 .into_any_element(),
         };
+        let display = display_name(&entry);
         name_cell = name_cell.child(icon_el).child(
             div()
                 .flex_1()
@@ -3979,14 +5141,13 @@ fn build_file_row(
                 .text_color(rgb(if deleting { TEXT_DISABLED } else { TEXT }))
                 .whitespace_nowrap()
                 .truncate()
-                .child(display_name(&entry)),
+                .child(highlighted_text(&display, &query)),
         );
         if deleting {
-            name_cell = name_cell.child(spinning_icon(
+            name_cell = name_cell.child(spinner(
                 format!("spinner-deleting-{index}"),
-                Icon::new(IconName::LoaderCircle)
-                    .size(px(12.))
-                    .text_color(rgb(PRIMARY)),
+                12.,
+                rgb(PRIMARY),
             ));
         }
     }
@@ -4073,9 +5234,209 @@ fn build_file_row(
     row.into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_search_row(
+    view: Entity<AppShell>,
+    index: usize,
+    hit: SearchHit,
+    selected: bool,
+    deleting: bool,
+    widths: ColumnWidths,
+    mono: SharedString,
+    offset: i64,
+    query: SharedString,
+    scrollbar_visible: bool,
+) -> AnyElement {
+    let SearchHit {
+        entry,
+        relative_dir,
+    } = hit;
+    let view_down = view.clone();
+    let view_click = view.clone();
+    let view_right = view.clone();
+    let mut row = h_flex()
+        .id(format!("search-row-{index}"))
+        .w_full()
+        .h(px(FILE_ROW_HEIGHT))
+        .pl(px(ROW_INSET))
+        .pr(px(row_right_inset(scrollbar_visible)))
+        .items_center();
+    let mut inner = h_flex()
+        .id(format!("search-row-inner-{index}"))
+        .w_full()
+        .h(px(FILE_ROW_HEIGHT - 4.))
+        .px(px(14.))
+        .items_center()
+        .rounded(px(8.))
+        .bg(rgb(if selected { PRIMARY_SOFT } else { WHITE }))
+        .when(selected, |el| {
+            el.border_1().border_color(rgb(SELECTED_ROW_BORDER))
+        })
+        .when(!selected, |el| el.hover(|s| s.bg(rgb(0xEDF4FC))))
+        .block_mouse_except_scroll()
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+            view_down.update(cx, |this, cx| {
+                window.focus(&this.root_focus, cx);
+            });
+        })
+        .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+            view_right.update(cx, |this, cx| {
+                this.on_search_row_right_click(
+                    index,
+                    event.position.x,
+                    event.position.y,
+                    window,
+                    cx,
+                )
+            });
+        })
+        .on_click(move |event, window, cx| {
+            let modifiers = event.modifiers();
+            let double = matches!(event, ClickEvent::Mouse(mouse) if mouse.down.click_count == 2);
+            view_click.update(cx, |this, cx| {
+                this.on_search_row_click(
+                    index,
+                    modifiers.control,
+                    modifiers.shift,
+                    double,
+                    window,
+                    cx,
+                );
+            });
+        });
+
+    // ---- name -------------------------------------------------------------
+    let icon_el = match entry.kind {
+        EntryKind::Directory | EntryKind::File | EntryKind::Other => {
+            crate::ui::file_icons::entry_icon(entry.kind, &entry.name, 16.).into_any_element()
+        }
+        EntryKind::Symlink => Icon::new(ExtraIcon::Link)
+            .size(px(16.))
+            .text_color(rgb(PRIMARY))
+            .into_any_element(),
+    };
+    let display = display_name(&entry);
+    let dir_label = hit_dir_label(&relative_dir);
+    let tooltip_path = entry.path.clone();
+    let mut name_cell = h_flex()
+        .id(format!("search-name-{index}"))
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .items_center()
+        .gap(px(6.))
+        .overflow_hidden()
+        .tooltip(move |window, cx| Tooltip::new(tooltip_path.clone()).build(window, cx))
+        .child(icon_el)
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .text_size(font_px(13.))
+                .text_color(rgb(if deleting { TEXT_DISABLED } else { TEXT }))
+                .whitespace_nowrap()
+                .truncate()
+                .child(highlighted_text(&display, &query)),
+        );
+    if deleting {
+        name_cell = name_cell.child(spinner(
+            format!("spinner-deleting-search-{index}"),
+            12.,
+            rgb(PRIMARY),
+        ));
+    }
+    inner = inner.child(name_cell);
+
+    // ---- location ---------------------------------------------------------
+    inner = inner.child(
+        h_flex()
+            .id(format!("search-location-{index}"))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .items_center()
+            .px(px(8.))
+            .child(
+                div()
+                    .min_w_0()
+                    .text_size(font_px(12.))
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .whitespace_nowrap()
+                    .truncate()
+                    .child(dir_label),
+            ),
+    );
+    // ---- modified ---------------------------------------------------------
+    inner = inner.child(
+        h_flex()
+            .w(px(widths.modified.max(24.)))
+            .h_full()
+            .flex_shrink_0()
+            .items_center()
+            .px(px(8.))
+            .child(
+                div()
+                    .text_size(font_px(12.))
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .whitespace_nowrap()
+                    .child(format_entry_modified(&entry, offset)),
+            ),
+    );
+    // ---- size -------------------------------------------------------------
+    inner = inner.child(
+        h_flex()
+            .w(px(widths.size.max(24.)))
+            .h_full()
+            .flex_shrink_0()
+            .items_center()
+            .justify_end()
+            .px(px(8.))
+            .child(
+                div()
+                    .font_family(mono.clone())
+                    .text_size(font_px(12.))
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .whitespace_nowrap()
+                    .child(format_entry_size(&entry)),
+            ),
+    );
+
+    row = row.child(inner);
+    row.into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{SCROLLBAR_MIN_THUMB, scrollbar_geometry};
+    use super::{
+        REMOTE_BODY_GAP, REMOTE_BODY_PADDING, REMOTE_CONTENT_LEFT, ROW_INSET, SCROLLBAR_MIN_THUMB,
+        SCROLLBAR_RIGHT_OFFSET, SCROLLBAR_WIDTH, SEARCH_BOX_WIDTH, TOP_BAR_FILTER_SLOT,
+        TOP_BAR_LEFT_PADDING, TOP_BAR_PILL_SLOT, row_right_inset, scrollbar_geometry,
+    };
+    use crate::ui::palette::NAV_WIDTH;
+
+    #[test]
+    fn search_box_budget_matches_top_bar_slot() {
+        assert_eq!(SEARCH_BOX_WIDTH, 240.0);
+        assert_eq!(TOP_BAR_FILTER_SLOT, 10.0 + SEARCH_BOX_WIDTH);
+    }
+
+    #[test]
+    fn path_bar_left_aligns_with_main_content() {
+        assert_eq!(REMOTE_CONTENT_LEFT, 228.0);
+        assert_eq!(
+            REMOTE_CONTENT_LEFT,
+            REMOTE_BODY_PADDING + NAV_WIDTH + REMOTE_BODY_GAP
+        );
+        assert_eq!(
+            TOP_BAR_LEFT_PADDING + TOP_BAR_PILL_SLOT,
+            REMOTE_CONTENT_LEFT
+        );
+    }
 
     #[test]
     fn scrollbar_hidden_when_content_fits() {
@@ -4103,6 +5464,15 @@ mod tests {
         let above = scrollbar_geometry(560.0, 1120.0, -40.0).unwrap();
         assert_eq!(above.offset, 0.0);
         assert_eq!(above.thumb_top, 0.0);
+    }
+
+    #[test]
+    fn selected_row_border_clears_the_overlay_scrollbar() {
+        assert_eq!(row_right_inset(false), ROW_INSET);
+        assert!(
+            row_right_inset(true) >= SCROLLBAR_RIGHT_OFFSET + SCROLLBAR_WIDTH + 2.0,
+            "row border must stay visible to the left of the overlay scrollbar"
+        );
     }
 
     #[test]

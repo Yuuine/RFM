@@ -725,6 +725,119 @@ impl fmt::Display for TransferChannelError {
 
 impl std::error::Error for TransferChannelError {}
 
+/// Event forwarded from an SSH `exec` channel opened with
+/// [`SshService::open_exec`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExecEvent {
+    /// Bytes the remote command wrote to stdout.
+    Data(Vec<u8>),
+    /// The channel ended (server closed it, or the session ended).
+    Closed {
+        /// Exit status reported by the server, when available.
+        exit_status: Option<u32>,
+        /// The command was terminated by a signal (no exit status).
+        signal: bool,
+    },
+}
+
+/// A live remote `exec` command stream.
+///
+/// Dropping the stream (or calling [`ExecStream::cancel`]) closes the SSH
+/// channel, which stops the remote process.
+pub struct ExecStream {
+    rx: mpsc::Receiver<ExecEvent>,
+    cancel: Option<oneshot::Sender<()>>,
+}
+
+impl fmt::Debug for ExecStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExecStream").finish_non_exhaustive()
+    }
+}
+
+impl ExecStream {
+    /// Awaits the next event; `None` after the stream was cancelled.
+    pub async fn recv(&mut self) -> Option<ExecEvent> {
+        self.rx.recv().await
+    }
+
+    /// Closes the channel and stops forwarding events.
+    pub fn cancel(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            let _ = cancel.send(());
+        }
+    }
+}
+
+/// Failure while opening or starting a remote `exec` command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExecError {
+    /// No authenticated session is active.
+    NotConnected,
+    /// Opening the channel or starting the command timed out.
+    Timeout,
+    /// The server rejected the exec request or closed the channel before it
+    /// was accepted.
+    Rejected,
+    /// Transport failure while opening the channel or sending the request.
+    Transport(String),
+}
+
+impl ExecError {
+    /// Stable snake_case name for logs.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::NotConnected => "not_connected",
+            Self::Timeout => "timeout",
+            Self::Rejected => "rejected",
+            Self::Transport(_) => "transport",
+        }
+    }
+}
+
+impl fmt::Display for ExecError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotConnected => f.write_str("会话未连接"),
+            Self::Timeout => f.write_str("打开远程命令超时"),
+            Self::Rejected => f.write_str("服务器不允许执行远程命令"),
+            Self::Transport(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for ExecError {}
+
+/// Cloneable command handle for opening one-shot remote `exec` streams.
+#[derive(Clone)]
+pub struct SshExecHandle {
+    command_tx: mpsc::UnboundedSender<Command>,
+}
+
+impl SshExecHandle {
+    /// Requests a one-shot `exec` channel on the active connection.
+    pub fn open_exec(
+        &self,
+        command: String,
+        timeout: Duration,
+    ) -> Option<oneshot::Receiver<Result<ExecStream, ExecError>>> {
+        let (reply, receiver) = oneshot::channel();
+        if self
+            .command_tx
+            .send(Command::OpenExec {
+                command,
+                timeout,
+                reply,
+            })
+            .is_ok()
+        {
+            Some(receiver)
+        } else {
+            None
+        }
+    }
+}
+
 /// Commands accepted by [`SshService`].
 pub enum Command {
     /// Start a connection attempt. Any active session is disconnected first
@@ -745,6 +858,13 @@ pub enum Command {
     OpenTransferSftp {
         timeout: Duration,
         reply: oneshot::Sender<Result<Arc<RawSftpSession>, TransferChannelError>>,
+    },
+    /// Open a one-shot remote `exec` command on the active authenticated
+    /// connection and stream its stdout.
+    OpenExec {
+        command: String,
+        timeout: Duration,
+        reply: oneshot::Sender<Result<ExecStream, ExecError>>,
     },
 }
 
@@ -1050,6 +1170,23 @@ impl SshService {
         }
     }
 
+    /// Requests a one-shot remote `exec` command on the active connection.
+    pub fn open_exec(
+        &self,
+        command: String,
+        timeout: Duration,
+    ) -> Option<oneshot::Receiver<Result<ExecStream, ExecError>>> {
+        self.exec_handle().open_exec(command, timeout)
+    }
+
+    /// Returns a cloneable handle for issuing `exec` requests from other
+    /// background workers (e.g. the SFTP search engine).
+    pub fn exec_handle(&self) -> SshExecHandle {
+        SshExecHandle {
+            command_tx: self.command_tx.clone(),
+        }
+    }
+
     /// Pops the next event without blocking (UI timer polling). Returns `None`
     /// when no event is queued.
     pub fn try_recv_event(&mut self) -> Option<Event> {
@@ -1116,7 +1253,7 @@ struct ConnectedParts {
 }
 
 struct ActiveSession {
-    handle: Handle<HostKeyHandler>,
+    handle: Arc<Handle<HostKeyHandler>>,
     events: Arc<SessionEvents>,
     sftp: Arc<SftpSession>,
     info: ConnectedInfo,
@@ -1548,6 +1685,36 @@ async fn run_worker(
                     let _ = reply.send(Err(TransferChannelError::NotConnected));
                 }
             }
+            Wake::Command(Some(Command::OpenExec {
+                command,
+                timeout,
+                reply,
+            })) => {
+                if let Some(session) = active.as_ref() {
+                    record_line(
+                        &config.log,
+                        LogLevel::Info,
+                        "exec",
+                        &raw_event("exec_command", &[("command", &command)]),
+                    );
+                    let handle = Arc::clone(&session.handle);
+                    let log = config.log.clone();
+                    tokio::spawn(async move {
+                        let result = open_exec_stream(&handle, command, timeout).await;
+                        if let Err(error) = &result {
+                            record_line(
+                                &log,
+                                LogLevel::Warn,
+                                "exec",
+                                &raw_event("exec_failed", &[("kind", error.kind())]),
+                            );
+                        }
+                        let _ = reply.send(result);
+                    });
+                } else {
+                    let _ = reply.send(Err(ExecError::NotConnected));
+                }
+            }
             Wake::Command(Some(Command::RetryNow)) | Wake::ReconnectTimer => {
                 // Skip the remaining backoff wait for an active reconnect
                 // cycle (the timer arm is just the backoff expiry).
@@ -1705,7 +1872,7 @@ async fn run_worker(
                         let _ = event_tx.send(Event::Connected(info));
                         let _ = event_tx.send(Event::StateChanged(ConnectionState::Connected));
                         active = Some(ActiveSession {
-                            handle: parts.handle,
+                            handle: Arc::new(parts.handle),
                             events: parts.events,
                             sftp: parts.sftp,
                             info: parts.info,
@@ -2166,6 +2333,105 @@ async fn open_sftp(
     tokio::time::timeout(timeout, open)
         .await
         .map_err(|_| "打开 SFTP 子系统超时".to_string())?
+}
+
+async fn open_exec_stream(
+    handle: &Handle<HostKeyHandler>,
+    command: String,
+    timeout: Duration,
+) -> Result<ExecStream, ExecError> {
+    let open = async {
+        let mut channel = handle
+            .channel_open_session()
+            .await
+            .map_err(|error| ExecError::Transport(format!("打开 SSH 会话通道失败：{error}")))?;
+        channel
+            .exec(true, command)
+            .await
+            .map_err(|error| ExecError::Transport(format!("发送 exec 请求失败：{error}")))?;
+        let mut early: Vec<u8> = Vec::new();
+        loop {
+            match channel.wait().await {
+                Some(russh::ChannelMsg::Success) => break,
+                Some(russh::ChannelMsg::Failure) => {
+                    let _ = channel.close().await;
+                    return Err(ExecError::Rejected);
+                }
+                Some(russh::ChannelMsg::Data { data }) => early.extend_from_slice(&data),
+                Some(russh::ChannelMsg::ExtendedData { .. }) => {}
+                Some(russh::ChannelMsg::Close) | None => {
+                    let _ = channel.close().await;
+                    return Err(ExecError::Rejected);
+                }
+                Some(_) => {}
+            }
+        }
+        let (mut read_half, write_half) = channel.split();
+        let (tx, rx) = mpsc::channel(64);
+        let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let tx = tx;
+            let mut exit_status: Option<u32> = None;
+            let mut signal = false;
+            let mut pending: Option<Vec<u8>> = (!early.is_empty()).then_some(early);
+            loop {
+                let event = if let Some(data) = pending.take() {
+                    ExecEvent::Data(data)
+                } else {
+                    tokio::select! {
+                        biased;
+                        _ = &mut cancel_rx => {
+                            let _ = write_half.close().await;
+                            return;
+                        }
+                        msg = read_half.wait() => match msg {
+                            Some(russh::ChannelMsg::Data { data }) => {
+                                ExecEvent::Data(data.to_vec())
+                            }
+                            Some(russh::ChannelMsg::ExtendedData { .. }) => continue,
+                            Some(russh::ChannelMsg::ExitStatus { exit_status: code }) => {
+                                exit_status = Some(code);
+                                continue;
+                            }
+                            Some(russh::ChannelMsg::ExitSignal { .. }) => {
+                                signal = true;
+                                continue;
+                            }
+                            Some(russh::ChannelMsg::Close) | None => break,
+                            Some(_) => continue,
+                        }
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    _ = &mut cancel_rx => {
+                        let _ = write_half.close().await;
+                        return;
+                    }
+                    sent = tx.send(event) => {
+                        if sent.is_err() {
+                            let _ = write_half.close().await;
+                            return;
+                        }
+                    }
+                }
+            }
+            let _ = write_half.close().await;
+            let _ = tx
+                .send(ExecEvent::Closed {
+                    exit_status,
+                    signal,
+                })
+                .await;
+        });
+        Ok(ExecStream {
+            rx,
+            cancel: Some(cancel_tx),
+        })
+    };
+    tokio::time::timeout(timeout, open)
+        .await
+        .map_err(|_| ExecError::Timeout)?
 }
 
 async fn open_raw_sftp(

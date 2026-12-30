@@ -29,6 +29,7 @@ icon_assets!(
         FolderUp,
         FilePlus,
         Folder,
+        FolderTree,
         Eye,
         AppWindow,
         SlidersHorizontal,
@@ -104,6 +105,7 @@ const GLYPH_UPLOAD_FOLDER: &str = include_str!("icons/toolbar-upload-folder.svg"
 const GLYPH_DOWNLOAD: &str = include_str!("icons/toolbar-download.svg");
 const GLYPH_RENAME: &str = include_str!("icons/toolbar-rename.svg");
 const GLYPH_DELETE: &str = include_str!("icons/toolbar-delete.svg");
+const GLYPH_PASTE: &str = include_str!("icons/toolbar-paste.svg");
 const GLYPH_PLUS_CIRCLE: &str = include_str!("icons/plus-circle.svg");
 const GLYPH_CHEVRON_DOWN: &str = include_str!("icons/chevron-down.svg");
 const GLYPH_MENU_NEW_FOLDER: &str = include_str!("icons/menu-new-folder.svg");
@@ -157,6 +159,7 @@ fn single(template: &str, color: u32) -> Icon {
 pub(crate) enum ToolbarGlyph {
     UploadFile,
     UploadFolder,
+    Paste,
     Download,
     Rename,
     Delete,
@@ -167,25 +170,39 @@ impl ToolbarGlyph {
         match self {
             Self::UploadFile => GLYPH_UPLOAD_FILE,
             Self::UploadFolder => GLYPH_UPLOAD_FOLDER,
+            Self::Paste => GLYPH_PASTE,
             Self::Download => GLYPH_DOWNLOAD,
             Self::Rename => GLYPH_RENAME,
             Self::Delete => GLYPH_DELETE,
         }
     }
 
+    /// ViewBox size of the glyph's source grid (Bootstrap icons use 16).
+    fn view_box(self) -> f32 {
+        match self {
+            Self::Paste => 16.0,
+            _ => 24.0,
+        }
+    }
+
     /// Default enabled look: neutral strokes with blue accents.
     pub(crate) fn normal(self) -> LayeredIcon {
-        layered(self.template(), GLYPH_MAIN, GLYPH_ACCENT, 24.0)
+        layered(self.template(), GLYPH_MAIN, GLYPH_ACCENT, self.view_box())
     }
 
     /// Disabled look: single muted grey.
     pub(crate) fn disabled(self) -> LayeredIcon {
-        layered(self.template(), GLYPH_DISABLED, GLYPH_DISABLED, 24.0)
+        layered(
+            self.template(),
+            GLYPH_DISABLED,
+            GLYPH_DISABLED,
+            self.view_box(),
+        )
     }
 
     /// Danger hover look for the delete button.
     pub(crate) fn danger(self) -> LayeredIcon {
-        layered(self.template(), GLYPH_DANGER, GLYPH_DANGER, 24.0)
+        layered(self.template(), GLYPH_DANGER, GLYPH_DANGER, self.view_box())
     }
 }
 
@@ -197,6 +214,12 @@ pub(crate) fn plus_circle(color: u32) -> Icon {
 /// Down chevron (12 px) for the `新建 ▾` button.
 pub(crate) fn chevron_down(color: u32) -> Icon {
     single(GLYPH_CHEVRON_DOWN, color)
+}
+
+/// Single-colour clipboard icon (16 px) for paste menu entries and the paste
+/// confirmation dialog.
+pub(crate) fn paste_icon(color: u32) -> Icon {
+    single(GLYPH_PASTE, color)
 }
 
 /// Folder-plus menu icon (16 px) for `新建文件夹`; muted when disabled.

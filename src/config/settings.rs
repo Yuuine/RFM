@@ -207,6 +207,48 @@ fn sanitize_saved_tabs(tabs: Option<SavedTabs>) -> Option<SavedTabs> {
     Some(SavedTabs { active, items })
 }
 
+/// Reorders the pinned paths of `profile_id` to match `order` (a permutation
+/// of that profile's pinned paths), leaving every other profile's entries in
+/// their original positions. Returns `false` when the order is unchanged or
+/// not a permutation of the profile's current pins.
+pub(crate) fn apply_pinned_order(
+    entries: &mut [PinnedRemotePath],
+    profile_id: &str,
+    order: &[String],
+) -> bool {
+    let current: Vec<String> = entries
+        .iter()
+        .filter(|entry| entry.profile_id == profile_id)
+        .map(|entry| entry.path.clone())
+        .collect();
+    if current == order || order.len() != current.len() {
+        return false;
+    }
+    let mut reordered: Vec<PinnedRemotePath> = Vec::with_capacity(order.len());
+    for path in order {
+        if current.iter().any(|known| known == path)
+            && !reordered.iter().any(|entry| entry.path == *path)
+        {
+            reordered.push(PinnedRemotePath {
+                profile_id: profile_id.to_string(),
+                path: path.clone(),
+            });
+        }
+    }
+    if reordered.len() != current.len() {
+        return false;
+    }
+    let mut next = reordered.into_iter();
+    for entry in entries.iter_mut() {
+        if entry.profile_id == profile_id
+            && let Some(replacement) = next.next()
+        {
+            *entry = replacement;
+        }
+    }
+    true
+}
+
 fn sanitize_pinned_paths(paths: Vec<PinnedRemotePath>) -> Vec<PinnedRemotePath> {
     let mut seen = std::collections::BTreeSet::new();
     paths
@@ -1307,6 +1349,52 @@ mod tests {
         );
     }
     #[test]
+    fn pinned_order_only_reorders_the_active_profile() {
+        let mut entries = vec![
+            PinnedRemotePath {
+                profile_id: "p1".to_string(),
+                path: "/a".to_string(),
+            },
+            PinnedRemotePath {
+                profile_id: "p2".to_string(),
+                path: "/x".to_string(),
+            },
+            PinnedRemotePath {
+                profile_id: "p1".to_string(),
+                path: "/b".to_string(),
+            },
+            PinnedRemotePath {
+                profile_id: "p1".to_string(),
+                path: "/c".to_string(),
+            },
+        ];
+        let order = vec!["/b".to_string(), "/c".to_string(), "/a".to_string()];
+        assert!(super::apply_pinned_order(&mut entries, "p1", &order));
+        let p1: Vec<&str> = entries
+            .iter()
+            .filter(|entry| entry.profile_id == "p1")
+            .map(|entry| entry.path.as_str())
+            .collect();
+        assert_eq!(p1, vec!["/b", "/c", "/a"]);
+        assert_eq!(entries[1].profile_id, "p2");
+        assert_eq!(entries[1].path, "/x");
+
+        let order = vec!["/a".to_string(), "/b".to_string(), "/c".to_string()];
+        assert!(super::apply_pinned_order(&mut entries, "p1", &order));
+        assert!(!super::apply_pinned_order(&mut entries, "p1", &order));
+        assert!(!super::apply_pinned_order(
+            &mut entries,
+            "p1",
+            &["/a".to_string(), "/b".to_string()],
+        ));
+        assert!(!super::apply_pinned_order(
+            &mut entries,
+            "missing",
+            &["/a".to_string()],
+        ));
+    }
+
+    #[test]
     fn pinned_paths_are_normalized_and_deduplicated() {
         let dir = TempDir::new("pins");
         fs::write(
@@ -1403,6 +1491,22 @@ mod tests {
         let (reopened, _) = SettingsStore::open(dir.path(), fixed_clock());
         assert_eq!(reopened.settings().tabs, Some(saved));
     }
+    #[test]
+    fn legacy_search_max_results_field_is_ignored() {
+        let dir = TempDir::new("search-limit-legacy");
+        let legacy = r#"{"version":1,"show_hidden":false,"search_max_results":100000}"#;
+        fs::write(dir.path(), legacy).unwrap();
+        let (mut store, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        assert!(!store.settings().show_hidden);
+        store
+            .update(|settings| settings.show_hidden = true)
+            .unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.path()).unwrap()).unwrap();
+        assert!(saved.get("search_max_results").is_none());
+    }
+
     #[test]
     fn remember_tabs_off_clears_saved_tabs() {
         let dir = TempDir::new("remember-tabs");

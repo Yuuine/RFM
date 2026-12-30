@@ -11,6 +11,7 @@ pub(crate) mod card;
 pub(crate) mod icon_tile;
 pub(crate) mod modal;
 pub(crate) mod segmented;
+pub(crate) mod spinner;
 pub(crate) mod switch;
 
 pub(crate) use badge::badge;
@@ -19,4 +20,5 @@ pub(crate) use card::surface_card;
 pub(crate) use icon_tile::{icon_tile, settings_icon_tile};
 pub(crate) use modal::{modal_card, modal_layer};
 pub(crate) use segmented::{SegmentedOption, segmented_control};
+pub(crate) use spinner::spinner;
 pub(crate) use switch::switch;

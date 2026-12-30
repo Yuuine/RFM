@@ -7,7 +7,7 @@ GPUI SVG 单色着色与 RFM 的双色工具栏风格，仅把颜色替换为 `{
 `src/icons/material_icons.rs` 由 **Material Icon Theme**（MIT）的部分扁平图标生成：
 按原始绘制顺序把同色连续路径拆成单色 `currentColor` 图层并记录原始颜色，由
 `src/ui/file_icons.rs` 按文件名 / 扩展名映射，并在 `src/ui/remote.rs`
-中逐层叠加渲染，保留原版色彩。未打包未使用的图标（仅内嵌 61 个常用图标：44 个文件类型 + 17 个分类文件夹）。
+中逐层叠加渲染，保留原版色彩。未打包未使用的图标（仅内嵌 63 个常用图标：44 个文件类型 + 19 个分类文件夹）。
 
 未匹配分类的普通文件夹使用传统黄色打开文件夹图标：`classic-folder-back.svg` /
 `classic-folder-front.svg` 取自 **Microsoft Fluent Emoji**（MIT）的
@@ -22,6 +22,7 @@ GPUI SVG 单色着色与 RFM 的双色工具栏风格，仅把颜色替换为 `{
 | `toolbar-download.svg` | `download` (outline) | Tabler Icons | https://github.com/tabler/tabler-icons/blob/main/icons/outline/download.svg | MIT | `{main}` 托盘，`{accent}` 箭头 |
 | `toolbar-rename.svg` | `pencil` (outline) | Tabler Icons | https://github.com/tabler/tabler-icons/blob/main/icons/outline/pencil.svg | MIT | `{main}` 笔身，`{accent}` 笔帽线 |
 | `toolbar-delete.svg` | `trash` (outline) | Tabler Icons | https://github.com/tabler/tabler-icons/blob/main/icons/outline/trash.svg | MIT | `{main}` 桶身/盖/提手，`{accent}` 两条内线 |
+| `toolbar-paste.svg` | `clipboard` | Bootstrap Icons | https://icons.getbootstrap.com/icons/clipboard/ | MIT | `{main}` 夹板外框，`{accent}` 顶部夹子 |
 | `plus-circle.svg` | `plus-circle` | Bootstrap Icons | https://icons.getbootstrap.com/icons/plus-circle/ | MIT | 单色 |
 | `chevron-down.svg` | `chevron-down` | Bootstrap Icons | https://icons.getbootstrap.com/icons/chevron-down/ | MIT | 单色 |
 | `menu-new-folder.svg` | `folder-plus` | Bootstrap Icons | https://icons.getbootstrap.com/icons/folder-plus/ | MIT | `{main}` 文件夹，`{accent}` 加号 |

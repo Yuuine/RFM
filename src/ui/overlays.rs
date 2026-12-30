@@ -11,11 +11,15 @@
 //! the remote connection pill. It is clamped to the window and closes on an
 //! outside click or Esc.
 
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::{AppShell, MenuAction, MenuKind};
 use crate::assets::{ExtraIcon, menu_new_file, menu_new_folder};
+use crate::sftp::EntryKind;
+use crate::ui::files::{Breadcrumb, CrumbKind};
 use crate::ui::font_scale::font_px;
 use crate::ui::log_console::{DRAWER_BOTTOM_GAP, DRAWER_HEADER_HEIGHT};
 use crate::ui::palette::*;
@@ -114,24 +118,36 @@ impl AppShell {
         let view = cx.entity();
 
         // 6 px padding top/bottom, 32 px per item, 9 px per separator.
+        let searching = self.recursive_search_active();
         let file_row_is_dir = match &menu.kind {
-            MenuKind::FileRow { path } => self
-                .active
-                .remote
-                .visible
-                .iter()
-                .any(|entry| entry.path == *path && entry.enter_path().is_some()),
+            MenuKind::FileRow { path } => {
+                self.active
+                    .remote
+                    .visible
+                    .iter()
+                    .any(|entry| entry.path == *path && entry.enter_path().is_some())
+                    || self
+                        .active
+                        .search
+                        .visible
+                        .iter()
+                        .any(|hit| hit.entry.path == *path && hit.entry.enter_path().is_some())
+            }
             _ => false,
         };
-        let (width, height) = match menu.kind {
+        let (width, height) = match &menu.kind {
             MenuKind::Pill => (200.0_f32, 85.0_f32),
             MenuKind::Profile(_) => (200.0, 149.0),
-            MenuKind::FileRow { .. } => (240.0, if file_row_is_dir { 181.0 } else { 149.0 }),
-            MenuKind::Blank => (240.0, 222.0),
+            MenuKind::FileRow { .. } => (240.0, if file_row_is_dir { 213.0 } else { 149.0 }),
+            MenuKind::Blank => (240.0, 286.0),
             MenuKind::ToolbarNew => (216.0, 74.0),
+            MenuKind::BreadcrumbOverflow { items } => (240.0, 12.0 + 32.0 * items.len() as f32),
         };
         let toolbar_new = menu.kind == MenuKind::ToolbarNew;
-        // The `新建 ▾` dropdown is anchored right below its toolbar button.
+        let breadcrumb_overflow = matches!(&menu.kind, MenuKind::BreadcrumbOverflow { .. });
+        // The `新建 ▾` dropdown is anchored right below its toolbar button;
+        // the breadcrumb overflow dropdown is anchored below the remote path
+        // bar while keeping its horizontal position under the clicked `…`.
         let (x, y) = if toolbar_new {
             let x = NAV_WIDTH + 16.0;
             let y = TAB_BAR_HEIGHT
@@ -139,6 +155,11 @@ impl AppShell {
                 + (REMOTE_TOOLBAR_HEIGHT - 32.0) / 2.0
                 + 32.0
                 + 4.0;
+            (x, y)
+        } else if breadcrumb_overflow {
+            let y = TAB_BAR_HEIGHT + REMOTE_TOP_BAR_HEIGHT + 4.0;
+            let x =
+                f32::from(menu.x).clamp(8.0, (f32::from(viewport.width) - width - 8.0).max(8.0));
             (x, y)
         } else {
             (
@@ -171,7 +192,7 @@ impl AppShell {
                         &view,
                         "new-connection",
                         MenuAction::NewConnection,
-                        "新建连接…",
+                        "新建连接",
                         Icon::new(IconName::Plus),
                         false,
                     )
@@ -258,6 +279,19 @@ impl AppShell {
                     children.push(
                         menu_item_full(
                             &view,
+                            "file-paste-folder",
+                            MenuAction::PasteToFolder,
+                            "粘贴到此文件夹",
+                            crate::assets::paste_icon(TEXT),
+                            false,
+                            !self.active.remote_ui.file_dialog_pending,
+                            None,
+                        )
+                        .into_any_element(),
+                    );
+                    children.push(
+                        menu_item_full(
+                            &view,
                             "file-pin",
                             MenuAction::TogglePinFolder,
                             if pinned {
@@ -294,7 +328,7 @@ impl AppShell {
                         "重命名",
                         Icon::new(ExtraIcon::Pencil),
                         false,
-                        selected == 1,
+                        selected == 1 && !searching,
                         Some("F2"),
                     )
                     .into_any_element(),
@@ -315,6 +349,7 @@ impl AppShell {
             }
             MenuKind::ToolbarNew => {
                 let can_create = self.active.ui.reconnect.is_none()
+                    && !searching
                     && self.active.remote.pending_new_folder.is_none()
                     && self.active.remote.pending_new_file.is_none();
                 let highlight = menu.highlight;
@@ -345,8 +380,14 @@ impl AppShell {
                     .into_any_element(),
                 );
             }
+            MenuKind::BreadcrumbOverflow { items } => {
+                for (index, crumb) in items.iter().enumerate() {
+                    children.push(breadcrumb_overflow_item(&view, index, crumb).into_any_element());
+                }
+            }
             MenuKind::Blank => {
-                let can_create = self.active.remote.pending_new_folder.is_none()
+                let can_create = !searching
+                    && self.active.remote.pending_new_folder.is_none()
                     && self.active.remote.pending_new_file.is_none();
                 children.push(
                     menu_item_full(
@@ -371,6 +412,19 @@ impl AppShell {
                         false,
                         !self.active.remote_ui.file_dialog_pending,
                         Some("Ctrl+Shift+U"),
+                    )
+                    .into_any_element(),
+                );
+                children.push(
+                    menu_item_full(
+                        &view,
+                        "blank-paste",
+                        MenuAction::PasteFromClipboard,
+                        "粘贴",
+                        crate::assets::paste_icon(TEXT),
+                        false,
+                        !self.active.remote_ui.file_dialog_pending,
+                        Some("Ctrl+V"),
                     )
                     .into_any_element(),
                 );
@@ -436,9 +490,12 @@ impl AppShell {
             }
         }
 
+        let breadcrumb_max_height = (f32::from(viewport.height) - y - 8.0).max(80.0);
         let menu_box = v_flex()
             .id(if toolbar_new {
                 "new-menu"
+            } else if breadcrumb_overflow {
+                "breadcrumb-menu"
             } else {
                 "context-menu"
             })
@@ -447,6 +504,9 @@ impl AppShell {
             .top(px(y))
             .w(px(width))
             .py(px(if toolbar_new { 4. } else { 6. }))
+            .when(breadcrumb_overflow, |el| {
+                el.max_h(px(breadcrumb_max_height)).overflow_y_scroll()
+            })
             .bg(rgb(WHITE))
             .border_1()
             .border_color(rgb(BORDER))
@@ -1017,6 +1077,64 @@ fn new_menu_item(
             });
     }
     row
+}
+
+/// One 32 px row of the breadcrumb overflow dropdown: an omitted leading
+/// crumb (home / root / folder icon + label), tooltip with its full path.
+fn breadcrumb_overflow_item(
+    view: &Entity<AppShell>,
+    index: usize,
+    crumb: &Breadcrumb,
+) -> Stateful<Div> {
+    let icon: AnyElement = match crumb.kind {
+        CrumbKind::Home => Icon::new(ExtraIcon::House)
+            .size(px(16.))
+            .text_color(rgb(TEXT))
+            .into_any_element(),
+        CrumbKind::Root => Icon::new(IconName::HardDrive)
+            .size(px(16.))
+            .text_color(rgb(TEXT))
+            .into_any_element(),
+        CrumbKind::Segment => {
+            crate::ui::file_icons::entry_icon(EntryKind::Directory, &crumb.label, 16.)
+                .into_any_element()
+        }
+    };
+    let view = view.clone();
+    let label = crumb.label.clone();
+    let path = crumb.path.clone();
+    h_flex()
+        .id(format!("menu-item-crumb-{index}"))
+        .h(px(32.))
+        .mx(px(6.))
+        .px(px(8.))
+        .gap(px(8.))
+        .items_center()
+        .rounded(px(8.))
+        .occlude()
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(PRIMARY_SOFT)))
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
+        .on_click(move |_, window, cx| {
+            view.update(cx, |this, cx| {
+                this.on_menu_action(MenuAction::NavigateBreadcrumb(index), window, cx)
+            });
+        })
+        .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
+        .child(div().flex_shrink_0().child(icon))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(font_px(14.))
+                .text_color(rgb(TEXT))
+                .whitespace_nowrap()
+                .truncate()
+                .child(label),
+        )
 }
 
 /// One 32 px context-menu row (icon 15 + label 14; danger rows in red).

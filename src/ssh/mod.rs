@@ -29,6 +29,7 @@ pub(crate) use service::runtime_handle;
 pub use service::{
     ActiveSftp, Command, ConnectAuth, ConnectCredential, ConnectError, ConnectFailure,
     ConnectRequest, ConnectStage, ConnectedInfo, ConnectionState, DisconnectReason,
-    DisconnectedInfo, Event, HostKeyDecision, HostKeyPrompt, HostKeyPromptKind, ReconnectPhase,
-    ReconnectSnapshot, SshService, SshServiceConfig, SshServiceError, TransferChannelError,
+    DisconnectedInfo, Event, ExecError, ExecEvent, ExecStream, HostKeyDecision, HostKeyPrompt,
+    HostKeyPromptKind, ReconnectPhase, ReconnectSnapshot, SshExecHandle, SshService,
+    SshServiceConfig, SshServiceError, TransferChannelError,
 };

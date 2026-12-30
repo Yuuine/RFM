@@ -1612,3 +1612,23 @@ async fn profile_store_credentials_and_engine_work_together() {
     let _ = expect_disconnected(&mut service, &mut Vec::new()).await;
     server.stop().await;
 }
+
+#[tokio::test]
+async fn exec_command_is_not_logged_without_an_active_session() {
+    let env = TestEnv::new("exec-log-disconnected");
+    let service = env.service();
+    let receiver = service
+        .open_exec(
+            "find --version 2>/dev/null".to_string(),
+            Duration::from_millis(200),
+        )
+        .expect("worker command channel");
+    let result = receiver.await.expect("exec reply");
+    assert!(
+        matches!(result, Err(ExecError::NotConnected)),
+        "expected NotConnected, got {result:?}"
+    );
+    let log = env.log_text();
+    assert!(!log.contains("exec_command"), "log: {log}");
+    assert!(!log.contains("exec_failed"), "log: {log}");
+}

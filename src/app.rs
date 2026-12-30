@@ -39,6 +39,7 @@ use crate::config::{
 use crate::credentials::{CredentialStore, KeyringCredentialStore, MemoryCredentialStore};
 use crate::launch::{AppPaths, AutomationScenario};
 use crate::logging::{AppLog, LogLevel, install_raw_log_bridge, raw_event};
+use crate::sftp::{EntryKind, FsEntry, SearchHit};
 use crate::ssh::{
     ConnectCredential, ConnectError, ConnectRequest, ConnectedInfo, ConnectionState,
     DisconnectReason, Event, HostKeyDecision, HostKeyPrompt, HostKeyPromptKind, ReconnectPhase,
@@ -48,16 +49,18 @@ use crate::theme::APP_NAME;
 use crate::transfer::TransferEvent;
 use crate::ui::connect_dialog::DialogMode;
 use crate::ui::crash::CrashView;
+use crate::ui::files::Breadcrumb;
 use crate::ui::log_console::LogConsoleState;
 use crate::ui::palette::{
     BAR_BG, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, TEXT, WINDOW_HEIGHT, WINDOW_WIDTH,
 };
-use crate::ui::remote::{RemoteDeleteConfirm, RemoteToolbarAction};
+use crate::ui::remote::{PinDragState, RemoteDeleteConfirm, RemoteToolbarAction};
+use crate::ui::search::{SearchScope, visible_hits};
 use crate::ui::state::{
     ConnectSource, HomeConnectAction, PendingRemote, Screen, ToastKind, ToastQueue, UiSignal,
     home_connect_action, should_reopen_connect_dialog,
 };
-use crate::ui::tabs::{RestoredRemoteLocation, TabEntry, TabId, TabSlot};
+use crate::ui::tabs::{RestoredRemoteLocation, TabDragState, TabEntry, TabId, TabSlot};
 
 /// Engine event / toast expiry poll interval on the UI thread.
 const POLL_INTERVAL_MS: u64 = 25;
@@ -210,6 +213,8 @@ pub(crate) enum MenuKind {
     Blank,
     /// Dropdown opened by the remote toolbar's `新建 ▾` button.
     ToolbarNew,
+    /// Omitted leading breadcrumbs opened by the remote path bar's `…`.
+    BreadcrumbOverflow { items: Vec<Breadcrumb> },
 }
 
 /// Open context menu (window-space anchor, clamped when rendered).
@@ -234,7 +239,7 @@ pub(crate) enum MenuAction {
     Duplicate,
     /// Profile: ask for confirmation, then delete (+ credentials).
     Delete,
-    /// Pill: open the new-connection dialog.
+    /// Pill: open the Home page connection list.
     NewConnection,
     /// Pill: disconnect the active session.
     Disconnect,
@@ -253,12 +258,18 @@ pub(crate) enum MenuAction {
     UploadFile,
     /// Remote list blank area: upload a folder.
     UploadFolder,
+    /// Remote list blank area: paste files/folders from the Windows clipboard.
+    PasteFromClipboard,
+    /// Remote folder row: paste clipboard files into the right-clicked folder.
+    PasteToFolder,
     /// Remote list blank area / toolbar `新建 ▾`: create a new folder.
     NewFolder,
     /// Toolbar `新建 ▾` / blank area: create a new empty file.
     NewFile,
     /// Remote list blank area: refresh the directory.
     RefreshRemote,
+    /// Breadcrumb overflow: navigate to the omitted crumb at `index`.
+    NavigateBreadcrumb(usize),
 }
 
 /// Pending confirmation before disconnecting a tab with active transfers.
@@ -291,6 +302,10 @@ pub struct AppShell {
     pub(crate) tabs: Vec<TabEntry>,
     /// Id of the tab whose slot is stored in `active`.
     pub(crate) active_tab: TabId,
+    /// Active top-tab drag (lifted tab, pre-drag order, per-frame swap lock).
+    pub(crate) tab_drag: Option<TabDragState>,
+    /// Active 快捷访问 pin drag (lifted path, working order, swap lock).
+    pub(crate) pin_drag: Option<PinDragState>,
     /// State and services of the active tab.
     pub(crate) active: TabSlot,
     /// Id source for newly created tabs.
@@ -581,6 +596,8 @@ impl AppShell {
             toasts: ToastQueue::new(),
             tabs,
             active_tab,
+            tab_drag: None,
+            pin_drag: None,
             active,
             next_tab_id: next_id,
             ssh_config,
@@ -861,6 +878,80 @@ impl AppShell {
             }
         }
         cx.notify();
+    }
+
+    /// Per-frame drag bookkeeping, called at the start of every render:
+    /// resets the once-per-frame swap lock while a drag runs, and cancels a
+    /// drag whose release never reached our mouse-up watcher (for example a
+    /// release lost outside the window) by restoring the pre-drag order.
+    fn frame_drags(&mut self, dragging: bool) {
+        if !dragging {
+            self.cancel_tab_drag();
+            self.pin_drag = None;
+            return;
+        }
+        if let Some(drag) = self.tab_drag.as_mut() {
+            drag.moved = false;
+        }
+        if let Some(drag) = self.pin_drag.as_mut() {
+            drag.moved = false;
+        }
+    }
+
+    /// Left mouse-up while a tab or pin drag is active: keep the order
+    /// reached during the drag and persist it once. Pinning/pin reorder state
+    /// stays in memory until here, so dragging never writes `settings.json` on
+    /// every swap.
+    pub(crate) fn finish_drag_drop(&mut self, cx: &mut Context<Self>) {
+        if self.tab_drag.is_some() {
+            self.finish_tab_drag(cx);
+        }
+        if let Some(drag) = self.pin_drag.take()
+            && drag.changed
+            && let Err(error) = self.settings.update(|settings| {
+                crate::config::apply_pinned_order(
+                    &mut settings.pinned_paths,
+                    &drag.profile_id,
+                    &drag.order,
+                );
+            })
+        {
+            self.toasts.push(
+                ToastKind::Warning,
+                format!("无法保存设置：{}", error.user_message()),
+                Instant::now(),
+            );
+        }
+    }
+
+    /// Global mouse-up watcher for drag reorder: commits the drag exactly
+    /// once, wherever the pointer is released (no per-row drop hitboxes).
+    fn render_drag_end_watch(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.tab_drag.is_none() && self.pin_drag.is_none() {
+            return None;
+        }
+        let view = cx.entity().downgrade();
+        Some(
+            canvas(
+                |_, _, _| (),
+                move |_, (), window, _cx| {
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
+                        if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+                            return;
+                        }
+                        let _ = view.update(cx, |this, cx| {
+                            this.finish_drag_drop(cx);
+                            cx.notify();
+                        });
+                    });
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_0()
+            .into_any_element(),
+        )
     }
 
     /// Removes a pinned folder from the active profile's 快捷访问 list.
@@ -1485,11 +1576,9 @@ impl AppShell {
                 self.request_delete(&id, cx);
             }
             (MenuAction::NewConnection, MenuKind::Pill) => {
-                // A new connection from a remote tab opens in a fresh tab so
-                // the current session is never replaced.
-                if self.new_tab(window, cx).is_some() {
-                    self.open_connect_dialog(DialogMode::New, None, window, cx);
-                }
+                // Open the home connection list in its own tab so the current
+                // session is never replaced; the dialog opens from there.
+                self.open_home_tab(window, cx);
             }
             (MenuAction::Disconnect, MenuKind::Pill) => {
                 self.disconnect(cx);
@@ -1519,6 +1608,12 @@ impl AppShell {
             (MenuAction::UploadFolder, MenuKind::Blank) => {
                 self.on_remote_toolbar(RemoteToolbarAction::UploadFolder, window, cx);
             }
+            (MenuAction::PasteFromClipboard, MenuKind::Blank) => {
+                self.paste_from_clipboard(None, window, cx);
+            }
+            (MenuAction::PasteToFolder, MenuKind::FileRow { path }) => {
+                self.paste_from_clipboard(Some(path), window, cx);
+            }
             (MenuAction::NewFolder, MenuKind::Blank | MenuKind::ToolbarNew) => {
                 self.start_new_folder(window, cx);
             }
@@ -1527,6 +1622,11 @@ impl AppShell {
             }
             (MenuAction::RefreshRemote, MenuKind::Blank) => {
                 self.remote_refresh(window, cx);
+            }
+            (MenuAction::NavigateBreadcrumb(index), MenuKind::BreadcrumbOverflow { items }) => {
+                if let Some(target) = items.get(index).map(|crumb| crumb.path.clone()) {
+                    self.remote_navigate_to(&target, window, cx);
+                }
             }
             _ => {}
         }
@@ -1693,6 +1793,10 @@ impl AppShell {
             self.cancel_remote_delete(window, cx);
             return;
         }
+        if self.active.paste_confirm.is_some() {
+            self.cancel_paste(window, cx);
+            return;
+        }
         if self.active.dialog.is_some() {
             self.close_connect_dialog(cx);
             return;
@@ -1836,10 +1940,142 @@ impl AppShell {
                 self.active.remote.loaded_once = true;
                 self.active.remote.loading = false;
             }
+            AutomationScenario::RemoteFilter => {
+                self.apply_connected_scenario(window, cx);
+                self.active.remote.set_filter("co");
+                set_input(&self.active.remote_ui.filter_input, "co", window, cx);
+            }
             AutomationScenario::RemoteFilterEmpty => {
                 self.apply_connected_scenario(window, cx);
                 self.active.remote.set_filter("pdf");
                 set_input(&self.active.remote_ui.filter_input, "pdf", window, cx);
+            }
+            AutomationScenario::RemoteSearch => {
+                self.apply_connected_scenario(window, cx);
+                self.active.search.scope = SearchScope::Recursive;
+                set_input(&self.active.remote_ui.filter_input, "read", window, cx);
+                // Drop the debounce task scheduled by the input change so the
+                // seeded demo index is not replaced by a real (offline) scan.
+                self.active.search_debounce_task = None;
+                self.active.remote.set_filter_text("read");
+                let root = self.active.remote.path.clone();
+                let request_id = self.active.search.begin_scan(&root, "read");
+                let hit = |name: &str,
+                           relative_dir: &str,
+                           kind: EntryKind,
+                           size: Option<u64>,
+                           mode: u32,
+                           modified: u64| {
+                    let path = if relative_dir.is_empty() {
+                        format!("/home/user/project/{name}")
+                    } else {
+                        format!("/home/user/project/{relative_dir}/{name}")
+                    };
+                    SearchHit {
+                        entry: FsEntry {
+                            name: name.to_string(),
+                            path,
+                            kind,
+                            size,
+                            modified: Some(modified),
+                            mode: Some(mode),
+                            symlink_target: None,
+                            symlink_resolved: None,
+                            symlink_is_dir: false,
+                        },
+                        relative_dir: relative_dir.to_string(),
+                    }
+                };
+                let hits = vec![
+                    hit(
+                        "README.md",
+                        "",
+                        EntryKind::File,
+                        Some(3_890),
+                        0o100_644,
+                        1_766_345_100,
+                    ),
+                    hit(
+                        "src",
+                        "src",
+                        EntryKind::Directory,
+                        None,
+                        0o040_755,
+                        1_766_229_000,
+                    ),
+                    hit(
+                        "Readme_Template.md",
+                        "src",
+                        EntryKind::File,
+                        Some(2_304),
+                        0o100_644,
+                        1_766_250_300,
+                    ),
+                    hit(
+                        "reading-list.md",
+                        "docs",
+                        EntryKind::File,
+                        Some(12_800),
+                        0o100_644,
+                        1_766_318_900,
+                    ),
+                    hit(
+                        "ThreadState.md",
+                        "src/ui",
+                        EntryKind::File,
+                        Some(6_400),
+                        0o100_644,
+                        1_766_401_200,
+                    ),
+                    hit(
+                        "read-bench.md",
+                        "docs/api",
+                        EntryKind::File,
+                        Some(9_100),
+                        0o100_644,
+                        1_766_412_000,
+                    ),
+                    // Non-matching entries keep the scanned progress realistic.
+                    hit(
+                        "Cargo.toml",
+                        "",
+                        EntryKind::File,
+                        Some(1_230),
+                        0o100_644,
+                        1_766_229_000,
+                    ),
+                    hit(
+                        "lib.rs",
+                        "src",
+                        EntryKind::File,
+                        Some(4_096),
+                        0o100_644,
+                        1_766_229_000,
+                    ),
+                    hit(
+                        "api.md",
+                        "docs/api",
+                        EntryKind::File,
+                        Some(3_000),
+                        0o100_644,
+                        1_766_401_200,
+                    ),
+                ];
+                let scanned = hits.len();
+                let hits: Arc<[SearchHit]> = Arc::from(visible_hits(&hits, "read", true));
+                let matched = hits.len();
+                let (search, remote) = (&mut self.active.search, &mut self.active.remote);
+                let _ = search.accept_snapshot(
+                    request_id,
+                    hits,
+                    matched,
+                    scanned,
+                    false,
+                    &mut remote.selection,
+                    &mut remote.anchor,
+                );
+                let _ = search.accept_finished(request_id, matched, scanned, false);
+                cx.notify();
             }
             AutomationScenario::RemoteDeleteConfirm => {
                 self.apply_connected_scenario(window, cx);
@@ -1869,6 +2105,27 @@ impl AppShell {
                 self.apply_connected_scenario(window, cx);
                 self.active.remote.clear_selection();
                 self.open_blank_menu(px(420.), px(400.), window, cx);
+            }
+            AutomationScenario::PasteConfirm => {
+                self.apply_connected_scenario(window, cx);
+                self.active.paste_confirm = Some(crate::ui::clipboard::PasteConfirm {
+                    items: vec![
+                        crate::ui::clipboard::PasteItem {
+                            path: std::path::PathBuf::from(r"C:\Users\user\Documents\report.pdf"),
+                            is_dir: false,
+                        },
+                        crate::ui::clipboard::PasteItem {
+                            path: std::path::PathBuf::from(r"C:\Users\user\Pictures\photos"),
+                            is_dir: true,
+                        },
+                        crate::ui::clipboard::PasteItem {
+                            path: std::path::PathBuf::from(r"C:\Users\user\Desktop"),
+                            is_dir: true,
+                        },
+                    ],
+                    remote_dir: self.active.remote.path.clone(),
+                });
+                self.active.paste_focus_pending = true;
             }
             AutomationScenario::NewMenu => {
                 self.apply_connected_scenario(window, cx);
@@ -2112,6 +2369,7 @@ impl Render for AppShell {
         if let Some(crash) = &self.crash_view {
             return v_flex().size_full().child(crash.clone()).into_any_element();
         }
+        self.frame_drags(cx.has_active_drag());
         // A home attempt failed for a missing/unusable secret: open the
         // prefilled connection dialog (while still on the home view) with the
         // failure message in its banner and focus on the secret field.
@@ -2149,7 +2407,7 @@ impl Render for AppShell {
         } else if pending_remote {
             content.push(self.render_pending_remote_page(cx).into_any_element());
         } else {
-            content.push(self.render_remote_top_bar(cx).into_any_element());
+            content.push(self.render_remote_top_bar(window, cx).into_any_element());
             content.push(self.render_remote_body(window, cx).into_any_element());
         }
 
@@ -2162,6 +2420,9 @@ impl Render for AppShell {
         // toasts, context menu, connection dialog, host-key modal, delete
         // confirmation, conflict.
         let mut overlays: Vec<AnyElement> = Vec::new();
+        if let Some(layer) = self.render_drag_end_watch(cx) {
+            overlays.push(layer);
+        }
         if let Some(layer) = drawer_layer {
             overlays.push(layer);
         }
@@ -2185,6 +2446,9 @@ impl Render for AppShell {
             overlays.push(layer);
         }
         if let Some(layer) = self.render_remote_delete_confirm(window, cx) {
+            overlays.push(layer);
+        }
+        if let Some(layer) = self.render_paste_confirm(window, cx) {
             overlays.push(layer);
         }
         if let Some(layer) = self.render_disconnect_confirm(window, cx) {
