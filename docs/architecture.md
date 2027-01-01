@@ -18,6 +18,7 @@ RFM（Remote File Manager）是精简的 Windows SSH/SFTP 客户端：单窗口�
 - `src/update/`、`src/logging.rs`、`src/crash_guard.rs`：应用更新、日志轮转、崩溃看守与错误页
 - `src/ui/`：GPUI 视图（多标签、远程浏览、搜索、设置、传输/日志抽屉、弹层等）；`components/` 为共享控件层，`widgets.rs` 保留底层原语
 - `src/assets.rs`、`src/icons/`、`src/ui/file_icons.rs`：内嵌图标与文件/文件夹图标映射（Tabler Icons、Bootstrap Icons、Material Icon Theme、Fluent Emoji，均 MIT）
+- `playground/`：独立 Vue 3 + TypeScript + Vite 单页交互原型，复用主题与图标，仅用内存示例数据模拟，不参与客户端构建
 
 ## 线程与通信
 - UI 线程负责渲染与状态折叠，不阻塞网络 I/O。

@@ -27,6 +27,8 @@
   <img src="assets/screenshots/main-window.png" width="900" alt="RFM 主界面截图">
 </p>
 
+<p align="center"><a href="playground/README.md">在本地体验交互原型</a>（使用示例数据，无需服务器）</p>
+
 ---
 
 ## 下载

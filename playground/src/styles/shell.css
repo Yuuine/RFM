@@ -1,0 +1,212 @@
+/* RFM Playground 客户端外壳全局基础样式：body、表单重置与外壳按钮工具类。 */
+
+:root {
+  --rfm-font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  padding: 16px;
+  background: var(--background, #e9edf3);
+  color: var(--ink, #1b2639);
+  font: 400 var(--s, 14px) / 1.45 var(--rfm-font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+@media (max-width: 818px) {
+  body {
+    padding: 8px;
+  }
+}
+
+@media (max-width: 548px) {
+  body {
+    padding: 5px;
+  }
+}
+
+h2,
+p,
+dl,
+dt,
+dd {
+  margin: 0;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+  outline: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  min-width: 0;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+svg {
+  flex: none;
+  display: block;
+}
+
+kbd {
+  font: 400 11px/17px "Segoe UI", sans-serif;
+  color: #77859a;
+  border: 1px solid var(--line, #e4e8ef);
+  border-radius: 4px;
+  background: #fff;
+  white-space: nowrap;
+  padding: 0 4px;
+}
+
+mark {
+  background: #fff1ab;
+  color: inherit;
+  border-radius: 2px;
+}
+
+::selection {
+  background: #cfe1ff;
+}
+
+/* 外壳通用工具 */
+.cut {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.spacer {
+  flex: 1 1 auto;
+}
+
+.split {
+  width: 1px;
+  flex: none;
+  height: 18px;
+  background: var(--line, #e4e8ef);
+  margin: 0 6px;
+}
+
+/* 外壳按钮（仅带 .sbtn 的按钮使用，不影响其他模块组件内部按钮） */
+.sbtn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  white-space: nowrap;
+  padding: 0 9px;
+  height: 32px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+.sbtn:hover {
+  background: var(--hover, #f1f4f8);
+  color: var(--ink, #1b2639);
+}
+
+.sbtn:active {
+  background: #e7ebf2;
+}
+
+.sbtn:focus-visible {
+  outline: 2px solid #6ba1fd;
+  outline-offset: -2px;
+}
+
+.sbtn.is-on {
+  color: #185de0;
+  background: var(--pale, #e8f1ff);
+}
+
+.sbtn.is-icon {
+  width: 32px;
+  padding: 0;
+  color: #536177;
+  gap: 0;
+}
+
+.sbtn.is-primary {
+  background: var(--blue, #2164eb);
+  color: #fff;
+  font-weight: 500;
+  padding: 0 12px;
+  gap: 6px;
+  box-shadow: 0 1px 2px #2454aa24;
+}
+
+.sbtn.is-primary:hover {
+  background: #1958d6;
+  color: #fff;
+}
+
+.sbtn.is-danger {
+  color: #cf3445;
+}
+
+.sbtn.is-danger:hover {
+  color: #c62c42;
+  background: #fceef0;
+}
+
+.sbtn.is-outline {
+  border: 1px solid #dce2eb;
+  background: #fff;
+}
+
+.sbtn:disabled {
+  color: #acb6c4;
+  cursor: default;
+  background: none;
+  box-shadow: none;
+  opacity: 1;
+}
+
+/* 底部抽屉宿主：浮动于状态栏上方约 10px、左右各留 10px 的圆角面板，跨两栏覆盖；内部组件填满。 */
+.drawer-host {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: calc(var(--rfm-foot, 32px) + 10px);
+  height: var(--rfm-drawer-h, 210px);
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  background: #fff;
+  border: 1px solid #d5dfec;
+  border-radius: 12px;
+  box-shadow: 0 12px 34px rgba(17, 36, 64, 0.16), 0 2px 8px rgba(17, 36, 64, 0.08);
+  overscroll-behavior: contain;
+}
+
+.drawer-host > * {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+}
