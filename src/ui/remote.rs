@@ -22,9 +22,12 @@ use crate::assets::{ExtraIcon, ToolbarGlyph, chevron_down, plus_circle};
 use crate::config::{ColumnWidths, DrawerPage, PermissionFormat, SettingsStore, SortColumn};
 use crate::sftp::{
     EntryKind, FsCommand, FsEntry, FsError, FsErrorKind, SearchHit, expand_path_input,
-    file_name_remote, join_remote, parent_remote, validate_entry_name,
+    file_name_remote, join_remote, normalize_remote, parent_remote, validate_entry_name,
 };
-use crate::ssh::ConnectionState;
+use crate::ssh::{ConnectionState, ConsoleRequest};
+use crate::ui::console_command::{
+    CONSOLE_SUGGESTION_HINT, console_keyword, console_suggestion, sanitize_title,
+};
 use crate::ui::files::{
     Breadcrumb, Column, CrumbKind, InlineEdit, InlineEditKind, ListOutcome, MAX_COLUMN_WIDTH,
     MIN_COLUMN_WIDTH, RemoteBrowser, breadcrumbs, display_name, format_entry_mode,
@@ -35,7 +38,7 @@ use crate::ui::home::click_position;
 use crate::ui::palette::*;
 use crate::ui::search::{SearchScope, highlighted_text, hit_dir_label};
 use crate::ui::state::{RemoteSession, Screen, ToastKind, reconnect_banner_message};
-use crate::ui::tabs::{TabId, TabSlot};
+use crate::ui::tabs::{TAB_BAR_HEIGHT, TabId, TabSlot};
 use crate::ui::widgets::*;
 
 /// Row height of the file list (design 02 / §3: 28 px).
@@ -174,6 +177,9 @@ pub(crate) struct RemoteUi {
     pub(crate) inline_subscription: Option<Subscription>,
     pub(crate) path_editing: bool,
     pub(crate) path_error: Option<String>,
+    /// The candidate bar was dismissed with Esc for the current edit; typing
+    /// re-opens it.
+    pub(crate) path_suggestions_dismissed: bool,
     pub(crate) inline_focus_pending: bool,
     pub(crate) focus_root_pending: bool,
     pub(crate) scroll: UniformListScrollHandle,
@@ -201,6 +207,7 @@ impl RemoteUi {
             inline_subscription: None,
             path_editing: false,
             path_error: None,
+            path_suggestions_dismissed: false,
             inline_focus_pending: false,
             focus_root_pending: false,
             scroll: UniformListScrollHandle::new(),
@@ -247,6 +254,7 @@ impl RemoteUi {
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.path_editing = false;
         self.path_error = None;
+        self.path_suggestions_dismissed = false;
     }
 
     fn close_inline_input(&mut self) {
@@ -1110,6 +1118,7 @@ impl AppShell {
         self.active.remote.inline_edit = None;
         self.active.remote_ui.path_editing = true;
         self.active.remote_ui.path_error = None;
+        self.active.remote_ui.path_suggestions_dismissed = false;
         let current = self.active.remote.path.clone();
         self.active.remote_ui.path_input.update(cx, |state, cx| {
             state.set_value(current, window, cx);
@@ -1124,9 +1133,55 @@ impl AppShell {
         if self.active.remote_ui.path_editing || self.active.remote_ui.path_error.is_some() {
             self.active.remote_ui.path_editing = false;
             self.active.remote_ui.path_error = None;
+            self.active.remote_ui.path_suggestions_dismissed = false;
             self.focus_root(window, cx);
             cx.notify();
         }
+    }
+
+    /// Console-command completion currently offered under the path input
+    /// (`None` when not editing, dismissed or nothing matches).
+    fn current_path_suggestion(&self, cx: &Context<'_, Self>) -> Option<&'static str> {
+        if !self.active.remote_ui.path_editing || self.active.remote_ui.path_suggestions_dismissed {
+            return None;
+        }
+        let value = self
+            .active
+            .remote_ui
+            .path_input
+            .read(cx)
+            .value()
+            .to_string();
+        console_suggestion(&value)
+    }
+
+    /// First Esc with the candidate bar visible only hides the bar; returns
+    /// `true` when it did.
+    fn dismiss_path_suggestions(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.current_path_suggestion(cx).is_some() {
+            self.active.remote_ui.path_suggestions_dismissed = true;
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Tab or click on a candidate: complete the path input with `command`
+    /// and keep editing (Enter then runs it).
+    pub(crate) fn accept_path_suggestion(
+        &mut self,
+        command: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active.remote_ui.path_suggestions_dismissed = false;
+        self.active.remote_ui.path_input.update(cx, |state, cx| {
+            state.set_value(command, window, cx);
+        });
+        let handle = self.active.remote_ui.path_input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
     }
 
     pub(crate) fn on_path_input_event(
@@ -1137,10 +1192,9 @@ impl AppShell {
     ) {
         match event {
             InputEvent::Change => {
-                if self.active.remote_ui.path_error.is_some() {
-                    self.active.remote_ui.path_error = None;
-                    cx.notify();
-                }
+                self.active.remote_ui.path_suggestions_dismissed = false;
+                self.active.remote_ui.path_error = None;
+                cx.notify();
             }
             InputEvent::PressEnter { .. } => self.submit_path_input(window, cx),
             // Losing focus cancels the edit and restores the current path's
@@ -1149,6 +1203,7 @@ impl AppShell {
                 if self.active.remote_ui.path_editing {
                     self.active.remote_ui.path_editing = false;
                     self.active.remote_ui.path_error = None;
+                    self.active.remote_ui.path_suggestions_dismissed = false;
                     cx.notify();
                 }
             }
@@ -1164,6 +1219,24 @@ impl AppShell {
             .read(cx)
             .value()
             .to_string();
+        // Enter accepts the highlighted completion candidate (e.g. `cm` runs
+        // `cmd`); a dismissed candidate bar leaves the raw input in charge.
+        let candidate = if self.active.remote_ui.path_suggestions_dismissed {
+            None
+        } else {
+            console_suggestion(&input)
+        };
+        if let Some(command) = candidate {
+            self.active.remote_ui.path_input.update(cx, |state, cx| {
+                state.set_value(command, window, cx);
+            });
+            self.open_remote_console(window, cx);
+            return;
+        }
+        if console_keyword(&input) {
+            self.open_remote_console(window, cx);
+            return;
+        }
         let target = match expand_path_input(&input, &self.active.remote.home_dir) {
             Ok(path) => path,
             Err(error) => {
@@ -1189,6 +1262,39 @@ impl AppShell {
             self.active.remote_ui.path_error = Some(message.clone());
             self.toasts.push(ToastKind::Error, message, Instant::now());
         }
+        cx.notify();
+    }
+
+    /// `cmd` / `powershell` typed in the path bar: open a system console
+    /// window running a login shell in the current remote directory on this
+    /// tab's existing SSH connection.
+    fn open_remote_console(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let connected = self.active.ui.reconnect.is_none()
+            && self.active.ui.state == ConnectionState::Connected
+            && matches!(self.active.ui.screen, Screen::Remote(_));
+        if !connected {
+            let message = "当前标签未连接，无法打开远程终端".to_string();
+            self.active.remote_ui.path_error = Some(message.clone());
+            self.toasts.push(ToastKind::Error, message, Instant::now());
+            cx.notify();
+            return;
+        }
+        let Screen::Remote(session) = &self.active.ui.screen else {
+            return;
+        };
+        let path = normalize_remote(&self.active.remote.path);
+        let title = sanitize_title(&format!("{} — {}", session.display_name, path));
+        if !self.active.ssh.open_console(ConsoleRequest { title, path }) {
+            let message = "终端服务不可用".to_string();
+            self.active.remote_ui.path_error = Some(message.clone());
+            self.toasts.push(ToastKind::Error, message, Instant::now());
+            cx.notify();
+            return;
+        }
+        self.active.remote_ui.path_editing = false;
+        self.active.remote_ui.path_error = None;
+        self.active.remote_ui.path_suggestions_dismissed = false;
+        self.focus_root(window, cx);
         cx.notify();
     }
 
@@ -2138,6 +2244,7 @@ impl AppShell {
         if self.active.menu.is_some()
             || self.active.dialog.is_some()
             || self.active.ui.host_key.is_some()
+            || self.pending_close_confirm.is_some()
             || self.active.delete_confirm.is_some()
             || self.active.remote_delete.is_some()
             || self.active.paste_confirm.is_some()
@@ -2928,6 +3035,75 @@ pub(crate) fn match_count(browser: &RemoteBrowser) -> String {
 }
 
 impl AppShell {
+    /// Floating completion bar under the path input while a console command
+    /// keyword (`cmd` / `powershell`) is being typed.
+    pub(crate) fn render_path_suggestion_layer(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let command = self.current_path_suggestion(cx)?;
+        let viewport = f32::from(window.viewport_size().width);
+        let width = (viewport - REMOTE_CONTENT_LEFT - TOP_BAR_FILTER_SLOT - TOP_BAR_RIGHT_PADDING)
+            .max(160.0);
+        let x = REMOTE_CONTENT_LEFT.min((viewport - width - 8.0).max(8.0));
+        let y = TAB_BAR_HEIGHT + (REMOTE_TOP_BAR_HEIGHT - 34.0) / 2.0 + 34.0 + 4.0;
+        let view = cx.entity();
+        let row = h_flex()
+            .id("path-suggestion-item")
+            .h(px(34.))
+            .w_full()
+            .px(px(10.))
+            .gap(px(8.))
+            .items_center()
+            .rounded(px(8.))
+            .bg(rgb(PRIMARY_SOFT))
+            .occlude()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(move |_, window, cx| {
+                view.update(cx, |this, cx| {
+                    this.accept_path_suggestion(command, window, cx);
+                });
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(font_px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(TEXT))
+                    .whitespace_nowrap()
+                    .child(command),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(font_px(12.))
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .whitespace_nowrap()
+                    .child(CONSOLE_SUGGESTION_HINT),
+            );
+        Some(
+            v_flex()
+                .id("path-suggestion-bar")
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(width))
+                .p(px(4.))
+                .bg(rgb(WHITE))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .rounded(px(12.))
+                .shadow_md()
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .child(row)
+                .into_any_element(),
+        )
+    }
+
     /// Remote top bar (48 px, #F3F3F3): connection pill, breadcrumb /
     /// path-input bar and the search box aligned to the right edge.
     pub(crate) fn render_remote_top_bar(
@@ -2981,8 +3157,17 @@ impl AppShell {
                     .flex_1()
                     .min_w_0()
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "escape" {
-                            this.cancel_path_edit(window, cx);
+                        let key = event.keystroke.key.as_str();
+                        if key == "escape" {
+                            if !this.dismiss_path_suggestions(cx) {
+                                this.cancel_path_edit(window, cx);
+                            }
+                            cx.stop_propagation();
+                        } else if key == "tab"
+                            && !event.keystroke.modifiers.modified()
+                            && let Some(command) = this.current_path_suggestion(cx)
+                        {
+                            this.accept_path_suggestion(command, window, cx);
                             cx.stop_propagation();
                         }
                     }))

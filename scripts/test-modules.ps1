@@ -11,6 +11,7 @@
     config       config::       profiles, settings, paths and stores
     credentials  credentials::  keyring / in-memory credential store
     ssh          ssh::          auth, known_hosts, engine and service
+    console      console::      console host protocol, CLI and encoding
     sftp         sftp::         entries, errors, paths and FsService
     transfer     transfer::     pipeline, speed and transfer state
     update       update::       manifest, download/verify and install helpers
@@ -52,6 +53,14 @@ $catalog = [ordered]@{
         Description = 'auth, known_hosts, engine and service'
         Runs = @(
             @{ Target = '--bin'; TargetArgs = @('RFM'); Filter = 'ssh::' }
+        )
+    }
+    console = [ordered]@{
+        Description = 'console host protocol, CLI and encoding'
+        Runs = @(
+            # `console::` also matches `ssh::console::` and `ui::log_console::`;
+            # those tests belong to the ssh and ui modules.
+            @{ Target = '--bin'; TargetArgs = @('RFM'); Filter = 'console::'; Skip = @('ssh::console::', 'ui::log_console::') }
         )
     }
     sftp = [ordered]@{
@@ -118,6 +127,49 @@ function Resolve-ModuleNames {
     return @($names | Where-Object { $expanded -contains $_ })
 }
 
+# libtest filters and --skip are case-sensitive substring matches. Check
+# the real test list so a new module cannot silently fall out of CI.
+function Assert-ModuleCoverage {
+    $previous = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $output = @(& cargo test --locked --color never --bin RFM -- --list 2>&1 |
+            ForEach-Object { $_.ToString() })
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+    if ($code -ne 0) {
+        $output | Write-Output
+        throw "Failed to list RFM tests (cargo exit $code)."
+    }
+
+    $testCount = 0
+    $errors = @()
+    foreach ($line in $output) {
+        if ($line -notmatch '^(.+): test$') { continue }
+        $testName = $Matches[1]
+        $testCount++
+        $owners = @()
+        foreach ($name in $catalog.Keys) {
+            foreach ($run in $catalog[$name].Runs) {
+                if (-not $testName.Contains($run.Filter)) { continue }
+                $excluded = $false
+                foreach ($pattern in $run.Skip) {
+                    if ($testName.Contains($pattern)) { $excluded = $true; break }
+                }
+                if (-not $excluded) { $owners += $name }
+            }
+        }
+        if ($owners.Count -ne 1) {
+            $errors += "Test $testName belongs to $($owners.Count) runs [$($owners -join ', ')]"
+        }
+    }
+    if ($testCount -eq 0) { throw 'Could not parse the RFM test list.' }
+    if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
+    Write-Output "UNIT COVERAGE: $testCount tests assigned exactly once (including ignored tests)"
+}
+
 if ($List) {
     foreach ($name in $names) {
         Write-Output ("{0,-12} {1}" -f $name, $catalog[$name].Description)
@@ -126,6 +178,9 @@ if ($List) {
 }
 
 $selected = @(Resolve-ModuleNames $Module)
+if ($selected.Count -eq $names.Count) {
+    Assert-ModuleCoverage
+}
 $results = @()
 $totalPassed = 0
 
@@ -146,7 +201,10 @@ foreach ($name in $selected) {
         }
         $cargoArgs += $run.Filter
         if ($run.ContainsKey('Skip')) {
-            $cargoArgs += @('--', '--skip', $run.Skip)
+            $cargoArgs += '--'
+            foreach ($pattern in $run.Skip) {
+                $cargoArgs += @('--skip', $pattern)
+            }
         }
 
         # Windows PowerShell 5.1 turns native stderr into terminating errors

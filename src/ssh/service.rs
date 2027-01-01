@@ -44,6 +44,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -64,6 +65,7 @@ use crate::credentials::{CredentialKind, CredentialStore};
 use crate::logging::{AppLog, LogLevel, raw_event};
 
 use super::auth::{self, KeyError, KeyErrorKind};
+use super::console::{self, ConsoleFailure, ConsoleOpenError, ConsoleRequest, ConsoleSignal};
 use super::known_hosts::{self, KnownHostStatus};
 
 // ---------------------------------------------------------------------------
@@ -587,6 +589,9 @@ pub enum Event {
     /// unexpected disconnect; `Disconnected` is only emitted when reconnect
     /// terminates).
     Reconnect(ReconnectSnapshot),
+    /// Opening a remote console window (`cmd` / `powershell` in the path bar)
+    /// failed before the shell started.
+    ConsoleFailed(ConsoleFailure),
 }
 
 /// Authentication method requested for a connection attempt.
@@ -866,6 +871,15 @@ pub enum Command {
         timeout: Duration,
         reply: oneshot::Sender<Result<ExecStream, ExecError>>,
     },
+    /// Open a remote console window on the active authenticated connection:
+    /// a new PTY session channel in `path` bridged to the system console.
+    OpenConsole {
+        /// Request from the path bar.
+        request: ConsoleRequest,
+        /// Keeps the tab's console count raised from submission until the
+        /// command is dropped or the console task ends.
+        guard: ConsoleActivityGuard,
+    },
 }
 
 /// The live SFTP session of the connected profile.
@@ -1082,6 +1096,8 @@ pub struct SshService {
     command_tx: mpsc::UnboundedSender<Command>,
     event_rx: mpsc::UnboundedReceiver<Event>,
     active_sftp: Arc<Mutex<Option<ActiveSftp>>>,
+    /// Number of remote console tasks currently running for this tab.
+    active_consoles: Arc<AtomicUsize>,
 }
 
 impl SshService {
@@ -1111,6 +1127,7 @@ impl SshService {
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let active_sftp = Arc::new(Mutex::new(None));
+        let active_consoles = Arc::new(AtomicUsize::new(0));
         runtime.spawn(run_worker(
             command_rx,
             event_tx,
@@ -1121,6 +1138,7 @@ impl SshService {
             command_tx,
             event_rx,
             active_sftp,
+            active_consoles,
         })
     }
 
@@ -1146,6 +1164,11 @@ impl SshService {
         self.send(Command::Disconnect)
     }
 
+    /// Queued, opening or live consoles. A disconnected notice has no live session.
+    pub fn active_console_count(&self) -> usize {
+        self.active_consoles.load(Ordering::SeqCst)
+    }
+
     /// Skips the remaining reconnect backoff wait (ignored unless waiting).
     pub fn retry_now(&self) -> bool {
         self.send(Command::RetryNow)
@@ -1168,6 +1191,13 @@ impl SshService {
         } else {
             None
         }
+    }
+
+    /// Opens a remote console window on the active connection (non-blocking;
+    /// failures arrive as `Event::ConsoleFailed`).
+    pub fn open_console(&self, request: ConsoleRequest) -> bool {
+        let guard = ConsoleActivityGuard::acquire(&self.active_consoles);
+        self.send(Command::OpenConsole { request, guard })
     }
 
     /// Requests a one-shot remote `exec` command on the active connection.
@@ -1253,6 +1283,8 @@ struct ConnectedParts {
 }
 
 struct ActiveSession {
+    /// All terminals belong to this connection, never to a later reconnect.
+    console_signal: watch::Sender<ConsoleSignal>,
     handle: Arc<Handle<HostKeyHandler>>,
     events: Arc<SessionEvents>,
     sftp: Arc<SftpSession>,
@@ -1318,9 +1350,26 @@ enum Wake {
 }
 
 /// Records a raw SSH event for both `app.log` and the in-app log console.
-fn record_line(log: &Option<AppLog>, level: LogLevel, category: &str, message: &str) {
+pub(super) fn record_line(log: &Option<AppLog>, level: LogLevel, category: &str, message: &str) {
     if let Some(log) = log {
         let _ = log.record(level, category, message);
+    }
+}
+
+/// Decrements a tab's running-console counter when its console task ends.
+pub struct ConsoleActivityGuard(Arc<AtomicUsize>);
+
+impl ConsoleActivityGuard {
+    /// Counts one console as running until the guard is dropped.
+    fn acquire(counter: &Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(counter))
+    }
+}
+
+impl Drop for ConsoleActivityGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -1378,6 +1427,7 @@ fn finish_active_session(
     connecting: &mut Option<ConnectingAttempt>,
     session_request: &mut Option<ConnectRequest>,
 ) {
+    session.console_signal.send_replace(ConsoleSignal::Lost);
     let info = session.info;
     let level = match &reason {
         DisconnectReason::UserRequested | DisconnectReason::ReplacedByNewConnection => {
@@ -1559,6 +1609,7 @@ async fn run_worker(
         match wake {
             Wake::Command(None) => {
                 // SshService was dropped: close everything and exit.
+
                 if let Some(handle) = probe.take() {
                     handle.abort();
                 }
@@ -1713,6 +1764,25 @@ async fn run_worker(
                     });
                 } else {
                     let _ = reply.send(Err(ExecError::NotConnected));
+                }
+            }
+            Wake::Command(Some(Command::OpenConsole { request, guard })) => {
+                if let Some(session) = active.as_ref() {
+                    let signal_rx = session.console_signal.subscribe();
+                    let handle = Arc::clone(&session.handle);
+                    let info = session.info.clone();
+                    let log = config.log.clone();
+                    let tx = event_tx.clone();
+                    tokio::spawn(async move {
+                        let _guard = guard;
+                        console::run_console_task(handle, request, info, log, signal_rx, tx).await;
+                    });
+                } else {
+                    drop(guard);
+                    let _ = event_tx.send(Event::ConsoleFailed(ConsoleFailure {
+                        title: request.title,
+                        error: ConsoleOpenError::NotConnected,
+                    }));
                 }
             }
             Wake::Command(Some(Command::RetryNow)) | Wake::ReconnectTimer => {
@@ -1872,6 +1942,7 @@ async fn run_worker(
                         let _ = event_tx.send(Event::Connected(info));
                         let _ = event_tx.send(Event::StateChanged(ConnectionState::Connected));
                         active = Some(ActiveSession {
+                            console_signal: watch::Sender::new(ConsoleSignal::Running),
                             handle: Arc::new(parts.handle),
                             events: parts.events,
                             sftp: parts.sftp,
@@ -1962,6 +2033,7 @@ async fn run_worker(
                 let Some(session) = active.take() else {
                     continue;
                 };
+
                 if let Some(handle) = probe.take() {
                     handle.abort();
                 }
@@ -2030,12 +2102,8 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// Cleanly closes an SFTP session and SSH connection (bounded by short
 /// timeouts so the worker can never hang on a dead peer).
 async fn close_session(session: ActiveSession) {
-    let ActiveSession {
-        handle,
-        events: _,
-        sftp,
-        info: _,
-    } = session;
+    session.console_signal.send_replace(ConsoleSignal::Cancel);
+    let ActiveSession { handle, sftp, .. } = session;
     let _ = tokio::time::timeout(Duration::from_secs(1), sftp.close()).await;
     drop(sftp);
     let _ = tokio::time::timeout(
@@ -2704,7 +2772,7 @@ async fn wait_session_end(
 
 /// russh client handler: host key verification with a user prompt, plus
 /// disconnect notification.
-struct HostKeyHandler {
+pub(super) struct HostKeyHandler {
     profile_id: ProfileId,
     host: String,
     port: u16,
@@ -2927,6 +2995,98 @@ impl client::Handler for HostKeyHandler {
 mod tests {
     use super::*;
     use crate::config::{ProfileDraft, ValidatedProfile};
+
+    #[test]
+    fn console_activity_guard_tracks_running_tasks() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let first = ConsoleActivityGuard::acquire(&counter);
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+        let second = ConsoleActivityGuard::acquire(&counter);
+        assert_eq!(counter.load(Ordering::SeqCst), 2);
+        drop(first);
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+        drop(second);
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
+    }
+
+    fn console_test_request() -> ConsoleRequest {
+        ConsoleRequest {
+            title: "RFM test console".to_string(),
+            path: "/srv".to_string(),
+        }
+    }
+
+    fn manual_service() -> (
+        SshService,
+        mpsc::UnboundedReceiver<Command>,
+        mpsc::UnboundedSender<Event>,
+    ) {
+        let (command_tx, command_rx) = mpsc::unbounded_channel();
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let service = SshService {
+            command_tx,
+            event_rx,
+            active_sftp: Arc::new(Mutex::new(None)),
+            active_consoles: Arc::new(AtomicUsize::new(0)),
+        };
+        (service, command_rx, event_tx)
+    }
+
+    #[test]
+    fn open_console_counts_before_worker_runs_and_drops_with_queued_command() {
+        let (service, mut command_rx, _event_tx) = manual_service();
+        assert_eq!(service.active_console_count(), 0);
+
+        assert!(service.open_console(console_test_request()));
+        assert_eq!(
+            service.active_console_count(),
+            1,
+            "the console is counted as soon as the request is queued"
+        );
+
+        let command = command_rx.try_recv().expect("queued OpenConsole");
+        assert!(matches!(&command, Command::OpenConsole { .. }));
+        assert_eq!(service.active_console_count(), 1);
+        drop(command);
+        assert_eq!(service.active_console_count(), 0);
+
+        assert!(service.open_console(console_test_request()));
+        assert_eq!(service.active_console_count(), 1);
+        drop(command_rx);
+        assert_eq!(
+            service.active_console_count(),
+            0,
+            "dropping the queue drops the queued guard"
+        );
+    }
+
+    #[test]
+    fn open_console_releases_guard_when_queue_is_rejected() {
+        let (service, command_rx, _event_tx) = manual_service();
+        drop(command_rx);
+
+        assert!(!service.open_console(console_test_request()));
+        assert_eq!(service.active_console_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn open_console_releases_guard_when_worker_has_no_connection() {
+        let mut service = SshService::new(SshServiceConfig::new("unused-known-hosts", None))
+            .expect("start local worker");
+        assert!(service.open_console(console_test_request()));
+        let event = tokio::time::timeout(Duration::from_secs(5), service.recv_event())
+            .await
+            .expect("console failure event")
+            .expect("event stream open");
+        match event {
+            Event::ConsoleFailed(failure) => {
+                assert_eq!(failure.title, "RFM test console");
+                assert_eq!(failure.error, ConsoleOpenError::NotConnected);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        assert_eq!(service.active_console_count(), 0);
+    }
 
     fn profile() -> Profile {
         Profile {

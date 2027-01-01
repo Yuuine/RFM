@@ -23,6 +23,7 @@ mod assets;
 // milestones/tests, so the shared modules keep their dead-code allowance.
 #[allow(dead_code)]
 mod config;
+mod console;
 mod crash_guard;
 #[allow(dead_code)]
 mod credentials;
@@ -249,6 +250,13 @@ fn cli_output(text: &str, stderr: bool) {
 
 fn main() {
     let raw_args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if console::is_console_host(&raw_args) {
+        let args: Vec<String> = raw_args
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        std::process::exit(console::run_console_host(&args));
+    }
     match crash_guard::parse_guard_args(raw_args.clone()) {
         Ok(Some(invocation)) => {
             run_crash_guard(invocation);

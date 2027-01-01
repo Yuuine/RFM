@@ -18,6 +18,7 @@
 pub mod clipboard;
 pub mod components;
 pub mod connect_dialog;
+pub mod console_command;
 pub mod crash;
 pub mod file_icons;
 pub mod files;

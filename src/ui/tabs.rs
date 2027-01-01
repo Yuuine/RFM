@@ -17,7 +17,7 @@ use gpui_kit::component::{Icon, IconName, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::{AppShell, DeleteConfirm, OpenMenu};
+use crate::app::{AppShell, CloseIntent, DeleteConfirm, OpenMenu};
 use crate::assets::ExtraIcon;
 use crate::config::{MAX_SAVED_TABS, ProfileId, SavedTab, SavedTabs, SettingsStore};
 use crate::logging::AppLog;
@@ -344,9 +344,6 @@ pub(crate) struct TabSlot {
     /// Navigation target picked through the sidebar while automatic reconnect
     /// is in progress; applied once the connection is back.
     pub(crate) reconnect_target: Option<String>,
-    /// Confirmation shown before disconnecting a tab with active transfers.
-    pub(crate) disconnect_confirm: Option<crate::app::DisconnectConfirm>,
-    pub(crate) disconnect_focus_pending: bool,
     /// Pending confirmation for uploading clipboard files/folders.
     pub(crate) paste_confirm: Option<crate::ui::clipboard::PasteConfirm>,
     pub(crate) paste_focus_pending: bool,
@@ -421,8 +418,6 @@ impl TabSlot {
             transfer_snapshot: TransferSnapshot::default(),
             transfer_ui: TransferUi::new(),
             reconnect_target: None,
-            disconnect_confirm: None,
-            disconnect_focus_pending: false,
             paste_confirm: None,
             paste_focus_pending: false,
             restored_remote: None,
@@ -707,8 +702,6 @@ impl AppShell {
         self.active.delete_confirm = None;
         self.active.remote_delete = None;
         self.active.delete_focus_pending = false;
-        self.active.disconnect_confirm = None;
-        self.active.disconnect_focus_pending = false;
         self.active.paste_confirm = None;
         self.active.paste_focus_pending = false;
         if self.active.dialog.take().is_some() {
@@ -844,9 +837,23 @@ impl AppShell {
         self.close_tab(id, window, cx);
     }
 
-    /// Closes `id`: disconnects its session and drops its services and state.
-    /// Closing the active tab activates its right neighbour, else the left.
+    /// Requests closing `id`: when the tab still has running remote consoles
+    /// the unified close relay shows a confirmation first; the confirmed
+    /// action runs through [`Self::close_tab_now`].
     pub(crate) fn close_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tabs.iter().any(|entry| entry.id == id) {
+            return;
+        }
+        if !self.guard_close(CloseIntent::Tab(id), cx) {
+            return;
+        }
+        self.close_tab_now(id, window, cx);
+    }
+
+    /// Closes `id` immediately (no confirmation): disconnects its session and
+    /// drops its services and state. Closing the active tab activates its
+    /// right neighbour, else the left; closing the last tab closes the window.
+    pub(crate) fn close_tab_now(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.tabs.iter().position(|entry| entry.id == id) else {
             return;
         };
@@ -977,6 +984,7 @@ impl AppShell {
         self.active.menu.is_some()
             || self.active.dialog.is_some()
             || self.active.ui.host_key.is_some()
+            || self.pending_close_confirm.is_some()
             || self.active.delete_confirm.is_some()
             || self.active.remote_delete.is_some()
             || self.active.remote.inline_edit.is_some()

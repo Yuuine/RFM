@@ -4,14 +4,14 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, TryRecvError};
 use std::time::Instant;
 
-use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 
-use crate::app::AppShell;
+use crate::app::{AppShell, CloseIntent};
 use crate::assets::ExtraIcon;
 use crate::logging::{LogLevel, raw_event};
 use crate::transfer::format_bytes;
-use crate::ui::components::{modal_card, settings_icon_tile, surface_card};
+use crate::ui::components::{settings_icon_tile, surface_card};
 use crate::ui::font_scale::font_px;
 use crate::ui::palette::*;
 use crate::ui::state::ToastKind;
@@ -31,7 +31,6 @@ impl AppShell {
         self.update_rx = Some(rx);
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.update_cancel = cancel.clone();
-        self.update_install_confirm = None;
         self.update_state = UpdateState::Checking;
         let fetcher = self.update_fetcher.clone();
         let spawned = std::thread::Builder::new()
@@ -326,24 +325,9 @@ impl AppShell {
         }
     }
 
-    fn active_transfer_count(&self) -> usize {
-        let count = |tasks: &[crate::transfer::TransferTask]| {
-            tasks
-                .iter()
-                .filter(|task| !task.status.is_finished())
-                .count()
-        };
-        let mut total = count(&self.active.transfer_snapshot.tasks);
-        for entry in &self.tabs {
-            if let Some(slot) = &entry.slot {
-                total += count(&slot.transfer_snapshot.tasks);
-            }
-        }
-        total
-    }
-
-    /// Install button handler: asks for confirmation when transfers are
-    /// running, otherwise launches the installer and exits.
+    /// Install button handler: portable builds open the release page;
+    /// installed builds go through the close confirmation before launching
+    /// the installer and exiting.
     pub(crate) fn request_install_update(&mut self, cx: &mut Context<Self>) {
         let ready = matches!(self.update_state, UpdateState::Ready { .. });
         if !ready {
@@ -353,28 +337,12 @@ impl AppShell {
             self.open_release_page(cx);
             return;
         }
-        let active = self.active_transfer_count();
-        if active > 0 {
-            self.update_install_confirm = Some(active);
-            cx.notify();
-            return;
+        if self.guard_close(CloseIntent::InstallUpdate, cx) {
+            self.begin_update_install(cx);
         }
-        self.begin_update_install(cx);
     }
 
-    /// Confirms installing even though transfers are running.
-    pub(crate) fn confirm_update_install(&mut self, cx: &mut Context<Self>) {
-        self.update_install_confirm = None;
-        self.begin_update_install(cx);
-    }
-
-    /// Cancels the active-transfer confirmation dialog.
-    pub(crate) fn cancel_update_install_confirm(&mut self, cx: &mut Context<Self>) {
-        self.update_install_confirm = None;
-        cx.notify();
-    }
-
-    fn begin_update_install(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn begin_update_install(&mut self, cx: &mut Context<Self>) {
         let (path, version, notes, published_at) = match &self.update_state {
             UpdateState::Ready {
                 manifest,
@@ -387,7 +355,6 @@ impl AppShell {
             ),
             _ => return,
         };
-        self.update_install_confirm = None;
         match crate::update::install::launch_installer(&path) {
             Ok(()) => {
                 // Cache the manifest notes so the new version can show the
@@ -692,114 +659,5 @@ impl AppShell {
         }
         card.child(div().mx(px(20.)).h(px(1.)).bg(rgb(DIVIDER)))
             .child(footer)
-    }
-
-    /// Confirmation modal shown when installing with unfinished transfers.
-    pub(crate) fn render_update_confirm(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let count = self.update_install_confirm?;
-        let view = cx.entity();
-        let view_cancel = view.clone();
-        let cancel = btn(
-            "update-install-cancel",
-            "取消",
-            BtnKind::Secondary,
-            36.,
-            28.,
-        )
-        .w(px(84.))
-        .on_click(move |_, _window, cx| {
-            view_cancel.update(cx, |this, cx| this.cancel_update_install_confirm(cx));
-        });
-        let view_confirm = view.clone();
-        let confirm = btn(
-            "update-install-confirm",
-            "安装并重启",
-            BtnKind::Primary,
-            36.,
-            24.,
-        )
-        .on_click(move |_, _window, cx| {
-            view_confirm.update(cx, |this, cx| this.confirm_update_install(cx));
-        });
-
-        let header = h_flex()
-            .items_center()
-            .gap(px(8.))
-            .pt(px(20.))
-            .px(px(24.))
-            .h(px(44.))
-            .child(
-                Icon::new(IconName::TriangleAlert)
-                    .size(px(18.))
-                    .text_color(rgb(WARNING)),
-            )
-            .child(
-                div()
-                    .text_size(font_px(16.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(TEXT))
-                    .child("安装更新"),
-            );
-
-        let body = v_flex()
-            .w_full()
-            .px(px(24.))
-            .child(
-                div()
-                    .mt(px(16.))
-                    .text_size(font_px(14.))
-                    .line_height(font_px(22.))
-                    .text_color(rgb(TEXT))
-                    .child(format!(
-                        "有 {count} 个传输正在进行，安装更新需要退出 RFM，这些任务将被中断。"
-                    )),
-            )
-            .child(
-                h_flex()
-                    .items_center()
-                    .mt(px(12.))
-                    .px(px(12.))
-                    .py(px(9.))
-                    .gap(px(8.))
-                    .rounded(px(8.))
-                    .bg(rgb(WARNING_BG))
-                    .border_1()
-                    .border_color(rgb(0xF1D08A))
-                    .child(
-                        Icon::new(IconName::TriangleAlert)
-                            .size(px(16.))
-                            .flex_shrink_0()
-                            .text_color(rgb(WARNING)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(font_px(13.))
-                            .line_height(font_px(18.))
-                            .text_color(rgb(TEXT))
-                            .child("更新完成后 RFM 会自动重新启动；配置与凭据不会受影响。"),
-                    ),
-            )
-            .child(div().w_full().h(px(1.)).mt(px(24.)).bg(rgb(DIVIDER)));
-
-        let footer = h_flex()
-            .items_center()
-            .justify_end()
-            .w_full()
-            .px(px(24.))
-            .mt(px(20.))
-            .pb(px(24.))
-            .gap(px(8.))
-            .child(cancel)
-            .child(confirm);
-
-        let card = modal_card(480.).child(header).child(body).child(footer);
-
-        Some(
-            modal_layer("update-install-modal", true)
-                .child(card)
-                .into_any_element(),
-        )
     }
 }

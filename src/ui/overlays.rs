@@ -16,9 +16,10 @@ use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::{AppShell, MenuAction, MenuKind};
+use crate::app::{AppShell, CloseIntent, MenuAction, MenuKind, PendingCloseConfirm};
 use crate::assets::{ExtraIcon, menu_new_file, menu_new_folder};
 use crate::sftp::EntryKind;
+use crate::ui::components::modal_card;
 use crate::ui::files::{Breadcrumb, CrumbKind};
 use crate::ui::font_scale::font_px;
 use crate::ui::log_console::{DRAWER_BOTTOM_GAP, DRAWER_HEADER_HEIGHT};
@@ -889,41 +890,50 @@ impl AppShell {
         )
     }
 
-    /// Confirmation before disconnecting a tab that still has transfers.
-    pub(crate) fn render_disconnect_confirm(
+    /// Unified close confirmation shared by closing a tab with running
+    /// consoles, disconnecting a tab with running consoles/transfers and
+    /// closing the window or installing an update across all tabs.
+    pub(crate) fn render_close_confirm(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let Some(confirm) = self.active.disconnect_confirm.clone() else {
-            self.active.disconnect_focus_pending = false;
+        let Some(confirm) = self.pending_close_confirm.as_ref() else {
+            self.close_confirm_focus_pending = false;
             return None;
         };
-        if self.active.disconnect_focus_pending {
-            self.active.disconnect_focus_pending = false;
-            let handle = self.active.delete_cancel_focus.clone();
+        if self.close_confirm_focus_pending {
+            self.close_confirm_focus_pending = false;
+            let handle = self.close_cancel_focus.clone();
             window.on_next_frame(move |window, cx| window.focus(&handle, cx));
         }
+        let copy = close_confirm_copy(confirm);
         let view = cx.entity();
         let view_cancel = view.clone();
-        let cancel = btn("disconnect-cancel", "取消", BtnKind::Secondary, 36., 28.)
+        let cancel = btn("close-confirm-cancel", "取消", BtnKind::Secondary, 36., 28.)
             .w(px(84.))
-            .track_focus(&self.active.delete_cancel_focus)
+            .track_focus(&self.close_cancel_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                     cx.stop_propagation();
-                    this.cancel_disconnect(cx);
+                    this.cancel_close_confirm(cx);
                 }
             }))
             .on_click(move |_, _window, cx| {
-                view_cancel.update(cx, |this, cx| this.cancel_disconnect(cx));
+                view_cancel.update(cx, |this, cx| this.cancel_close_confirm(cx));
             });
         let view_confirm = view.clone();
-        let confirm_button = btn("disconnect-confirm", "断开", BtnKind::Primary, 36., 28.)
-            .w(px(84.))
-            .on_click(move |_, _window, cx| {
-                view_confirm.update(cx, |this, cx| this.confirm_disconnect(cx));
-            });
+        let confirm_button = btn(
+            "close-confirm-accept",
+            copy.accept_label,
+            BtnKind::Primary,
+            36.,
+            16.,
+        )
+        .min_w(px(84.))
+        .on_click(move |_, window, cx| {
+            view_confirm.update(cx, |this, cx| this.confirm_close_confirm(window, cx));
+        });
 
         let header = h_flex()
             .items_center()
@@ -941,7 +951,33 @@ impl AppShell {
                     .text_size(font_px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
-                    .child("断开连接"),
+                    .child(copy.title),
+            );
+
+        let warning = h_flex()
+            .items_center()
+            .mt(px(12.))
+            .px(px(12.))
+            .py(px(9.))
+            .gap(px(8.))
+            .rounded(px(8.))
+            .bg(rgb(WARNING_BG))
+            .border_1()
+            .border_color(rgb(0xF1D08A))
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .size(px(16.))
+                    .flex_shrink_0()
+                    .text_color(rgb(WARNING)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(font_px(13.))
+                    .line_height(font_px(18.))
+                    .text_color(rgb(TEXT))
+                    .child(copy.note.clone()),
             );
 
         let body = v_flex()
@@ -953,38 +989,9 @@ impl AppShell {
                     .text_size(font_px(14.))
                     .line_height(font_px(22.))
                     .text_color(rgb(TEXT))
-                    .child(format!(
-                        "有 {} 个传输正在进行，断开将停止它们，之后可手动重试（临时文件会保留）。",
-                        confirm.count
-                    )),
+                    .child(copy.body.clone()),
             )
-            .child(
-                h_flex()
-                    .items_center()
-                    .mt(px(12.))
-                    .px(px(12.))
-                    .py(px(9.))
-                    .gap(px(8.))
-                    .rounded(px(8.))
-                    .bg(rgb(WARNING_BG))
-                    .border_1()
-                    .border_color(rgb(0xF1D08A))
-                    .child(
-                        Icon::new(IconName::TriangleAlert)
-                            .size(px(16.))
-                            .flex_shrink_0()
-                            .text_color(rgb(WARNING)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(font_px(13.))
-                            .line_height(font_px(18.))
-                            .text_color(rgb(TEXT))
-                            .child("等待重连的任务也会停止并标记为失败。"),
-                    ),
-            )
+            .when(!copy.note.is_empty(), |el| el.child(warning))
             .child(div().w_full().h(px(1.)).mt(px(24.)).bg(rgb(DIVIDER)));
 
         let footer = h_flex()
@@ -998,19 +1005,10 @@ impl AppShell {
             .child(cancel)
             .child(confirm_button);
 
-        let card = v_flex()
-            .w(px(480.))
-            .bg(rgb(WHITE))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .rounded(px(18.))
-            .shadow_lg()
-            .child(header)
-            .child(body)
-            .child(footer);
+        let card = modal_card(480.).child(header).child(body).child(footer);
 
         Some(
-            modal_layer("disconnect-modal", true)
+            modal_layer("close-confirm-modal", true)
                 .child(card)
                 .into_any_element(),
         )
@@ -1216,4 +1214,179 @@ fn menu_item_full(
 /// 1 px divider with the design's 4 px vertical margin.
 fn menu_separator() -> Div {
     div().mx(px(6.)).my(px(4.)).h(px(1.)).bg(rgb(DIVIDER))
+}
+
+/// Text shown by the unified close confirmation modal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CloseConfirmCopy {
+    pub(crate) title: &'static str,
+    pub(crate) body: String,
+    pub(crate) note: String,
+    pub(crate) accept_label: &'static str,
+}
+
+/// Builds the title, body, warning note and accept label for the pending
+/// close confirmation. Console wording is used whenever running consoles are
+/// involved; the original transfer wording is kept for disconnects.
+pub(crate) fn close_confirm_copy(confirm: &PendingCloseConfirm) -> CloseConfirmCopy {
+    match confirm.intent {
+        CloseIntent::Tab(_) => {
+            let consoles = confirm.consoles;
+            let body = match confirm.tab_title.as_deref() {
+                Some(title) => format!(
+                    "标签页「{title}」有 {consoles} 个终端正在运行，关闭标签页将结束这些终端。"
+                ),
+                None => format!("该标签页有 {consoles} 个终端正在运行，关闭标签页将结束这些终端。"),
+            };
+            CloseConfirmCopy {
+                title: "关闭标签页",
+                body,
+                note: "终端中正在运行的程序可能被中断。".to_string(),
+                accept_label: "关闭标签页",
+            }
+        }
+        CloseIntent::Disconnect(_) => {
+            let transfers = confirm.transfers;
+            let consoles = confirm.consoles;
+            let (body, note) = match (transfers > 0, consoles > 0) {
+                (true, false) => (
+                    format!(
+                        "有 {transfers} 个传输正在进行，断开将停止它们，之后可手动重试（临时文件会保留）。"
+                    ),
+                    "等待重连的任务也会停止并标记为失败。".to_string(),
+                ),
+                (false, true) => (
+                    format!("当前标签有 {consoles} 个终端正在运行，断开连接将结束这些终端。"),
+                    "终端中正在运行的程序可能被中断。".to_string(),
+                ),
+                (true, true) => (
+                    format!(
+                        "有 {transfers} 个传输正在进行、{consoles} 个终端正在运行，断开将停止传输并结束终端，之后可手动重试（临时文件会保留）。"
+                    ),
+                    "等待重连的任务也会停止并标记为失败；终端中正在运行的程序可能被中断。"
+                        .to_string(),
+                ),
+                (false, false) => (String::new(), String::new()),
+            };
+            CloseConfirmCopy {
+                title: "断开连接",
+                body,
+                note,
+                accept_label: "断开",
+            }
+        }
+        CloseIntent::InstallUpdate => {
+            let mut effects = Vec::new();
+            if confirm.transfers > 0 {
+                effects.push(format!("中断 {} 个未完成的传输", confirm.transfers));
+            }
+            if confirm.consoles > 0 {
+                effects.push(format!("结束 {} 个远程终端", confirm.consoles));
+            }
+            CloseConfirmCopy {
+                title: "安装更新",
+                body: format!("安装更新需要退出 RFM，将{}。", effects.join("，并")),
+                note: "更新完成后 RFM 会自动重新启动，配置与凭据会保留。".to_string(),
+                accept_label: "安装并重启",
+            }
+        }
+        CloseIntent::Window => CloseConfirmCopy {
+            title: "关闭窗口",
+            body: format!(
+                "有 {} 个终端正在运行，关闭窗口将结束这些终端。",
+                confirm.consoles
+            ),
+            note: "终端中正在运行的程序可能被中断。".to_string(),
+            accept_label: "关闭窗口",
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CloseIntent, PendingCloseConfirm, close_confirm_copy};
+    use crate::ui::tabs::TabId;
+
+    fn confirm(intent: CloseIntent, consoles: usize, transfers: usize) -> PendingCloseConfirm {
+        PendingCloseConfirm {
+            intent,
+            consoles,
+            transfers,
+            tab_title: Some("linux-lab".to_string()),
+        }
+    }
+
+    #[test]
+    fn tab_close_copy_names_the_tab_and_console_count() {
+        let copy = close_confirm_copy(&confirm(
+            CloseIntent::Tab(crate::ui::tabs::TabId::new(1)),
+            2,
+            0,
+        ));
+        assert_eq!(copy.title, "关闭标签页");
+        assert!(copy.body.contains("「linux-lab」"));
+        assert!(copy.body.contains("2 个终端正在运行"));
+        assert_eq!(copy.accept_label, "关闭标签页");
+        assert!(copy.note.contains("中断"));
+    }
+
+    #[test]
+    fn disconnect_copy_combines_transfers_and_consoles() {
+        let transfers_only =
+            close_confirm_copy(&confirm(CloseIntent::Disconnect(TabId::new(1)), 0, 3));
+        assert!(transfers_only.body.contains("3 个传输正在进行"));
+        assert!(!transfers_only.body.contains("终端正在运行"));
+        assert_eq!(transfers_only.accept_label, "断开");
+
+        let consoles_only =
+            close_confirm_copy(&confirm(CloseIntent::Disconnect(TabId::new(1)), 1, 0));
+        assert!(consoles_only.body.contains("1 个终端正在运行"));
+        assert!(!consoles_only.body.contains("传输正在"));
+
+        let both = close_confirm_copy(&confirm(CloseIntent::Disconnect(TabId::new(1)), 2, 3));
+        assert!(both.body.contains("3 个传输正在进行、2 个终端正在运行"));
+        assert!(both.note.contains("等待重连的任务"));
+        assert!(both.note.contains("终端中正在运行的程序"));
+    }
+
+    #[test]
+    fn close_checks_target_tab_and_update_checks_every_tab() {
+        let a = TabId::new(1);
+        let b = TabId::new(2);
+        let tabs = [(a, 0, 2), (b, 3, 1)];
+        assert!(CloseIntent::Tab(a).confirmation(tabs).is_none());
+        let tab = CloseIntent::Tab(b).confirmation(tabs).unwrap();
+        assert_eq!((tab.consoles, tab.transfers), (3, 0));
+        let disconnect = CloseIntent::Disconnect(a).confirmation(tabs).unwrap();
+        assert_eq!((disconnect.consoles, disconnect.transfers), (0, 2));
+        let window = CloseIntent::Window.confirmation(tabs).unwrap();
+        assert_eq!((window.consoles, window.transfers), (3, 0));
+        let update = CloseIntent::InstallUpdate.confirmation(tabs).unwrap();
+        assert_eq!((update.consoles, update.transfers), (3, 3));
+        let copy = close_confirm_copy(&update);
+        assert!(copy.body.contains("3 个未完成的传输"));
+        assert!(copy.body.contains("3 个远程终端"));
+        assert_eq!(copy.accept_label, "安装并重启");
+    }
+
+    #[test]
+    fn install_confirmation_covers_each_resource_independently() {
+        let id = TabId::new(1);
+        let intent = CloseIntent::InstallUpdate;
+        assert!(intent.confirmation([(id, 0, 0)]).is_none());
+        let terminal = close_confirm_copy(&intent.confirmation([(id, 1, 0)]).unwrap());
+        assert!(terminal.body.contains("1 个远程终端"));
+        assert!(!terminal.body.contains("传输"));
+        let transfer = close_confirm_copy(&intent.confirmation([(id, 0, 2)]).unwrap());
+        assert!(transfer.body.contains("2 个未完成的传输"));
+        assert!(!transfer.body.contains("终端"));
+    }
+
+    #[test]
+    fn window_close_copy_mentions_console_count() {
+        let copy = close_confirm_copy(&confirm(CloseIntent::Window, 4, 0));
+        assert_eq!(copy.title, "关闭窗口");
+        assert!(copy.body.contains("4 个终端正在运行"));
+        assert_eq!(copy.accept_label, "关闭窗口");
+    }
 }

@@ -60,7 +60,7 @@ use crate::ui::state::{
     ConnectSource, HomeConnectAction, PendingRemote, Screen, ToastKind, ToastQueue, UiSignal,
     home_connect_action, should_reopen_connect_dialog,
 };
-use crate::ui::tabs::{RestoredRemoteLocation, TabDragState, TabEntry, TabId, TabSlot};
+use crate::ui::tabs::{RestoredRemoteLocation, TabDragState, TabEntry, TabId, TabSlot, tab_title};
 
 /// Engine event / toast expiry poll interval on the UI thread.
 const POLL_INTERVAL_MS: u64 = 25;
@@ -272,11 +272,56 @@ pub(crate) enum MenuAction {
     NavigateBreadcrumb(usize),
 }
 
-/// Pending confirmation before disconnecting a tab with active transfers.
-#[derive(Clone, Debug)]
-pub(crate) struct DisconnectConfirm {
-    /// Number of unfinished transfer tasks that will be stopped.
-    pub(crate) count: usize,
+/// What a pending close confirmation will do once accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CloseIntent {
+    /// Close one tab (active or background).
+    Tab(TabId),
+    /// The tab selected at the time of the request.
+    Disconnect(TabId),
+    /// Close the application window (title-bar X / Alt+F4).
+    Window,
+    /// Installed build only: the installer will quit the whole application.
+    InstallUpdate,
+}
+
+/// Pending confirmation before an action that ends running remote consoles
+/// (and, for disconnects or updates, unfinished transfers).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PendingCloseConfirm {
+    pub(crate) intent: CloseIntent,
+    /// Running remote consoles that will be ended.
+    pub(crate) consoles: usize,
+    /// Unfinished transfer tasks that will be stopped (disconnect or update).
+    pub(crate) transfers: usize,
+    /// Title of the tab being closed (`Tab` intent only).
+    pub(crate) tab_title: Option<String>,
+}
+
+impl CloseIntent {
+    /// One entry per tab, including the active tab exactly once.
+    pub(crate) fn confirmation(
+        self,
+        activity: impl IntoIterator<Item = (TabId, usize, usize)>,
+    ) -> Option<PendingCloseConfirm> {
+        let mut consoles = 0;
+        let mut transfers = 0;
+        for (id, running, unfinished) in activity {
+            if matches!(self, Self::Tab(target) | Self::Disconnect(target) if target != id) {
+                continue;
+            }
+            consoles += running;
+            if matches!(self, Self::Disconnect(_) | Self::InstallUpdate) {
+                transfers += unfinished;
+            }
+        }
+        (consoles != 0 || transfers != 0).then_some(PendingCloseConfirm {
+            intent: self,
+            consoles,
+            transfers,
+            tab_title: None,
+        })
+    }
 }
 
 /// Pending delete confirmation.
@@ -336,8 +381,11 @@ pub struct AppShell {
     pub(crate) update_state: crate::update::UpdateState,
     /// Whether the current executable belongs to the Inno Setup installation.
     pub(crate) update_install_mode: crate::update::InstallMode,
-    /// Pending confirmation count before installing with active transfers.
-    pub(crate) update_install_confirm: Option<usize>,
+    /// One confirmation for tab, disconnect, window and installation requests.
+    pub(crate) close_cancel_focus: FocusHandle,
+    pub(crate) pending_close_confirm: Option<PendingCloseConfirm>,
+    /// Focus the confirmation's cancel button on the next frame.
+    pub(crate) close_confirm_focus_pending: bool,
     /// Receiver for background update worker events.
     pub(crate) update_rx: Option<std::sync::mpsc::Receiver<crate::update::UpdateEvent>>,
     /// Cancellation flag for the current update download.
@@ -611,7 +659,9 @@ impl AppShell {
             font_picker: None,
             update_state: crate::update::UpdateState::Idle,
             update_install_mode: crate::update::install::detect_install_mode(),
-            update_install_confirm: None,
+            close_cancel_focus: cx.focus_handle(),
+            pending_close_confirm: None,
+            close_confirm_focus_pending: false,
             update_rx: None,
             update_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             update_fetcher: Arc::new(crate::update::WinHttpFetcher),
@@ -680,6 +730,14 @@ impl AppShell {
             "app",
             raw_event("app_started", &[("version", env!("CARGO_PKG_VERSION"))]),
         );
+        // Window close (title-bar X / Alt+F4) goes through the unified close
+        // relay so running remote consoles are confirmed first.
+        let close_view = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_window, cx| {
+            close_view
+                .update(cx, |this, cx| this.guard_close(CloseIntent::Window, cx))
+                .unwrap_or(true)
+        });
         this.handle_startup_whats_new(window, cx);
         if matches!(this.active.ui.screen, Screen::RemotePending(_)) {
             this.connect_pending_remote_tab(window, cx);
@@ -1186,6 +1244,17 @@ impl AppShell {
             _ => {}
         }
         let signals = self.active.ui.on_event(&event);
+        if let Event::ConsoleFailed(failure) = &event {
+            self.toasts.push(
+                ToastKind::Error,
+                format!(
+                    "无法打开远程终端「{}」：{}",
+                    failure.title,
+                    failure.error.user_message()
+                ),
+                Instant::now(),
+            );
+        }
         if is_prompt && self.active.ui.host_key.is_some() {
             self.active.hostkey_focus_pending = true;
         }
@@ -1426,9 +1495,79 @@ impl AppShell {
         }
     }
 
+    // -- unified close relay -------------------------------------------------
+
+    /// A second request must never overwrite the action being confirmed.
+    pub(crate) fn guard_close(&mut self, intent: CloseIntent, cx: &mut Context<Self>) -> bool {
+        if self.pending_close_confirm.is_some() {
+            return false;
+        }
+        let slots = std::iter::once(&self.active)
+            .chain(self.tabs.iter().filter_map(|entry| entry.slot.as_ref()));
+        let mut title = None;
+        let activity = slots.map(|slot| {
+            if intent == CloseIntent::Tab(slot.id) {
+                title = Some(tab_title(&slot.ui));
+            }
+            let unfinished = if intent == CloseIntent::InstallUpdate
+                || intent == CloseIntent::Disconnect(slot.id)
+            {
+                slot.transfer_snapshot
+                    .tasks
+                    .iter()
+                    .filter(|task| !task.status.is_finished())
+                    .count()
+            } else {
+                0
+            };
+            (slot.id, slot.ssh.active_console_count(), unfinished)
+        });
+        let Some(mut confirm) = intent.confirmation(activity) else {
+            return true;
+        };
+        confirm.tab_title = title;
+        self.pending_close_confirm = Some(confirm);
+        self.close_confirm_focus_pending = true;
+        cx.notify();
+        false
+    }
+
+    /// Confirms the unified close confirmation: dispatches to the pending
+    /// action (close tab / disconnect / close window / install update).
+    pub(crate) fn confirm_close_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(confirm) = self.pending_close_confirm.take() else {
+            return;
+        };
+        self.close_confirm_focus_pending = false;
+        match confirm.intent {
+            CloseIntent::Tab(id) => self.close_tab_now(id, window, cx),
+            CloseIntent::Disconnect(id) => {
+                if self.active_tab == id {
+                    self.disconnect_now(cx);
+                }
+            }
+            CloseIntent::InstallUpdate => self.begin_update_install(cx),
+            CloseIntent::Window => {
+                self.disconnect_all();
+                window.remove_window();
+                return;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Dismisses the unified close confirmation without doing anything.
+    pub(crate) fn cancel_close_confirm(&mut self, cx: &mut Context<Self>) {
+        self.pending_close_confirm = None;
+        self.close_confirm_focus_pending = false;
+        self.active.remote_ui.focus_root_pending = true;
+        cx.notify();
+    }
+
     /// User disconnect (pill menu 断开连接 / reconnect banner 断开): asks for
-    /// confirmation when the tab has unfinished transfer tasks, then closes
-    /// the session (stopping those tasks and keeping `.rfmpart` files).
+    /// confirmation when the tab has unfinished transfer tasks or running
+    /// remote consoles, then closes the session (stopping those tasks, keeping
+    /// `.rfmpart` files and ending the tab's console windows).
     pub(crate) fn disconnect(&mut self, cx: &mut Context<Self>) {
         self.active.menu = None;
         let connected = matches!(self.active.ui.screen, Screen::Remote(_))
@@ -1438,19 +1577,7 @@ impl AppShell {
             cx.notify();
             return;
         }
-        let active_transfers = self
-            .active
-            .transfer_snapshot
-            .tasks
-            .iter()
-            .filter(|task| !task.status.is_finished())
-            .count();
-        if active_transfers > 0 {
-            self.active.disconnect_confirm = Some(DisconnectConfirm {
-                count: active_transfers,
-            });
-            self.active.disconnect_focus_pending = true;
-            cx.notify();
+        if !self.guard_close(CloseIntent::Disconnect(self.active_tab), cx) {
             return;
         }
         self.disconnect_now(cx);
@@ -1458,27 +1585,12 @@ impl AppShell {
 
     /// Actually sends the disconnect command (no confirmation).
     fn disconnect_now(&mut self, cx: &mut Context<Self>) {
-        self.active.disconnect_confirm = None;
-        self.active.disconnect_focus_pending = false;
         if matches!(self.active.ui.screen, Screen::Remote(_))
             || self.active.ui.pending.is_some()
             || self.active.ui.reconnect.is_some()
         {
             self.active.ssh.disconnect();
         }
-        cx.notify();
-    }
-
-    /// Confirms the disconnect confirmation dialog.
-    pub(crate) fn confirm_disconnect(&mut self, cx: &mut Context<Self>) {
-        self.disconnect_now(cx);
-    }
-
-    /// Dismisses the disconnect confirmation dialog without disconnecting.
-    pub(crate) fn cancel_disconnect(&mut self, cx: &mut Context<Self>) {
-        self.active.disconnect_confirm = None;
-        self.active.disconnect_focus_pending = false;
-        self.active.remote_ui.focus_root_pending = true;
         cx.notify();
     }
 
@@ -1724,6 +1836,13 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.pending_close_confirm.is_some() {
+            if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                self.cancel_close_confirm(cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         // On the settings tab, Tab / Shift+Tab move keyboard focus between the
         // focusable setting rows (GPUI tab stops).
         if matches!(self.active.ui.screen, Screen::Settings) && event.keystroke.key == "tab" {
@@ -1775,14 +1894,6 @@ impl AppShell {
         }
         if self.active.ui.host_key.is_some() {
             self.cancel_host_key(cx);
-            return;
-        }
-        if self.update_install_confirm.is_some() {
-            self.cancel_update_install_confirm(cx);
-            return;
-        }
-        if self.active.disconnect_confirm.is_some() {
-            self.cancel_disconnect(cx);
             return;
         }
         if self.active.delete_confirm.is_some() {
@@ -2206,6 +2317,25 @@ impl AppShell {
                     self.activate_tab(id, window, cx);
                 }
             }
+            AutomationScenario::ConsoleCloseConfirm => {
+                self.apply_connected_scenario(window, cx);
+                self.pending_close_confirm = Some(PendingCloseConfirm {
+                    intent: CloseIntent::Tab(self.active_tab),
+                    consoles: 2,
+                    transfers: 0,
+                    tab_title: Some(tab_title(&self.active.ui)),
+                });
+                self.close_confirm_focus_pending = true;
+            }
+            AutomationScenario::ConsoleSuggest => {
+                self.apply_connected_scenario(window, cx);
+                self.begin_path_edit(window, cx);
+                self.active.remote_ui.path_input.update(cx, |state, cx| {
+                    state.set_value("cm", window, cx);
+                });
+                self.active.remote_ui.path_suggestions_dismissed = false;
+                cx.notify();
+            }
             AutomationScenario::LogConsole => {
                 self.log_event(
                     LogLevel::Info,
@@ -2436,6 +2566,9 @@ impl Render for AppShell {
         if let Some(layer) = self.render_log_filter_layer(window, cx) {
             overlays.push(layer);
         }
+        if let Some(layer) = self.render_path_suggestion_layer(window, cx) {
+            overlays.push(layer);
+        }
         if let Some(layer) = self.render_connect_dialog(window, cx) {
             overlays.push(layer);
         }
@@ -2451,16 +2584,14 @@ impl Render for AppShell {
         if let Some(layer) = self.render_paste_confirm(window, cx) {
             overlays.push(layer);
         }
-        if let Some(layer) = self.render_disconnect_confirm(window, cx) {
-            overlays.push(layer);
-        }
         if let Some(layer) = self.render_conflict_dialog(window, cx) {
             overlays.push(layer);
         }
-        if let Some(layer) = self.render_update_confirm(cx) {
+        if let Some(layer) = self.render_font_picker(cx) {
             overlays.push(layer);
         }
-        if let Some(layer) = self.render_font_picker(cx) {
+
+        if let Some(layer) = self.render_close_confirm(window, cx) {
             overlays.push(layer);
         }
 

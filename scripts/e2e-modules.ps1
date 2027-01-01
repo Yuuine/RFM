@@ -81,7 +81,8 @@ $catalog = [ordered]@{
             'remote-search',
             'paste-confirm',
             'new-menu',
-            'remote-rename'
+            'remote-rename',
+            'console-suggest'
         )
     }
     transfer = [ordered]@{
@@ -96,6 +97,7 @@ $catalog = [ordered]@{
         Description = 'multi-tab layout and settings tab'
         Scenarios = @(
             'tabs',
+            'console-close-confirm',
             'settings',
             'font-picker'
         )

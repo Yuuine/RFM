@@ -840,6 +840,9 @@ impl ConnectionUi {
                     signals.push(UiSignal::ReconnectStarted(snapshot.clone()));
                 }
             }
+            // Console failures are reported by the shell layer as a toast; no
+            // connection state changes.
+            Event::ConsoleFailed(_) => {}
         }
         signals
     }

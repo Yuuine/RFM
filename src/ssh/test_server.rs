@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -86,6 +86,12 @@ pub struct ServerState {
     exec_early_closes: AtomicU64,
     exec_active: Mutex<HashSet<ChannelId>>,
     exec_cancels: Mutex<HashMap<ChannelId, oneshot::Sender<()>>>,
+    pty_requests: Mutex<Vec<(String, u32, u32)>>,
+    reject_pty: AtomicBool,
+    console_commands: Mutex<Vec<String>>,
+    console_channels: Mutex<HashSet<ChannelId>>,
+    console_input: Mutex<Vec<u8>>,
+    window_changes: Mutex<Vec<(u32, u32)>>,
 }
 
 impl ServerState {
@@ -105,6 +111,12 @@ impl ServerState {
             exec_early_closes: AtomicU64::new(0),
             exec_active: Mutex::new(HashSet::new()),
             exec_cancels: Mutex::new(HashMap::new()),
+            pty_requests: Mutex::new(Vec::new()),
+            reject_pty: AtomicBool::new(false),
+            console_commands: Mutex::new(Vec::new()),
+            console_channels: Mutex::new(HashSet::new()),
+            console_input: Mutex::new(Vec::new()),
+            window_changes: Mutex::new(Vec::new()),
         }
     }
 
@@ -154,6 +166,10 @@ impl ServerState {
     }
 
     fn handle_channel_closed(&self, channel: ChannelId) {
+        self.console_channels
+            .lock()
+            .expect("console channels poisoned")
+            .remove(&channel);
         if let Some(cancel) = self
             .exec_cancels
             .lock()
@@ -174,6 +190,50 @@ impl ServerState {
 
     pub fn sessions(&self) -> u64 {
         self.sessions.load(Ordering::SeqCst)
+    }
+    /// Terminal type and viewport size of each PTY request seen.
+    pub fn pty_requests(&self) -> Vec<(String, u32, u32)> {
+        self.pty_requests
+            .lock()
+            .expect("pty requests poisoned")
+            .clone()
+    }
+
+    /// Makes `pty_request` answer with `CHANNEL_FAILURE`.
+    pub fn set_reject_pty(&self, reject: bool) {
+        self.reject_pty.store(reject, Ordering::SeqCst);
+    }
+
+    /// Commands received by the synthetic console shell (`cd -- ...`).
+    pub fn console_commands(&self) -> Vec<String> {
+        self.console_commands
+            .lock()
+            .expect("console commands poisoned")
+            .clone()
+    }
+
+    /// Bytes received by synthetic console shell channels, in order.
+    pub fn console_input(&self) -> Vec<u8> {
+        self.console_input
+            .lock()
+            .expect("console input poisoned")
+            .clone()
+    }
+
+    /// Window sizes reported via `window_change_request`.
+    pub fn window_changes(&self) -> Vec<(u32, u32)> {
+        self.window_changes
+            .lock()
+            .expect("window changes poisoned")
+            .clone()
+    }
+
+    /// Number of console shell channels currently open on the server.
+    pub fn console_channel_count(&self) -> usize {
+        self.console_channels
+            .lock()
+            .expect("console channels poisoned")
+            .len()
     }
 
     pub fn sftp_sessions(&self) -> u64 {
@@ -311,6 +371,20 @@ impl russh::server::Handler for TestSession {
             session.channel_failure(channel_id)?;
             return Ok(());
         }
+        if command.starts_with("cd -- ") {
+            self.state
+                .console_commands
+                .lock()
+                .expect("console commands poisoned")
+                .push(command);
+            self.state
+                .console_channels
+                .lock()
+                .expect("console channels poisoned")
+                .insert(channel_id);
+            session.channel_success(channel_id)?;
+            return Ok(());
+        }
         if !command.starts_with("find --version") {
             self.state.exec_find_requests.fetch_add(1, Ordering::SeqCst);
         }
@@ -335,6 +409,70 @@ impl russh::server::Handler for TestSession {
             )
             .await;
         });
+        Ok(())
+    }
+
+    async fn pty_request(
+        &mut self,
+        channel: ChannelId,
+        term: &str,
+        col_width: u32,
+        row_height: u32,
+        _pix_width: u32,
+        _pix_height: u32,
+        _modes: &[(russh::Pty, u32)],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if self.state.reject_pty.load(Ordering::SeqCst) {
+            session.channel_failure(channel)?;
+            return Ok(());
+        }
+        self.state
+            .pty_requests
+            .lock()
+            .expect("pty requests poisoned")
+            .push((term.to_string(), col_width, row_height));
+        session.channel_success(channel)?;
+        Ok(())
+    }
+
+    async fn data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let is_console = self
+            .state
+            .console_channels
+            .lock()
+            .expect("console channels poisoned")
+            .contains(&channel);
+        if is_console {
+            self.state
+                .console_input
+                .lock()
+                .expect("console input poisoned")
+                .extend_from_slice(data);
+            let _ = session.handle().data(channel, data.to_vec()).await;
+        }
+        Ok(())
+    }
+
+    async fn window_change_request(
+        &mut self,
+        _channel: ChannelId,
+        col_width: u32,
+        row_height: u32,
+        _pix_width: u32,
+        _pix_height: u32,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.state
+            .window_changes
+            .lock()
+            .expect("window changes poisoned")
+            .push((col_width, row_height));
         Ok(())
     }
 
