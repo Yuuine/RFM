@@ -9,8 +9,12 @@ permissions:
 
 jobs:
   # Open or update the version/changelog PR after changes land on main.
+  # Run release first so a merged release PR can publish before we check
+  # whether another release PR is needed.
   release-pr:
     name: Create or update release PR
+    needs: release
+    if: needs.release.outputs.released != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -24,6 +28,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          fetch-tags: true
           persist-credentials: false
 
       - name: Install Rust toolchain (from rust-toolchain.toml)
@@ -44,6 +49,37 @@ jobs:
           # Actions to create and approve pull requests" in repository settings.
           GITHUB_TOKEN: ${{ secrets.RFM_RELEASE_PLZ_TOKEN || secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
 
+      - name: Verify release PR or version/tag alignment
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RFM_RELEASE_PLZ_TOKEN || secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          cargo_version="$(awk -F '"' '/^version = "/ { print $2; exit }' Cargo.toml)"
+          latest_tag="$(git tag --list 'v[0-9]*' --sort=-version:refname | head -n 1)"
+          if [[ -z "$latest_tag" ]]; then
+            echo "::error::No Git release tags are available; cannot verify Cargo.toml against the latest release."
+            exit 1
+          fi
+          latest_version="${latest_tag#v}"
+
+          if [[ "$cargo_version" == "$latest_version" ]]; then
+            echo "Cargo.toml version $cargo_version matches latest tag $latest_tag."
+            exit 0
+          fi
+
+          has_release_pr="$(gh pr list \
+            --state open \
+            --base "$GITHUB_REF_NAME" \
+            --json headRefName \
+            --jq 'any(.[]; .headRefName | startswith("release-plz-"))')"
+          if [[ "$has_release_pr" == "true" ]]; then
+            echo "A release-plz PR is open for Cargo.toml version $cargo_version."
+            exit 0
+          fi
+
+          echo "::error::Cargo.toml version $cargo_version does not match latest tag $latest_tag, and no release-plz PR is open. Do not bump the version in an integration PR; inspect the release-plz logs and restore the release flow."
+          exit 1
+
   # After the release PR is merged, create the vX.Y.Z tag and a draft GitHub
   # Release (changelog body). The draft is published by the package job below.
   release:
@@ -61,6 +97,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          fetch-tags: true
           persist-credentials: false
 
       - name: Install Rust toolchain (from rust-toolchain.toml)
