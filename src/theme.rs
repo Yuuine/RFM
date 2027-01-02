@@ -276,8 +276,8 @@ pub fn preseed_theme(cx: &mut App, choice: &FontChoice) -> bool {
 
 /// Applies the current app-level font scale to the gpui-kit base font sizes.
 pub fn apply_font_scale(cx: &mut App) {
-    let ui_size = crate::ui::font_scale::font_px(visual().body_size);
-    let mono_size = crate::ui::font_scale::font_px(12.);
+    let ui_size = crate::ui::style::font_scale::font_px(visual().body_size);
+    let mono_size = crate::ui::style::font_scale::font_px(12.);
     Theme::update(cx, move |theme| {
         theme.font_size = ui_size;
         theme.mono_font_size = mono_size;

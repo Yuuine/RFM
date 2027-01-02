@@ -12,14 +12,26 @@ RFM（Remote File Manager）是精简的 Windows SSH/SFTP 客户端：单窗口�
 - `src/app.rs`：`AppShell` 全局状态、多标签外壳、事件分发与根渲染
 - `src/config/`、`src/credentials.rs`：配置与凭据存储
 - `src/ssh/`：连接、认证、主机指纹、KeepAlive、自动重连、电源/唤醒探测、exec 命令流、复用现有连接的 PTY 控制台通道
-- `src/console/`：`mod.rs` 处理隐藏入口 `--console-host`，`bridge.rs` 启动辅助进程并建立命名管道，`protocol.rs` 定义帧协议，`host.rs` 负责 Windows 控制台输入输出，`encoding.rs` 处理流式字符转换。路径栏命令识别、补全和标题处理归 `src/ui/console_command.rs`。
+- `src/console/`：`mod.rs` 处理隐藏入口 `--console-host`，`bridge.rs` 启动辅助进程并建立命名管道，`protocol.rs` 定义帧协议，`host.rs` 负责 Windows 控制台输入输出，`encoding.rs` 处理流式字符转换。路径栏命令识别、补全和标题处理归 `src/ui/remote/console_command.rs`。
 - `src/sftp/`：远程目录/文件操作与递归搜索（GNU find exec 优先、SFTP BFS 回退、节流快照与取消）
 - `src/transfer/`：每标签传输队列、上传下载管道、断点续传、冲突/重试/速度
 - `src/update/`、`src/logging.rs`、`src/crash_guard.rs`：应用更新、日志轮转、崩溃看守与错误页
-- `src/ui/`：GPUI 视图（多标签、连接首页、远程工作区、搜索、设置、传输/日志抽屉、弹层等）；`components/` 为共享控件层，`widgets.rs` 保留底层原语
-- `src/ui/remote.rs`：远程工作区壳、事件与列表容器；子模块 `remote/navigation.rs`（右列导航/路径/星标/控制台/搜索）、`remote/sidebar.rs`（左栏连接胶囊与快捷访问）、`remote/toolbar.rs`（工具栏按钮与操作）、`remote/toolbar_menu.rs`（上传/视图下拉行、键盘导航与菜单/触发器定位）、`remote/file_table.rs`（文件与搜索结果行）
-- `src/theme.rs`、`themes/rfm-light.json`、`src/ui/palette.rs`：RFM Light 主题、字体注入与颜色/尺寸 token
-- `src/assets.rs`、`src/icons/`、`src/ui/icons.rs`、`src/ui/file_icons.rs`：可视化资源——`src/ui/icons.rs` 是唯一业务图标入口（`UiIcon`、`IconSlot`、`icon`、`entry_icon`、`app_logo`），静态 24 px 线性 SVG 与三层应用图标数据位于 `src/icons/web.rs`、`src/icons/app.rs`，文件/文件夹多色图标由 `src/ui/file_icons.rs` 提供；`src/assets.rs` 的 `AppAssets` 仅转发 GPUI Kit 默认组件资源（框架控件与 spinner 保持内置图标），只有 `assets/app-icon.ico` 经 `assets/app-icon.rc` 与 `build.rs` 嵌入可执行文件，`assets/app-icon.svg` 供原型和 `src/icons/app.rs` 分层来源使用
+- `src/ui/`：GPUI 视图与交互层，按职责分目录，各目录统一以 `mod.rs` 为入口：
+  - `shell/`：`state.rs` 仅保留 `Screen`、`RemoteSession`、`PendingRemote`；`notifications.rs` 管理 `ToastKind`、`ToastItem`、`ToastQueue` 与提示时长常量；`time.rs` 提供 `local_offset_secs`、`parse_rfc3339_utc` 与本地时间格式化辅助；`tabs.rs` 负责多标签与标签排序/生命周期；`shortcuts.rs` 处理标签快捷键与拦截条件；`titlebar.rs` 负责标题栏、标签条与 `TAB_BAR_HEIGHT`
+  - `connection/`：`home.rs`（连接首页）、`dialog.rs`（新建/编辑连接）、`hostkey.rs`（主机指纹）、`state.rs`（`ConnectionUi`、`ConnectSource`、重连与连接流程状态）
+  - `remote/`：远程工作区及其子模块
+  - `activity/`：`status_bar.rs`（全局状态栏）、`drawer.rs`（底部抽屉布局、状态与 `DRAWER_BOTTOM_GAP`/`DRAWER_HEADER_HEIGHT` 常量）、`logs.rs`（日志页及 `activity::LogConsoleState`）、`transfer.rs`（传输页）
+  - `settings/`：设置页、`font_picker.rs`、`update.rs`、`whats_new.rs`
+  - `system/`：`crash.rs`、`recovery.rs`（崩溃与恢复页）
+  - `overlays/`：`toast.rs` 通知展示、`menu.rs` 菜单渲染/定位与 `menu::click_position`、`confirm.rs` 删除与关闭确认逻辑
+  - `style/`：`palette.rs`、`font_scale.rs`（主题 token 与字号缩放）
+- `src/ui/components/`：唯一的统一共享控件层，统一经 `components/mod.rs` 导出按钮（`btn`/`icon_btn`）、开关、复选框（`checkbox`）、单选框（`radio`）、状态点（`dot`）、分段控件、卡片、弹窗、图标底块（`icon_tile`）、徽标与 `spinner` 等
+- `src/ui/remote/mod.rs`：远程工作区壳、会话协调与事件分发；子模块：
+  - 数据与搜索：`files.rs` 纯浏览器状态及列表/排序/面包屑/格式化；`state.rs` `RemoteUi`、`RemoteDeleteConfirm` 等交互状态；`search.rs` 搜索状态与匹配辅助；`search_control.rs` 搜索/过滤控件与递归扫描生命周期
+  - 导航与操作：`navigation.rs` 右列导航条与路径/星标/控制台/搜索控件渲染；`path.rs` 路径编辑、目录导航与控制台打开；`toolbar.rs` 工具栏按钮与操作入口；`toolbar_menu.rs` 下拉行模型、键盘导航与菜单/触发器定位；`actions.rs` 上传/下载、删除确认、复制路径、隐藏/排序切换与列宽持久化；`inline_edit.rs` 新建下拉与行内新建/重命名；`selection.rs` 选择、行激活、定位与菜单请求；`shortcuts.rs` 远程快捷键、Esc 优先级、焦点与弹层拦截
+  - 列表与侧栏：`sidebar.rs` 左栏连接胶囊、远程位置与快捷访问；`list.rs` 目录/搜索结果列表容器及加载/空/错误/截断状态；`file_table.rs` 文件与搜索结果行/列头/行内编辑；`scroll.rs` 滚动、行密度映射与 overlay 滚动条；`details.rs` 可调详情栏；`clipboard.rs` 剪贴板粘贴上传；`console_command.rs` 路径栏命令识别、补全与标题处理
+- `src/theme.rs`、`themes/rfm-light.json`、`themes/rfm-visual.json`、`src/ui/style/palette.rs`、`src/ui/style/font_scale.rs`：RFM Light 主题、字体注入、视觉参数与颜色/尺寸/字号 token
+- `src/assets.rs`、`src/icons/`、`src/ui/icons/mod.rs`、`src/ui/icons/file.rs`：可视化资源——业务统一图标入口为 `crate::ui::icons`（`src/ui/icons/mod.rs`：`UiIcon`、`IconSlot`、`icon`、`entry_icon`、`app_logo`），静态 24 px 线性 SVG 与三层应用图标数据位于顶层 `src/icons/web.rs`、`src/icons/app.rs`，文件/文件夹多色图层及 `entry_type_label` 由 `src/ui/icons/file.rs` 提供并仅在 `ui::icons` 内部委托使用；`src/assets.rs` 的 `AppAssets` 仅转发 GPUI Kit 默认组件资源（框架控件与 spinner 保持内置图标），只有 `assets/app-icon.ico` 经 `assets/app-icon.rc` 与 `build.rs` 嵌入可执行文件，`assets/app-icon.svg` 供原型和 `src/icons/app.rs` 分层来源使用
 - `playground/`：独立 Vue 3 + TypeScript + Vite 单页交互原型，复用主题与图标，仅用内存示例数据模拟，不参与客户端构建
 
 ## 线程与通信
@@ -33,9 +45,10 @@ RFM（Remote File Manager）是精简的 Windows SSH/SFTP 客户端：单窗口�
 - `ssh/console.rs` 在后台独立转发 PTY 输入和输出，任一方向等待写入时仍可响应会话结束。UI 只接收打开失败事件，终端字节流直接经命名管道送达辅助进程。
 
 ## 界面要点
-- 窗口与主题：单窗口默认 1120×720，最小 1040×640；嵌入 `themes/rfm-light.json`（RFM Light，`src/theme.rs` 注入字体，`src/ui/palette.rs` 提供颜色与尺寸 token）。42 px 标题栏左列产品图标/RFM/设置，右列标签/加号/窗控，活动标签外弧连接白色工作区；左栏 196 px（≤1080 px 为 177 px，`palette::nav_width`）`#F5F8FC`、右列白底；导航 56 px、工具栏 52 px、状态栏 32 px（`#F8FAFD`）；文件行高随列表密度为紧凑 30 / 标准 35 / 宽松 42 px（默认标准 35），文件与搜索结果选中行浅蓝底 `#DCEAFF`（悬停 `#D5E6FF`）+ 1 px `#8BB8F4` 描边，其余浅蓝强调/导航选中底使用 `#E3F0FD`。
+- 窗口与主题：单窗口默认 1120×720，最小 1040×640；嵌入 `themes/rfm-light.json`（RFM Light，`src/theme.rs` 注入字体，`src/ui/style/palette.rs` 提供颜色与尺寸 token）。42 px 标题栏左列产品图标/RFM/设置，右列标签/加号/窗控，活动标签外弧连接白色工作区；左栏 196 px（≤1080 px 为 177 px，`ui::style::palette::nav_width`）`#F5F8FC`、右列白底；导航 56 px、工具栏 52 px、状态栏 32 px（`#F8FAFD`）；文件行高随列表密度为紧凑 30 / 标准 35 / 宽松 42 px（默认标准 35），文件与搜索结果选中行浅蓝底 `#DCEAFF`（悬停 `#D5E6FF`）+ 1 px `#8BB8F4` 描边，其余浅蓝强调/导航选中底使用 `#E3F0FD`。
 - 行高与密度：共享视觉参数 `themes/rfm-visual.json` 定义列表密度行高 `row_heights`（紧凑 30 / 标准 35 / 宽松 42 px，默认标准 35）、文件图标 20 px、文件图标间距 10 px 以及正文/辅助字号 14/13 px（`font_px(14.)`/`font_px(13.)` 对应 Web 字号）；设置行 60–64 px、卡片圆角 14 px、行图标 34 px 浅灰蓝底；分段控件高 30 px（浅灰蓝轨道 + 白色弹性滑块），开关 40×22 px；传输表头 32 px、任务行 46 px，日志行 26 px 并使用 12 px 等宽字体与 18 px 行高；大字号下日志/状态栏控件随字号自适应并在 1040 px 最小窗口保持不溢出。
 - 双列与导航：远程页左栏为连接状态胶囊、远程位置与快捷访问固定项；右列依次为导航区、工具栏、文件区。导航区含后退/前进/上级/刷新、面包屑/路径输入、固定星标、独立「控制台」按钮和搜索框（宽 210–250 px、约 24%，紧凑布局 210 px）；路径过长按完整层级省略，点击展开被省略路径（沿用目录图标），输入框失焦恢复当前路径；星标在已连接且路径有效时切换 `pinned_paths`；控制台按钮与路径栏 `cmd`/`powershell` 共用“已连接且未重连”校验，复用当前标签 SSH 连接在当前远程目录打开系统终端（Windows Terminal / conhost），不在应用内渲染终端；编辑路径时补全候选栏跟随路径栏（Tab/点击补全、Enter 执行候选、Esc 先收起再退出）。首页、设置、连接对话框与主机指纹页沿用同一主题和面板/按钮规格。
+- 详情栏：远程页右列文件区右侧的详情栏可调宽，默认 242 px，可调范围 220–480 px，窗口足够时至少给列表保留 540 px；左边缘 1 px 分隔线位于 7 px 热区内，向左拖变宽、向右拖变窄，双击分隔线恢复默认宽度。宽度由所有标签共享并持久化到 `settings.json` 的 `details_width`，窄窗口仅临时压缩显示宽度而不覆盖已保存偏好；拖动中改变窗口大小会取消本次拖动，避免写入由视口夹取产生的宽度。
 - 工具栏与视图：新建▾（文件夹/文件）、上传▾（上传文件/文件夹/粘贴上传）、粘贴、下载、重命名、复制路径、删除，右侧为隐藏文件切换与视图▾（显示隐藏文件、显示权限列）；上传/视图下拉支持 Up/Down/Enter 选择并跟随触发按钮定位；上传经 `rfd` 后台对话框与 `TransferService`，支持拖入上传。
 - 文件区、标签与拖拽：文件行高随列表密度（紧凑 30 / 标准 35 / 宽松 42 px，默认标准 35）、Windows 自然排序、列宽持久化、行内重命名/新建、删除确认与失败汇总、overlay 滚动条；文件与分类/特殊目录使用多色图标；快捷访问固定项复用文件区图标。未选中标签带浅色底与边框；标签页与快捷访问固定项可拖动排序，按槽位中线越界交换、每帧最多一次，拖动期间仅内存排序并隐藏原项，松手保存、取消恢复；标签顺序随标签页持久化，最多 12 个标签在 1040 px 宽下仍全部可达。
 - 搜索：默认当前目录过滤并高亮，可选包含子文件夹；`Ctrl+F` 聚焦，`Esc` 清理；递归扫描结果四列并支持双击定位高亮。
@@ -45,7 +58,7 @@ RFM（Remote File Manager）是精简的 Windows SSH/SFTP 客户端：单窗口�
 - 设置：独立标签页（常规 / 外观 / 数据与日志 / 关于与更新），左栏贴合导航宽度 `nav_width`、右列白底与内容滚动分区；支持字体、权限列、窗口/标签持久化与更新检查，行图标统一浅灰蓝底、分组卡片与分段控件沿用统一组件规格。
 
 ## 数据与配置
-- 配置目录 `%APPDATA%\RemoteFileManager\`：`profiles.json`、`settings.json`、`known_hosts`（原子写、损坏备份）；debug 使用 `-dev` 隔离目录；`--data-dir`/`RFM_DATA_DIR` 覆盖全部路径。
+- 配置目录 `%APPDATA%\RemoteFileManager\`：`profiles.json`、`settings.json`、`known_hosts`（原子写、损坏备份）；`settings.json` 保存窗口、标签、字体、列宽及详情栏宽度 `details_width` 等偏好；debug 使用 `-dev` 隔离目录；`--data-dir`/`RFM_DATA_DIR` 覆盖全部路径。
 - 凭据存 Windows 凭据管理器（服务名 `RemoteFileManager`），测试/自动化可用内存实现。
 - 日志 `%LOCALAPPDATA%\RemoteFileManager\logs\app.log`：轮转、panic 记录与看守错误页；远程 exec 命令记录在日志台「命令」模块。
 

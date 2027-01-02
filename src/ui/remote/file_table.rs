@@ -7,19 +7,28 @@ use gpui_kit::*;
 use crate::app::AppShell;
 use crate::config::{ColumnWidths, PermissionFormat};
 use crate::sftp::{FsEntry, SearchHit};
-use crate::ui::files::{
+use crate::ui::components::spinner;
+use crate::ui::icons::{IconSlot, UiIcon, entry_icon, icon as render_icon};
+use crate::ui::remote::files::{
     Column, MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH, display_name, format_entry_mode,
     format_entry_modified, format_entry_size,
 };
-use crate::ui::font_scale::{current_scale, font_px};
-use crate::ui::icons::{IconSlot, UiIcon, entry_icon, icon as render_icon};
-use crate::ui::palette::*;
-use crate::ui::search::{highlighted_text, hit_dir_label};
-use crate::ui::widgets::spinner;
+use crate::ui::remote::search::{highlighted_text, hit_dir_label};
+use crate::ui::style::font_scale::{current_scale, font_px};
+use crate::ui::style::palette::*;
 
-use super::{
-    ColumnResizeDrag, ColumnResizeOrigin, ROW_INSET, list_viewport_width, row_right_inset,
-};
+use super::scroll::{ROW_INSET, list_viewport_width, row_right_inset};
+use super::state::ColumnResizeOrigin;
+
+/// Small drag payload for resizing a list header column.
+#[derive(Clone)]
+struct ColumnResizeDrag(Column);
+
+impl Render for ColumnResizeDrag {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
 
 /// File/search table header height (Playground `.head`: 34 px).
 pub(super) const FILE_HEADER_HEIGHT: f32 = 34.0;
@@ -858,7 +867,7 @@ pub(super) fn build_file_row(
 
     let size_text = format_entry_size(&entry);
     let modified_text = format_entry_modified(&entry, offset);
-    let kind_text = crate::ui::file_icons::entry_type_label(entry.kind, &entry.name);
+    let kind_text = crate::ui::icons::entry_type_label(entry.kind, &entry.name);
 
     // ---- size -------------------------------------------------------------
     let size_width = rendered_column_width(&widths, Column::Size);
@@ -1228,8 +1237,8 @@ mod tests {
         ColumnWidths, DEFAULT_DETAILS_WIDTH, ListDensity, MAX_DETAILS_WIDTH, MIN_DETAILS_WIDTH,
     };
     use crate::theme::visual;
-    use crate::ui::files::{Column, MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH};
-    use crate::ui::palette::SELECTED_ROW_BORDER;
+    use crate::ui::remote::files::{Column, MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH};
+    use crate::ui::style::palette::SELECTED_ROW_BORDER;
 
     const STANDARD_ROWS: [f32; 3] = [30.0, 35.0, 42.0];
 

@@ -13,12 +13,12 @@ use crate::ssh::ConnectionState;
 use crate::transfer::{
     TransferDirection, TransferStatus, TransferTask, format_bytes, format_eta, format_speed,
 };
-use crate::ui::font_scale::font_px;
+use crate::ui::components::dot;
 use crate::ui::icons::{IconSlot, UiIcon, entry_icon, icon as render_icon};
-use crate::ui::palette::*;
-use crate::ui::state::Screen;
-use crate::ui::tabs::TAB_BAR_HEIGHT;
-use crate::ui::widgets::dot;
+use crate::ui::shell::state::Screen;
+use crate::ui::shell::titlebar::TAB_BAR_HEIGHT;
+use crate::ui::style::font_scale::font_px;
+use crate::ui::style::palette::*;
 
 const SIDEBAR_PADDING_X: f32 = 12.0;
 const SIDEBAR_PADDING_X_COMPACT: f32 = 10.0;
@@ -915,11 +915,11 @@ impl AppShell {
         let pos = f32::from(position.y);
         let start = f32::from(event.bounds.origin.y);
         let len = f32::from(event.bounds.size.height);
-        if !crate::ui::tabs::crosses_midline(from, over, pos, start, len) {
+        if !crate::ui::shell::tabs::crosses_midline(from, over, pos, start, len) {
             return;
         }
         if let Some(drag) = self.pin_drag.as_mut() {
-            crate::ui::tabs::move_item(&mut drag.order, from, over);
+            crate::ui::shell::tabs::move_item(&mut drag.order, from, over);
             drag.moved = true;
             drag.changed = true;
         }
@@ -1088,7 +1088,7 @@ mod tests {
         TransferTask,
     };
     use crate::ui::icons::IconSlot;
-    use crate::ui::palette::PRIMARY;
+    use crate::ui::style::palette::PRIMARY;
 
     fn task(
         id: u64,
@@ -1489,7 +1489,7 @@ mod tests {
         assert_eq!(SIDEBAR_JOB_TRACK, 0xE0E7F1);
         assert_eq!(SIDEBAR_JOB_STATE_TEXT, 0x43536D);
         // Minimum 177 px rail keeps a positive card content width at compact padding.
-        let content_width = crate::ui::palette::NAV_WIDTH_COMPACT
+        let content_width = crate::ui::style::palette::NAV_WIDTH_COMPACT
             - 2.0 * SIDEBAR_PADDING_X_COMPACT
             - 2.0 * SIDEBAR_JOB_PADDING_X
             - 2.0 * SIDEBAR_JOB_CARD_PADDING_X;

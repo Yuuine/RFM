@@ -10,16 +10,17 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::REMOTE_TOOLBAR_HEIGHT;
+use super::actions::RemoteToolbarAction;
 use super::toolbar_menu::{
     COMPACT_BREAKPOINT, TOOLBAR_BOTTOM_PADDING, TOOLBAR_BUTTON_HEIGHT, ToolbarMenuKeyOutcome,
     first_toolbar_menu_highlight, hover_toolbar_menu_highlight, toolbar_left_padding,
     toolbar_menu_key, trigger_menu_anchor,
 };
-use super::{REMOTE_TOOLBAR_HEIGHT, RemoteToolbarAction};
 use crate::app::{AppShell, MenuKind, OpenMenu};
-use crate::ui::font_scale::font_px;
 use crate::ui::icons::{IconSlot, UiIcon, icon as render_icon};
-use crate::ui::palette::{
+use crate::ui::style::font_scale::font_px;
+use crate::ui::style::palette::{
     self, BORDER, DANGER, DANGER_BG, PRIMARY, PRIMARY_ACTIVE, PRIMARY_HOVER, PRIMARY_SOFT,
     SECONDARY_BG, WHITE,
 };

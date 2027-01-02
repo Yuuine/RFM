@@ -13,18 +13,18 @@ use gpui_kit::*;
 
 use crate::app::AppShell;
 use crate::ssh::ConnectionState;
-use crate::ui::console_command::CONSOLE_SUGGESTION_HINT;
-use crate::ui::files::{CrumbKind, breadcrumbs, layout_breadcrumbs};
-use crate::ui::font_scale::font_px;
-use crate::ui::home::click_position;
 use crate::ui::icons::{IconSlot, UiIcon, icon as render_icon};
-use crate::ui::palette::{
+use crate::ui::overlays::menu::click_position;
+use crate::ui::remote::console_command::CONSOLE_SUGGESTION_HINT;
+use crate::ui::remote::files::{CrumbKind, breadcrumbs, layout_breadcrumbs};
+use crate::ui::remote::search::SearchScope;
+use crate::ui::shell::state::Screen;
+use crate::ui::shell::titlebar::TAB_BAR_HEIGHT;
+use crate::ui::style::font_scale::font_px;
+use crate::ui::style::palette::{
     DANGER, PRIMARY, PRIMARY_SOFT, REMOTE_TOP_BAR_HEIGHT, TEXT, TEXT_DISABLED, TEXT_SECONDARY,
     WHITE, nav_width,
 };
-use crate::ui::search::SearchScope;
-use crate::ui::state::Screen;
-use crate::ui::tabs::TAB_BAR_HEIGHT;
 
 /// Hit target of one history / refresh button.
 const NAV_BUTTON_SIZE: f32 = 32.0;
@@ -68,7 +68,7 @@ const SEARCH_INPUT_GAP: f32 = 6.0;
 fn search_input_chrome() -> f32 {
     SEARCH_INPUT_PADDING_X * 2.0 + IconSlot::Menu.px() + SEARCH_INPUT_GAP
 }
-/// Mirrors the placeholder created for the remote filter input in `ui::tabs`.
+/// Mirrors the placeholder created for the remote filter input in `ui::shell::tabs`.
 const SEARCH_INPUT_PLACEHOLDER: &str = "搜索当前目录";
 /// Height shared by the path field, console action and search box.
 const PATH_BAR_HEIGHT: f32 = 34.0;
@@ -904,8 +904,10 @@ mod tests {
         top_bar_metrics,
     };
     use crate::ui::icons::IconSlot;
-    use crate::ui::palette::{NAV_WIDTH, NAV_WIDTH_COMPACT, REMOTE_TOP_BAR_HEIGHT, nav_width};
-    use crate::ui::tabs::TAB_BAR_HEIGHT;
+    use crate::ui::shell::titlebar::TAB_BAR_HEIGHT;
+    use crate::ui::style::palette::{
+        NAV_WIDTH, NAV_WIDTH_COMPACT, REMOTE_TOP_BAR_HEIGHT, nav_width,
+    };
 
     fn approx(actual: f32, expected: f32) {
         assert!(
@@ -1057,7 +1059,8 @@ mod tests {
         assert_eq!(SEARCH_KEYCAP_LABEL, "Ctrl+F");
         assert_eq!(SEARCH_KEYCAP_FONT_SIZE, 11.0);
         assert_eq!(SEARCH_KEYCAP_LINE_HEIGHT, 17.0);
-        let max_scale = crate::ui::font_scale::scale_for_level(crate::config::MAX_FONT_LEVEL);
+        let max_scale =
+            crate::ui::style::font_scale::scale_for_level(crate::config::MAX_FONT_LEVEL);
         let max_height = SEARCH_KEYCAP_LINE_HEIGHT * max_scale + 2.0;
         assert!(
             max_height <= PATH_BAR_HEIGHT,

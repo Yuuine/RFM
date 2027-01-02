@@ -3,7 +3,7 @@
 use gpui_kit::component::v_flex;
 use gpui_kit::*;
 
-use crate::ui::palette::*;
+use crate::ui::style::palette::*;
 
 /// Full-window modal layer: blocks every click behind it (`.occlude()`) and
 /// centres its dialog. `dim` adds the #00000033 overlay.

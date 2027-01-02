@@ -1,7 +1,7 @@
 //! Embedded application assets.
 //!
 //! RFM's line and file icons are compiled static SVG data in `src/icons/web.rs`,
-//! `src/icons/app.rs` and `src/ui/file_icons.rs`. [`AppAssets`] only exposes the
+//! `src/icons/app.rs` and `src/ui/icons/file.rs`. [`AppAssets`] only exposes the
 //! limited default GPUI Kit component bundle needed by framework widgets
 //! (input clear/eye, spinner, dialogs and similar), keeping the executable
 //! small without duplicating icons in an extra asset list.

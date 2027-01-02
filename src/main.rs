@@ -49,7 +49,7 @@ use app::{AppServices, AppShell};
 use config::ConfigProblem;
 use launch::{AppPaths, AutomationScenario};
 use theme::APP_NAME;
-use ui::recovery::{RecoveryLaunch, RecoveryView, recovery_window_options};
+use ui::system::recovery::{RecoveryLaunch, RecoveryView, recovery_window_options};
 
 const USAGE: &str = "\
 usage: RFM [OPTIONS]
@@ -398,7 +398,7 @@ fn run_crash_guard(invocation: crash_guard::GuardInvocation) {
             init_gpui(cx);
             let window_options = app::window_options(cx);
             gpui_kit::open_window(window_options, cx, move |window, cx| {
-                cx.new(|cx| ui::crash::CrashView::new(window, cx, report))
+                cx.new(|cx| ui::system::crash::CrashView::new(window, cx, report))
             })
             .detach_and_log_err(cx);
         });

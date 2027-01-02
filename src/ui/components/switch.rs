@@ -5,7 +5,7 @@ use std::time::Duration;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::ui::palette::*;
+use crate::ui::style::palette::*;
 
 /// Mixes two `0xRRGGBB` colours by `t` (0.0 → `a`, 1.0 → `b`).
 fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {

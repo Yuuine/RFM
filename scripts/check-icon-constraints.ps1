@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 # Lightweight icon guard for business UI code. Exact file exceptions:
-#   src/ui/icons.rs               unified icon implementation (all rules)
-#   src/ui/file_icons.rs          layered icons (constructor + raw SVG)
+#   src/ui/icons/mod.rs           unified icon implementation (all rules)
+#   src/ui/icons/file.rs          layered icons (constructor + raw SVG)
 #   src/ui/components/spinner.rs  framework spinner (IconName + svg element)
 param([switch]$SelfTest)
 
@@ -11,8 +11,8 @@ $IconRoot = Split-Path -Parent $PSScriptRoot
 function Get-IconAllowedRules {
     param([string]$RelativePath)
     switch ($RelativePath) {
-        'src/ui/icons.rs'              { return @('*') }
-        'src/ui/file_icons.rs'         { return @('icon-constructor', 'icon-raw-svg') }
+        'src/ui/icons/mod.rs'          { return @('*') }
+        'src/ui/icons/file.rs'         { return @('icon-constructor', 'icon-raw-svg') }
         'src/ui/components/spinner.rs' { return @('gpui-icon-name', 'svg-element') }
         default                        { return @() }
     }
@@ -26,7 +26,7 @@ function Get-IconFileViolations {
         @{ Id = 'icon-constructor'; Pattern = '(?<![A-Za-z0-9_])Icon\s*::\s*(?:new|default|empty|from|build)\b' },
         @{ Id = 'extra-icon'; Pattern = '(?<![A-Za-z0-9_])ExtraIcon\b' },
         @{ Id = 'gpui-icon-name'; Pattern = '(?<![A-Za-z0-9_])(?:IconName|IconNamed)\b' },
-        @{ Id = 'legacy-entry'; Pattern = '(?<![A-Za-z0-9_])(?:ui_icon|paste_icon|menu_new_file|menu_new_folder|app_icon_layers|LayeredIcon)\b|(?<![A-Za-z0-9_])file_icons\s*::\s*entry_icon\b' },
+        @{ Id = 'legacy-entry'; Pattern = '(?<![A-Za-z0-9_])(?:ui_icon|paste_icon|menu_new_file|menu_new_folder|app_icon_layers|LayeredIcon)\b|(?<![A-Za-z0-9_])(?:file_icons|file)\s*::\s*entry_icon\b' },
         @{ Id = 'legacy-assets-path'; Pattern = '(?<![A-Za-z0-9_])crate\s*::\s*(?:assets|icons)\b' },
         @{ Id = 'svg-element'; Pattern = '(?<![A-Za-z0-9_.])svg\s*\(\s*\)' }
     )
@@ -99,12 +99,12 @@ let prose = "Icon::new ExtraIcon ui_icon( <svg xmlns=\"x\"></svg>";
 let _ = render_icon(UiIcon::Close, IconSlot::Menu);
 '@; Rules = @() },
         @{ Name = 'direct construction and legacy tokens'; Path = 'src/ui/page.rs'; Text = 'Icon::new(x); Icon::default(); IconName::X; ExtraIcon::Y;'; Rules = @('extra-icon', 'gpui-icon-name', 'icon-constructor') },
-        @{ Name = 'legacy entries and resource path'; Path = 'src/ui/page.rs'; Text = 'ui_icon(x); paste_icon(1); menu_new_folder(true); app_icon_layers(); LayeredIcon; file_icons::entry_icon(k,n,16.); use crate::assets::web_icons;'; Rules = @('legacy-assets-path', 'legacy-entry') },
-        @{ Name = 'raw svg and manual svg element'; Path = 'src/ui/page.rs'; Text = 'let a = r#"<svg xmlns="http://x"></svg>"#; let b = include_str!("x.svg"); let c = svg().path("x");'; Rules = @('icon-raw-svg', 'svg-element') },
-        @{ Name = 'file_icons exception'; Path = 'src/ui/file_icons.rs'; Text = 'let a = Icon::default().data(r#"<svg viewBox="0 0 24 24"></svg>"#); let b = ExtraIcon::X;'; Rules = @('extra-icon') },
+        @{ Name = 'legacy entries, internal file module and resource path'; Path = 'src/ui/remote/page.rs'; Text = 'ui_icon(x); paste_icon(1); menu_new_folder(true); app_icon_layers(); LayeredIcon; file_icons::entry_icon(k,n,16.); crate::ui::icons::file::entry_icon(k,n,16.); use crate::assets::web_icons;'; Rules = @('legacy-assets-path', 'legacy-entry') },
+        @{ Name = 'raw svg and manual svg element'; Path = 'src/ui/remote/page.rs'; Text = 'let a = r#"<svg xmlns="http://x"></svg>"#; let b = include_str!("x.svg"); let c = svg().path("x");'; Rules = @('icon-raw-svg', 'svg-element') },
+        @{ Name = 'icons/file exception'; Path = 'src/ui/icons/file.rs'; Text = 'let a = Icon::default().data(r#"<svg viewBox="0 0 24 24"></svg>"#); let b = ExtraIcon::X;'; Rules = @('extra-icon') },
         @{ Name = 'spinner exception'; Path = 'src/ui/components/spinner.rs'; Text = 'use gpui_kit::component::{IconName, IconNamed}; svg().path(IconName::LoaderCircle.path());'; Rules = @() },
         @{ Name = 'spinner exception narrow'; Path = 'src/ui/components/spinner.rs'; Text = 'let a = Icon::default(); let b = ExtraIcon::X;'; Rules = @('extra-icon', 'icon-constructor') },
-        @{ Name = 'icons module boundary'; Path = 'src/ui/icons.rs'; Text = 'let a = Icon::default().data(r#"<svg viewBox="0 0 24 24"></svg>"#); let b = IconName::X;'; Rules = @() }
+        @{ Name = 'icons module boundary'; Path = 'src/ui/icons/mod.rs'; Text = 'let a = Icon::default().data(r#"<svg viewBox="0 0 24 24"></svg>"#); let b = IconName::X;'; Rules = @() }
     )
     $failed = @()
     for ($index = 0; $index -lt $cases.Count; $index++) {

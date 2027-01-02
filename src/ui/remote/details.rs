@@ -10,22 +10,21 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::RemoteToolbarAction;
+use super::actions::RemoteToolbarAction;
 use crate::app::AppShell;
 use crate::config::{
     DEFAULT_DETAILS_WIDTH, MAX_DETAILS_WIDTH, MIN_DETAILS_WIDTH, PermissionFormat,
     sanitize_details_width,
 };
 use crate::sftp::{EntryKind, FsEntry, SearchHit};
-use crate::ui::file_icons::entry_type_label;
-use crate::ui::files::{
+use crate::ui::components::icon_btn;
+use crate::ui::icons::{IconSlot, UiIcon, entry_icon, entry_type_label, icon as render_icon};
+use crate::ui::remote::files::{
     format_entry_mode, format_entry_modified, format_entry_size, format_size_bytes,
 };
-use crate::ui::font_scale::{current_scale, font_px};
-use crate::ui::icons::{IconSlot, UiIcon, entry_icon, icon as render_icon};
-use crate::ui::palette::{BORDER, TEXT, TEXT_DISABLED, WHITE, nav_width};
-use crate::ui::state::ToastKind;
-use crate::ui::widgets::icon_btn;
+use crate::ui::shell::notifications::ToastKind;
+use crate::ui::style::font_scale::{current_scale, font_px};
+use crate::ui::style::palette::{BORDER, TEXT, TEXT_DISABLED, WHITE, nav_width};
 
 /// Logical list width kept free beside the details panel whenever the window
 /// is wide enough to also fit the panel's minimum width.
@@ -733,7 +732,7 @@ impl AppShell {
                 home: &self.active.remote.home_dir,
                 show_permission,
                 permission_format,
-                offset_secs: crate::ui::state::local_offset_secs(),
+                offset_secs: crate::ui::shell::time::local_offset_secs(),
                 search_mode: recursive,
             },
         );
@@ -1095,7 +1094,7 @@ mod tests {
         DEFAULT_DETAILS_WIDTH, MAX_DETAILS_WIDTH, MIN_DETAILS_WIDTH, PermissionFormat,
     };
     use crate::sftp::{EntryKind, FsEntry, SearchHit};
-    use crate::ui::palette::nav_width;
+    use crate::ui::style::palette::nav_width;
 
     fn entry(name: &str, path: &str, kind: EntryKind) -> FsEntry {
         FsEntry {
@@ -1741,7 +1740,7 @@ mod tests {
         let expected_files = files.to_string();
         let expected_links = links.to_string();
         let expected_others = others.to_string();
-        let expected_size = crate::ui::files::format_size_bytes(known_bytes);
+        let expected_size = crate::ui::remote::files::format_size_bytes(known_bytes);
         assert_eq!(model.row("已选"), Some(expected_selected.as_str()));
         assert_eq!(model.row("文件夹"), Some(expected_dirs.as_str()));
         assert_eq!(model.row("文件"), Some(expected_files.as_str()));

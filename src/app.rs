@@ -4,7 +4,7 @@
 //! log console, toasts, tab list and the active tab slot). Each tab has its
 //! own SSH/SFTP services and UI state: home list, new/edit connection
 //! dialog, host-key modals (06 / 06b), delete confirmation, context menus
-//! and remote-view shell; see `ui/tabs.rs`.
+//! and remote-view shell; see `ui/shell/tabs.rs`.
 //!
 //! Threading: engine events are drained from a GPUI foreground timer
 //! (`POLL_INTERVAL_MS`, ~25 ms) with `SshService::try_recv_event()` and folded
@@ -15,11 +15,11 @@
 //!
 //! Module layout:
 //! * `app.rs` — state, actions, event wiring, root render;
-//! * `ui/home.rs` — 01-home list and top bar;
-//! * `ui/connect_dialog.rs` — 05a/05b dialog;
-//! * `ui/hostkey.rs` — 06/06b host-key modals;
-//! * `ui/remote.rs` — 02 remote-view shell;
-//! * `ui/overlays.rs` — toasts (11), context menus (13), delete confirm.
+//! * `ui/connection/home.rs` — 01-home list and top bar;
+//! * `ui/connection/dialog.rs` — 05a/05b dialog;
+//! * `ui/connection/hostkey.rs` — 06/06b host-key modals;
+//! * `ui/remote/mod.rs` — 02 remote-view shell;
+//! * `ui/overlays/mod.rs` — toasts (11), context menus (13), delete confirm.
 //!
 //! `--automation-scenario <NAME>` (automation only, see `crate::launch`) feeds
 //! the same state/event handlers with demo data (`192.0.2.x`, `linux-lab`,
@@ -48,20 +48,23 @@ use crate::ssh::{
 };
 use crate::theme::APP_NAME;
 use crate::transfer::TransferEvent;
-use crate::ui::connect_dialog::DialogMode;
-use crate::ui::crash::CrashView;
-use crate::ui::files::Breadcrumb;
-use crate::ui::log_console::LogConsoleState;
-use crate::ui::palette::{
+use crate::ui::activity::LogConsoleState;
+use crate::ui::connection::dialog::DialogMode;
+use crate::ui::connection::state::{
+    ConnectSource, HomeConnectAction, UiSignal, home_connect_action, should_reopen_connect_dialog,
+};
+use crate::ui::remote::files::Breadcrumb;
+use crate::ui::remote::search::{SearchScope, visible_hits};
+use crate::ui::remote::{PinDragState, RemoteDeleteConfirm, RemoteToolbarAction};
+use crate::ui::shell::notifications::{ToastKind, ToastQueue};
+use crate::ui::shell::state::{PendingRemote, Screen};
+use crate::ui::shell::tabs::{
+    RestoredRemoteLocation, TabDragState, TabEntry, TabId, TabSlot, tab_title,
+};
+use crate::ui::style::palette::{
     BAR_BG, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, TEXT, WINDOW_HEIGHT, WINDOW_WIDTH,
 };
-use crate::ui::remote::{PinDragState, RemoteDeleteConfirm, RemoteToolbarAction};
-use crate::ui::search::{SearchScope, visible_hits};
-use crate::ui::state::{
-    ConnectSource, HomeConnectAction, PendingRemote, Screen, ToastKind, ToastQueue, UiSignal,
-    home_connect_action, should_reopen_connect_dialog,
-};
-use crate::ui::tabs::{RestoredRemoteLocation, TabDragState, TabEntry, TabId, TabSlot, tab_title};
+use crate::ui::system::crash::CrashView;
 
 /// Engine event / toast expiry poll interval on the UI thread.
 const POLL_INTERVAL_MS: u64 = 25;
@@ -431,11 +434,11 @@ pub struct AppShell {
     /// Selected category on the settings tab page.
     pub(crate) settings_section: crate::ui::settings::SettingsSection,
     /// Content displayed in the 新功能 tab.
-    pub(crate) whats_new_content: crate::ui::whats_new::WhatsNewContent,
+    pub(crate) whats_new_content: crate::ui::settings::whats_new::WhatsNewContent,
     /// Effective UI/monospace font families and installed preset flags.
     pub(crate) fonts: crate::theme::FontState,
     /// Open font picker dialog, if any.
-    pub(crate) font_picker: Option<crate::ui::font_picker::FontPickerKind>,
+    pub(crate) font_picker: Option<crate::ui::settings::font_picker::FontPickerKind>,
     /// In-app update state (global across tabs; shown in Settings → 关于与更新).
     pub(crate) update_state: crate::update::UpdateState,
     /// Whether the current executable belongs to the Inno Setup installation.
@@ -494,7 +497,7 @@ impl AppShell {
             store_notice,
             settings_notice,
         } = services;
-        crate::ui::font_scale::set_level(settings.settings().font_level);
+        crate::ui::style::font_scale::set_level(settings.settings().font_level);
         crate::theme::apply_font_scale(cx);
         let fonts = crate::theme::resolve_fonts(
             cx,
@@ -543,7 +546,7 @@ impl AppShell {
         let mut initial_slots: Vec<TabSlot> = Vec::new();
         let mut restored_active = 0usize;
         let mut restored_section = crate::ui::settings::SettingsSection::General;
-        let mut restored_whats_new = crate::ui::whats_new::WhatsNewContent::default();
+        let mut restored_whats_new = crate::ui::settings::whats_new::WhatsNewContent::default();
         let mut next_id: u64 = 1;
         let mut seen_settings = false;
         let mut seen_whats_new = false;
@@ -636,7 +639,7 @@ impl AppShell {
                             continue;
                         }
                         seen_whats_new = true;
-                        restored_whats_new = crate::ui::whats_new::WhatsNewContent {
+                        restored_whats_new = crate::ui::settings::whats_new::WhatsNewContent {
                             version: if version.is_empty() {
                                 env!("CARGO_PKG_VERSION").to_string()
                             } else {
@@ -675,7 +678,7 @@ impl AppShell {
             initial_slots.push(slot);
             restored_active = 0;
             restored_section = crate::ui::settings::SettingsSection::General;
-            restored_whats_new = crate::ui::whats_new::WhatsNewContent::default();
+            restored_whats_new = crate::ui::settings::whats_new::WhatsNewContent::default();
         }
         let restored_active = restored_active.min(initial_slots.len() - 1);
         let mut active_slot = None;
@@ -1115,7 +1118,7 @@ impl AppShell {
             );
             return;
         }
-        crate::ui::font_scale::set_level(level);
+        crate::ui::style::font_scale::set_level(level);
         crate::theme::apply_font_scale(cx);
         cx.notify();
     }
@@ -1247,9 +1250,12 @@ impl AppShell {
                 .reconnect
                 .as_ref()
                 .and_then(|snapshot| match snapshot.phase {
-                    crate::ssh::ReconnectPhase::Waiting { next_retry_at } => Some(
-                        crate::ui::state::reconnect_remaining_secs(next_retry_at, Instant::now()),
-                    ),
+                    crate::ssh::ReconnectPhase::Waiting { next_retry_at } => {
+                        Some(crate::ui::connection::state::reconnect_remaining_secs(
+                            next_retry_at,
+                            Instant::now(),
+                        ))
+                    }
                     crate::ssh::ReconnectPhase::Attempting => None,
                 });
         if self.last_reconnect_countdown != countdown {
@@ -1973,7 +1979,7 @@ impl AppShell {
 
     /// Non-remote pages (Home / Settings) share the Ctrl+J drawer toggle from
     /// the Web shortcuts. Remote tabs and reconnect banners are handled by
-    /// `ui/remote.rs`; this returns `false` there so a key is never processed
+    /// `ui/remote/mod.rs`; this returns `false` there so a key is never processed
     /// twice.
     fn on_non_remote_shortcut(
         &mut self,
@@ -2372,17 +2378,17 @@ impl AppShell {
             }
             AutomationScenario::PasteConfirm => {
                 self.apply_connected_scenario(window, cx);
-                self.active.paste_confirm = Some(crate::ui::clipboard::PasteConfirm {
+                self.active.paste_confirm = Some(crate::ui::remote::clipboard::PasteConfirm {
                     items: vec![
-                        crate::ui::clipboard::PasteItem {
+                        crate::ui::remote::clipboard::PasteItem {
                             path: std::path::PathBuf::from(r"C:\Users\user\Documents\report.pdf"),
                             is_dir: false,
                         },
-                        crate::ui::clipboard::PasteItem {
+                        crate::ui::remote::clipboard::PasteItem {
                             path: std::path::PathBuf::from(r"C:\Users\user\Pictures\photos"),
                             is_dir: true,
                         },
-                        crate::ui::clipboard::PasteItem {
+                        crate::ui::remote::clipboard::PasteItem {
                             path: std::path::PathBuf::from(r"C:\Users\user\Desktop"),
                             is_dir: true,
                         },
@@ -2418,7 +2424,7 @@ impl AppShell {
                 self.apply_connected_scenario(window, cx);
                 self.open_settings_tab(window, cx);
                 self.settings_section = crate::ui::settings::SettingsSection::Appearance;
-                self.font_picker = Some(crate::ui::font_picker::FontPickerKind::Mono);
+                self.font_picker = Some(crate::ui::settings::font_picker::FontPickerKind::Mono);
             }
             AutomationScenario::UpdateAvailable => {
                 self.apply_connected_scenario(window, cx);
@@ -2429,15 +2435,15 @@ impl AppShell {
                     crate::update::UpdateState::Available(crate::update::manifest::demo_manifest());
             }
             AutomationScenario::WhatsNew => {
-                self.whats_new_content = crate::ui::whats_new::WhatsNewContent {
+                self.whats_new_content = crate::ui::settings::whats_new::WhatsNewContent {
                     version: env!("CARGO_PKG_VERSION").to_string(),
                     published_at: "2026-12-28T10:00:00Z".to_string(),
-                    notes: crate::ui::whats_new::DEMO_NOTES.to_string(),
+                    notes: crate::ui::settings::whats_new::DEMO_NOTES.to_string(),
                 };
                 self.open_whats_new_tab(window, cx);
             }
             AutomationScenario::WhatsNewEmpty => {
-                self.whats_new_content = crate::ui::whats_new::WhatsNewContent {
+                self.whats_new_content = crate::ui::settings::whats_new::WhatsNewContent {
                     version: env!("CARGO_PKG_VERSION").to_string(),
                     published_at: "2026-12-28T10:00:00Z".to_string(),
                     notes: String::new(),
@@ -2527,7 +2533,8 @@ impl AppShell {
             AutomationScenario::TransferPanel => {
                 self.apply_connected_scenario(window, cx);
                 self.demo_transfer_locked = true;
-                self.active.transfer_snapshot = crate::ui::transfer::demo_transfer_snapshot();
+                self.active.transfer_snapshot =
+                    crate::ui::activity::transfer::demo_transfer_snapshot();
                 self.active.transfer_ui.expanded.insert(1);
                 self.log_console.open = true;
                 self.log_console.page = crate::config::DrawerPage::Transfer;
@@ -2609,12 +2616,14 @@ impl AppShell {
                 self.active.remote_ui.scroll = UniformListScrollHandle::new();
                 self.active.remote_ui.details_open = true;
                 self.demo_transfer_locked = true;
-                self.active.transfer_snapshot = crate::ui::transfer::demo_transfer_snapshot();
+                self.active.transfer_snapshot =
+                    crate::ui::activity::transfer::demo_transfer_snapshot();
             }
             AutomationScenario::TransferConflict => {
                 self.apply_connected_scenario(window, cx);
                 self.demo_transfer_locked = true;
-                self.active.transfer_snapshot = crate::ui::transfer::demo_conflict_snapshot();
+                self.active.transfer_snapshot =
+                    crate::ui::activity::transfer::demo_conflict_snapshot();
                 self.log_console.open = true;
                 self.log_console.page = crate::config::DrawerPage::Transfer;
             }
@@ -2670,7 +2679,7 @@ impl AppShell {
                     self.active.remote.selection.insert(entry.path.clone());
                     self.active.remote.anchor = Some(entry.path.clone());
                     self.start_inline_edit(
-                        crate::ui::files::InlineEditKind::Rename,
+                        crate::ui::remote::files::InlineEditKind::Rename,
                         "/home/user/project",
                         &entry.path,
                         &entry.name,
@@ -2894,7 +2903,7 @@ impl Drop for AppShell {
 mod ui {
     use super::{NonRemoteShortcutGuards, non_remote_drawer_shortcut};
     use crate::config::{DrawerPage, ProfileId};
-    use crate::ui::state::{PendingRemote, RemoteSession, Screen};
+    use crate::ui::shell::state::{PendingRemote, RemoteSession, Screen};
     use gpui_kit::Modifiers;
 
     fn ctrl() -> Modifiers {

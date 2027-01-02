@@ -3,9 +3,9 @@
 
 use gpui_kit::*;
 
-use crate::ui::font_scale::font_px;
 use crate::ui::icons::{IconSlot, UiIcon, icon as render_icon};
-use crate::ui::palette::*;
+use crate::ui::style::font_scale::font_px;
+use crate::ui::style::palette::*;
 
 /// Visual variant of a text button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

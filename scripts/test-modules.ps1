@@ -15,7 +15,7 @@
     sftp         sftp::         entries, errors, paths and FsService
     transfer     transfer::     pipeline, speed and transfer state
     update       update::       manifest, download/verify and install helpers
-    ui           ui::, theme::, assets::  UI state, tabs, widgets, theme tokens, embedded assets and icon constraints
+    ui           ui::, theme::, assets::  UI state, shell, components, theme tokens, embedded assets and icon constraints
     runtime      logging::, launch::, crash_guard::
     cli          cli_tests::   CLI argument parsing and launch options
 
@@ -65,9 +65,8 @@ $catalog = [ordered]@{
     console = [ordered]@{
         Description = 'console host protocol, CLI and encoding'
         Runs = @(
-            # `console::` also matches `ssh::console::` and `ui::log_console::`;
-            # those tests belong to the ssh and ui modules.
-            @{ Target = '--bin'; TargetArgs = @('RFM'); Filter = 'console::'; Skip = @('ssh::console::', 'ui::log_console::') }
+            # `console::` also matches `ssh::console::`; those tests belong to the ssh module.
+            @{ Target = '--bin'; TargetArgs = @('RFM'); Filter = 'console::'; Skip = @('ssh::console::') }
         )
     }
     sftp = [ordered]@{
@@ -79,18 +78,19 @@ $catalog = [ordered]@{
     transfer = [ordered]@{
         Description = 'pipeline, speed and transfer state'
         Runs = @(
-            # `transfer::` also matches `ui::transfer::`; skip the UI tests here.
-            @{ Target = '--bin'; TargetArgs = @('RFM'); Filter = 'transfer::'; Skip = 'ui::transfer::' }
+            # `transfer::` also matches `ui::activity::transfer::`; skip the UI tests here.
+            @{ Target = '--bin'; TargetArgs = @('RFM'); Filter = 'transfer::'; Skip = 'ui::activity::transfer::' }
         )
     }
     update = [ordered]@{
         Description = 'in-app update manifest, download and install helpers'
         Runs = @(
-            @{ Target = '--bin'; TargetArgs = @('RFM'); Filter = 'update::' }
+            # `update::` also matches `ui::settings::update::`; skip the UI tests here.
+            @{ Target = '--bin'; TargetArgs = @('RFM'); Filter = 'update::'; Skip = 'ui::settings::update::' }
         )
     }
     ui = [ordered]@{
-        Description = 'UI state, tabs, widgets, theme tokens, embedded assets and icon constraints'
+        Description = 'UI state, shell, components, theme tokens, embedded assets and icon constraints'
         Runs = @(
             @{ Target = '--bin'; TargetArgs = @('RFM'); Filter = 'ui::' },
             @{ Target = '--bin'; TargetArgs = @('RFM'); Filter = 'theme::' },

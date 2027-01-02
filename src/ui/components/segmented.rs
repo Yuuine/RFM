@@ -5,9 +5,9 @@ use std::rc::Rc;
 use gpui_kit::component::h_flex;
 use gpui_kit::*;
 
-use crate::ui::font_scale::font_px;
 use crate::ui::icons::{IconSlot, UiIcon, icon as render_icon};
-use crate::ui::palette::*;
+use crate::ui::style::font_scale::font_px;
+use crate::ui::style::palette::*;
 
 type SelectCallback<T> = dyn Fn(T, &mut Window, &mut App) + 'static;
 

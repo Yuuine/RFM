@@ -5,8 +5,8 @@ use super::REMOTE_TOOLBAR_HEIGHT;
 use crate::app::{AppShell, MenuAction, MenuKind};
 use crate::config::ListDensity;
 use crate::ui::icons::IconSlot;
-use crate::ui::palette::{REMOTE_TOP_BAR_HEIGHT, nav_width};
-use crate::ui::tabs::TAB_BAR_HEIGHT;
+use crate::ui::shell::titlebar::TAB_BAR_HEIGHT;
+use crate::ui::style::palette::{REMOTE_TOP_BAR_HEIGHT, nav_width};
 
 /// Breakpoint below which the workspace uses the compact navigation width
 /// and toolbar padding.
