@@ -113,60 +113,66 @@ pub(crate) fn flatten_rows(tasks: &[TransferTask], expanded: &HashSet<u64>) -> V
     rows
 }
 
-/// Status bar summary text and whether it uses the danger colour.
-pub(crate) fn transfer_summary(tasks: &[TransferTask]) -> Option<(String, bool)> {
+/// Aggregated status-bar transfer state, computed in one pass over tasks.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct TransferStatusSummary {
+    pub(crate) has_active: bool,
+    pub(crate) unfinished: usize,
+    pub(crate) speed_bps: f64,
+    pub(crate) summary: Option<(String, bool)>,
+}
+
+/// Collects the status-bar fields and summary text with a single task scan.
+pub(crate) fn summarize_transfer_status(tasks: &[TransferTask]) -> TransferStatusSummary {
     if tasks.is_empty() {
-        return None;
+        return TransferStatusSummary::default();
     }
-    let has_conflict = tasks
-        .iter()
-        .any(|task| task.status == TransferStatus::ConflictPending);
-    let running = tasks
-        .iter()
-        .filter(|task| {
-            matches!(
-                task.status,
-                TransferStatus::Running | TransferStatus::Preparing
-            )
-        })
-        .count();
-    let waiting = tasks
-        .iter()
-        .filter(|task| task.status == TransferStatus::WaitingReconnect)
-        .count();
-    if has_conflict && running + waiting == 0 {
-        return Some(("等待确认冲突".to_string(), false));
+    let mut unfinished = 0usize;
+    let mut speed_bps = 0.0;
+    let mut has_conflict = false;
+    let mut running = 0usize;
+    let mut waiting = 0usize;
+    let mut active_up = 0usize;
+    let mut active_down = 0usize;
+    let mut active_total = 0u64;
+    let mut active_transferred = 0u64;
+    let mut failed = 0usize;
+    let mut queued = 0usize;
+    let mut finished = 0usize;
+    for task in tasks {
+        if !task.status.is_finished() {
+            unfinished += 1;
+        }
+        match task.status {
+            TransferStatus::Running => {
+                speed_bps += task.speed_bps;
+                running += 1;
+            }
+            TransferStatus::Preparing => running += 1,
+            TransferStatus::WaitingReconnect => waiting += 1,
+            TransferStatus::ConflictPending => has_conflict = true,
+            TransferStatus::Failed => failed += 1,
+            TransferStatus::Queued => queued += 1,
+            TransferStatus::Done | TransferStatus::Canceled => finished += 1,
+        }
+        if matches!(
+            task.status,
+            TransferStatus::Running | TransferStatus::Preparing | TransferStatus::WaitingReconnect
+        ) {
+            match task.direction {
+                TransferDirection::Upload => active_up += 1,
+                TransferDirection::Download => active_down += 1,
+            }
+            active_total += task.total_bytes;
+            active_transferred += task.transferred_bytes.min(task.total_bytes);
+        }
     }
-    if running + waiting > 0 {
-        let active = |task: &&TransferTask| {
-            matches!(
-                task.status,
-                TransferStatus::Running
-                    | TransferStatus::Preparing
-                    | TransferStatus::WaitingReconnect
-            )
-        };
-        let up = tasks
-            .iter()
-            .filter(|task| active(task) && task.direction == TransferDirection::Upload)
-            .count();
-        let down = tasks
-            .iter()
-            .filter(|task| active(task) && task.direction == TransferDirection::Download)
-            .count();
-        let total: u64 = tasks
-            .iter()
-            .filter(active)
-            .map(|task| task.total_bytes)
-            .sum();
-        let transferred: u64 = tasks
-            .iter()
-            .filter(active)
-            .map(|task| task.transferred_bytes.min(task.total_bytes))
-            .sum();
-        let percent = transferred
+    let summary = if has_conflict && running + waiting == 0 {
+        Some(("等待确认冲突".to_string(), false))
+    } else if running + waiting > 0 {
+        let percent = active_transferred
             .saturating_mul(100)
-            .checked_div(total)
+            .checked_div(active_total)
             .unwrap_or(0)
             .min(100);
         let label = if running > 0 {
@@ -174,44 +180,31 @@ pub(crate) fn transfer_summary(tasks: &[TransferTask]) -> Option<(String, bool)>
         } else {
             "等待重连"
         };
-        return Some((format!("↑{up} ↓{down} {label} {percent}%"), false));
+        Some((
+            format!("↑{active_up} ↓{active_down} {label} {percent}%"),
+            false,
+        ))
+    } else if failed > 0 {
+        Some((format!("{failed} 个失败"), true))
+    } else if queued > 0 {
+        Some(("等待连接".to_string(), false))
+    } else if finished > 0 {
+        Some((format!("{finished} 个已完成"), false))
+    } else {
+        None
+    };
+    TransferStatusSummary {
+        has_active: unfinished > 0,
+        unfinished,
+        speed_bps,
+        summary,
     }
-    let failed = tasks
-        .iter()
-        .filter(|task| task.status == TransferStatus::Failed)
-        .count();
-    if failed > 0 {
-        return Some((format!("{failed} 个失败"), true));
-    }
-    let queued = tasks
-        .iter()
-        .filter(|task| task.status == TransferStatus::Queued)
-        .count();
-    if queued > 0 {
-        return Some(("等待连接".to_string(), false));
-    }
-    let finished = tasks
-        .iter()
-        .filter(|task| matches!(task.status, TransferStatus::Done | TransferStatus::Canceled))
-        .count();
-    if finished > 0 {
-        return Some((format!("{finished} 个已完成"), false));
-    }
-    None
 }
 
-/// Total live speed of running root tasks (folder roots already aggregate).
-pub(crate) fn total_transfer_speed(tasks: &[TransferTask]) -> f64 {
-    tasks
-        .iter()
-        .filter(|task| task.status == TransferStatus::Running)
-        .map(|task| task.speed_bps)
-        .sum()
-}
-
-/// True when any task is still unfinished (drives the speed cluster visibility).
-pub(crate) fn has_active_transfer(tasks: &[TransferTask]) -> bool {
-    tasks.iter().any(|task| !task.status.is_finished())
+/// Status bar summary text and whether it uses the danger colour.
+#[cfg(test)]
+pub(crate) fn transfer_summary(tasks: &[TransferTask]) -> Option<(String, bool)> {
+    summarize_transfer_status(tasks).summary
 }
 
 fn status_color(status: &TransferStatus) -> u32 {
@@ -311,8 +304,7 @@ impl AppShell {
     /// Renders the transfer page body (inside the shared bottom drawer).
     pub(crate) fn render_transfer_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
-        let tasks = self.active.transfer_snapshot.tasks.clone();
-        if tasks.is_empty() {
+        if self.active.transfer_snapshot.tasks.is_empty() {
             return v_flex()
                 .id("transfer-empty")
                 .size_full()
@@ -387,15 +379,18 @@ impl AppShell {
                     .child("操作"),
             );
 
-        let rows = flatten_rows(&tasks, &self.active.transfer_ui.expanded);
+        let rows = flatten_rows(
+            &self.active.transfer_snapshot.tasks,
+            &self.active.transfer_ui.expanded,
+        );
         let count = rows.len();
         let scroll = self.active.transfer_ui.scroll.clone();
         let row_view = view.clone();
         let list = uniform_list("transfer-list", count, move |range, _window, cx| {
             let this = row_view.read(cx);
-            let tasks = this.active.transfer_snapshot.tasks.clone();
-            let expanded = this.active.transfer_ui.expanded.clone();
-            let rows = flatten_rows(&tasks, &expanded);
+            let tasks = &this.active.transfer_snapshot.tasks;
+            let expanded = &this.active.transfer_ui.expanded;
+            let rows = flatten_rows(tasks, expanded);
             range
                 .filter_map(|index| rows.get(index).copied())
                 .filter_map(|row| {
@@ -1525,7 +1520,8 @@ mod tests {
     use super::{
         TRANSFER_ACTIONS_W, TRANSFER_COLUMN_GAP, TRANSFER_ETA_W, TRANSFER_NAME_MIN_W,
         TRANSFER_PROGRESS_W, TRANSFER_ROOT_ROW_HEIGHT, TRANSFER_SPEED_W, TRANSFER_STATUS_W,
-        TRANSFER_TARGET_MIN_W, flatten_rows, transfer_status_width, transfer_summary,
+        TRANSFER_TARGET_MIN_W, flatten_rows, summarize_transfer_status, transfer_status_width,
+        transfer_summary,
     };
     use crate::transfer::model::{TransferItem, TransferTask};
     use crate::transfer::{TransferDirection, TransferStatus};
@@ -1587,6 +1583,113 @@ mod tests {
             transfer_summary(&[conflict]).unwrap(),
             ("等待确认冲突".to_string(), false)
         );
+    }
+
+    #[test]
+    fn status_summary_stats_merge_fields_in_one_pass() {
+        let empty = summarize_transfer_status(&[]);
+        assert!(!empty.has_active);
+        assert_eq!(empty.unfinished, 0);
+        assert_eq!(empty.speed_bps, 0.0);
+        assert!(empty.summary.is_none());
+
+        let mut preparing = task(1, TransferDirection::Upload, TransferStatus::Preparing);
+        preparing.transferred_bytes = 50;
+        preparing.speed_bps = 500.0;
+        let mut running = task(2, TransferDirection::Download, TransferStatus::Running);
+        running.transferred_bytes = 25;
+        running.speed_bps = 1200.0;
+        let mut waiting = task(
+            3,
+            TransferDirection::Upload,
+            TransferStatus::WaitingReconnect,
+        );
+        waiting.transferred_bytes = 10;
+        waiting.speed_bps = 700.0;
+        let done = task(4, TransferDirection::Download, TransferStatus::Done);
+        let stats = summarize_transfer_status(&[preparing, running, waiting, done]);
+        assert!(stats.has_active);
+        assert_eq!(stats.unfinished, 3);
+        assert_eq!(stats.speed_bps, 1200.0);
+        assert_eq!(stats.summary, Some(("↑2 ↓1 进行中 28%".to_string(), false)));
+    }
+
+    #[test]
+    fn status_summary_stats_preserve_priority_and_boundaries() {
+        // Conflict only outranks queued/failed/done, but an active task still
+        // outranks conflict handling.
+        let conflict = task(
+            10,
+            TransferDirection::Upload,
+            TransferStatus::ConflictPending,
+        );
+        let mut queued = task(11, TransferDirection::Download, TransferStatus::Queued);
+        queued.speed_bps = 800.0;
+        let failed = task(12, TransferDirection::Upload, TransferStatus::Failed);
+        let done = task(13, TransferDirection::Download, TransferStatus::Done);
+        let stats = summarize_transfer_status(&[conflict, queued, failed, done]);
+        assert!(stats.has_active);
+        assert_eq!(stats.unfinished, 2);
+        assert_eq!(stats.speed_bps, 0.0);
+        assert_eq!(stats.summary, Some(("等待确认冲突".to_string(), false)));
+
+        let conflict = task(
+            14,
+            TransferDirection::Upload,
+            TransferStatus::ConflictPending,
+        );
+        let mut running = task(15, TransferDirection::Upload, TransferStatus::Running);
+        running.transferred_bytes = 150;
+        let stats = summarize_transfer_status(&[conflict, running]);
+        assert!(stats.has_active);
+        assert_eq!(stats.unfinished, 2);
+        assert_eq!(
+            stats.summary,
+            Some(("↑1 ↓0 进行中 100%".to_string(), false))
+        );
+
+        let mut waiting = task(
+            16,
+            TransferDirection::Download,
+            TransferStatus::WaitingReconnect,
+        );
+        waiting.transferred_bytes = 100;
+        let stats = summarize_transfer_status(&[waiting]);
+        assert!(stats.has_active);
+        assert_eq!(stats.unfinished, 1);
+        assert_eq!(
+            stats.summary,
+            Some(("↑0 ↓1 等待重连 100%".to_string(), false))
+        );
+
+        let mut preparing = task(17, TransferDirection::Upload, TransferStatus::Preparing);
+        preparing.total_bytes = 0;
+        let stats = summarize_transfer_status(&[preparing]);
+        assert_eq!(stats.summary, Some(("↑1 ↓0 进行中 0%".to_string(), false)));
+
+        // Failed/canceled are finished for the badge, while failure keeps
+        // danger priority over queued/finished summaries.
+        let failed = task(18, TransferDirection::Upload, TransferStatus::Failed);
+        let canceled = task(19, TransferDirection::Download, TransferStatus::Canceled);
+        let stats = summarize_transfer_status(&[failed, canceled]);
+        assert!(!stats.has_active);
+        assert_eq!(stats.unfinished, 0);
+        assert_eq!(stats.speed_bps, 0.0);
+        assert_eq!(stats.summary, Some(("1 个失败".to_string(), true)));
+
+        let queued = task(20, TransferDirection::Upload, TransferStatus::Queued);
+        let done = task(21, TransferDirection::Download, TransferStatus::Done);
+        let stats = summarize_transfer_status(&[queued, done]);
+        assert!(stats.has_active);
+        assert_eq!(stats.unfinished, 1);
+        assert_eq!(stats.summary, Some(("等待连接".to_string(), false)));
+
+        let done = task(22, TransferDirection::Upload, TransferStatus::Done);
+        let canceled = task(23, TransferDirection::Download, TransferStatus::Canceled);
+        let stats = summarize_transfer_status(&[done, canceled]);
+        assert!(!stats.has_active);
+        assert_eq!(stats.unfinished, 0);
+        assert_eq!(stats.summary, Some(("2 个已完成".to_string(), false)));
     }
 
     #[test]

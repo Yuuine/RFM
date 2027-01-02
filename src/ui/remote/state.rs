@@ -2,11 +2,13 @@
 //! handle, resize/drag origins, delete confirmation and loading indicator
 //! timing.
 
+use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::InputState;
 use gpui_kit::*;
 
+use super::navigation::NavigationCache;
 use crate::app::AppShell;
 use crate::config::SettingsStore;
 use crate::sftp::FsEntry;
@@ -61,6 +63,8 @@ pub(crate) struct RemoteUi {
     pub(super) scrollbar_drag: Option<ScrollbarDragOrigin>,
     /// Native file dialog is open (rfd background thread).
     pub(crate) file_dialog_pending: bool,
+    /// Bounded, per-tab cache of navigation text metrics and breadcrumb layout.
+    pub(super) navigation_cache: RefCell<NavigationCache>,
 }
 
 impl RemoteUi {
@@ -89,6 +93,7 @@ impl RemoteUi {
             column_resize: None,
             scrollbar_drag: None,
             file_dialog_pending: false,
+            navigation_cache: RefCell::new(NavigationCache::default()),
         }
     }
 

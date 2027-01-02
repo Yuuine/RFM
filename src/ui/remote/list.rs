@@ -11,13 +11,14 @@ use crate::ui::components::spinner;
 use crate::ui::icons::{IconSlot, UiIcon, icon as render_icon};
 use crate::ui::remote::actions::RemoteToolbarAction;
 use crate::ui::remote::file_table::{
-    InlineRowEdit, build_file_row, build_search_row, file_table_content_width, fitted_column_widths,
+    InlineRowEdit, RowMetrics, build_file_row, build_search_row, file_table_content_width,
+    fitted_column_widths, rendered_column_widths, search_column_widths,
 };
 use crate::ui::remote::files::RemoteBrowser;
 use crate::ui::remote::scroll::ScrollbarDrag;
 use crate::ui::remote::search_control::cancel_slot_search;
 use crate::ui::shell::time::local_offset_secs;
-use crate::ui::style::font_scale::font_px;
+use crate::ui::style::font_scale::{current_scale, font_px};
 use crate::ui::style::palette::*;
 
 fn state_button(
@@ -176,16 +177,29 @@ impl AppShell {
         let details_width = self.remote_details_width(viewport_width);
         let available_column_width =
             file_table_content_width(viewport_width, scrollbar_visible, details_width);
-        let row_height = self.settings.settings().list_density.row_height();
+        let (row_height, show_permission, permission_format) = {
+            let settings = self.settings.settings();
+            (
+                settings.list_density.row_height(),
+                settings.show_permission_column,
+                settings.permission_format,
+            )
+        };
+        let widths = rendered_column_widths(&fitted_column_widths(
+            self.active.remote.column_widths,
+            show_permission,
+            available_column_width,
+        ));
+        let metrics = RowMetrics::current();
         let scroll = self.active.remote_ui.scroll.clone();
         let row_view = view.clone();
         let row_mono = mono.clone();
-        let row_query: SharedString = self.active.remote.filter.trim().to_string().into();
+        let row_query = self.active.remote.filter.trim().to_string();
         let list = uniform_list("remote-file-list", count, move |range, _window, cx| {
+            let this = row_view.read(cx);
             let mut rows: Vec<AnyElement> = Vec::with_capacity(range.len());
             for index in range {
-                let this = row_view.read(cx);
-                let Some(entry) = this.active.remote.visible.get(index).cloned() else {
+                let Some(entry) = this.active.remote.visible.get(index) else {
                     continue;
                 };
                 let selected = this.active.remote.selection.contains(&entry.path);
@@ -204,15 +218,8 @@ impl AppShell {
                             error: edit.error.is_some(),
                         })
                     });
-                let show_permission = this.settings.settings().show_permission_column;
-                let permission_format = this.settings.settings().permission_format;
-                let widths = fitted_column_widths(
-                    this.active.remote.column_widths,
-                    show_permission,
-                    available_column_width,
-                );
                 rows.push(build_file_row(
-                    row_view.clone(),
+                    &row_view,
                     index,
                     entry,
                     selected,
@@ -222,10 +229,11 @@ impl AppShell {
                     widths,
                     show_permission,
                     permission_format,
-                    row_mono.clone(),
+                    &row_mono,
                     offset,
-                    row_query.clone(),
+                    &row_query,
                     scrollbar_visible,
+                    metrics,
                 ));
             }
             rows
@@ -387,33 +395,37 @@ impl AppShell {
         let available_column_width =
             file_table_content_width(viewport_width, scrollbar_visible, details_width);
         let row_height = self.settings.settings().list_density.row_height();
+        let fixed_widths = search_column_widths(
+            self.active.remote.column_widths,
+            current_scale(),
+            available_column_width,
+        );
+        let metrics = RowMetrics::current();
         let row_view = view.clone();
-        let row_query: SharedString = query.into();
         let list = uniform_list(
             "remote-search-list",
             visible_count,
             move |range, _window, cx| {
+                let this = row_view.read(cx);
                 let mut rows: Vec<AnyElement> = Vec::with_capacity(range.len());
                 for index in range {
-                    let this = row_view.read(cx);
-                    let Some(hit) = this.active.search.visible.get(index).cloned() else {
+                    let Some(hit) = this.active.search.visible.get(index) else {
                         continue;
                     };
                     let selected = this.active.remote.selection.contains(&hit.entry.path);
                     let deleting = this.active.remote.deleting.contains(&hit.entry.path);
-                    let widths = this.active.remote.column_widths;
                     rows.push(build_search_row(
-                        row_view.clone(),
+                        &row_view,
                         index,
                         hit,
                         selected,
                         deleting,
                         row_height,
-                        widths,
-                        available_column_width,
+                        fixed_widths,
                         offset,
-                        row_query.clone(),
+                        &query,
                         scrollbar_visible,
+                        metrics,
                     ));
                 }
                 rows

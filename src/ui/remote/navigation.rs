@@ -5,6 +5,8 @@
 //! the shared `palette::nav_width` rail). The connection pill belongs to the
 //! left rail and is intentionally not part of this bar.
 
+use std::rc::Rc;
+
 use gpui_kit::component::input::Input;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
@@ -16,7 +18,9 @@ use crate::ssh::ConnectionState;
 use crate::ui::icons::{IconSlot, UiIcon, icon as render_icon};
 use crate::ui::overlays::menu::click_position;
 use crate::ui::remote::console_command::CONSOLE_SUGGESTION_HINT;
-use crate::ui::remote::files::{CrumbKind, breadcrumbs, layout_breadcrumbs};
+use crate::ui::remote::files::{
+    Breadcrumb, BreadcrumbLayout, CrumbKind, breadcrumbs, layout_breadcrumbs,
+};
 use crate::ui::remote::search::SearchScope;
 use crate::ui::shell::state::Screen;
 use crate::ui::shell::titlebar::TAB_BAR_HEIGHT;
@@ -226,6 +230,148 @@ fn measure_text_width(window: &Window, font: &Font, text: &str, size: Pixels) ->
     )
 }
 
+/// Text styling inputs that affect layout. Kept as a plain value so cache hits
+/// compare fields directly without cloning or reallocating.
+#[derive(Clone, PartialEq)]
+struct TextStyle {
+    family: SharedString,
+    font_size: Pixels,
+    scale_factor: f32,
+}
+
+impl TextStyle {
+    fn new(font: &Font, font_size: Pixels, scale_factor: f32) -> Self {
+        Self {
+            family: font.family.clone(),
+            font_size,
+            scale_factor,
+        }
+    }
+}
+
+#[derive(Default)]
+struct CachedTextWidth {
+    key: Option<TextStyle>,
+    width: f32,
+}
+
+impl CachedTextWidth {
+    fn get_or_measure(&mut self, key: &TextStyle, measure: impl FnOnce() -> f32) -> f32 {
+        if self.key.as_ref() == Some(key) {
+            return self.width;
+        }
+        let width = measure();
+        self.key = Some(key.clone());
+        self.width = width;
+        width
+    }
+}
+
+/// Pure data for one breadcrumb trail; no GPUI elements or click closures.
+struct BreadcrumbSnapshot {
+    path: String,
+    home_dir: String,
+    content_width: f32,
+    text: TextStyle,
+    crumbs: Vec<Breadcrumb>,
+    layout: BreadcrumbLayout,
+}
+
+impl BreadcrumbSnapshot {
+    fn is_current(&self, path: &str, home_dir: &str) -> bool {
+        self.path == path && self.home_dir == home_dir
+    }
+
+    fn matches(&self, path: &str, home_dir: &str, content_width: f32, text: &TextStyle) -> bool {
+        self.is_current(path, home_dir) && self.content_width == content_width && self.text == *text
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SearchHintState {
+    search_width: f32,
+    input_empty: bool,
+    search_active: bool,
+    reconnecting: bool,
+    scale_factor: f32,
+}
+
+/// Bounded per-tab cache: three single-entry text widths plus one breadcrumb
+/// snapshot. It stores only data and suppresses repeated navigation measuring
+/// and layout requests; it does not cache GPUI elements or rasterization.
+#[derive(Default)]
+pub(super) struct NavigationCache {
+    console_width: CachedTextWidth,
+    keycap_width: CachedTextWidth,
+    placeholder_width: CachedTextWidth,
+    breadcrumb: Option<Rc<BreadcrumbSnapshot>>,
+}
+
+impl NavigationCache {
+    fn console_width(&mut self, text: &TextStyle, measure: impl FnOnce() -> f32) -> f32 {
+        self.console_width.get_or_measure(text, measure)
+    }
+
+    fn breadcrumb_snapshot(
+        &mut self,
+        path: &str,
+        home_dir: &str,
+        content_width: f32,
+        text: &TextStyle,
+        measure: impl Fn(&str) -> f32,
+    ) -> Rc<BreadcrumbSnapshot> {
+        if let Some(snapshot) = self.breadcrumb.as_ref()
+            && snapshot.matches(path, home_dir, content_width, text)
+        {
+            return snapshot.clone();
+        }
+        let crumbs = breadcrumbs(path, home_dir);
+        let layout = layout_breadcrumbs(&crumbs, content_width, measure);
+        let snapshot = Rc::new(BreadcrumbSnapshot {
+            path: path.to_owned(),
+            home_dir: home_dir.to_owned(),
+            content_width,
+            text: text.clone(),
+            crumbs,
+            layout,
+        });
+        self.breadcrumb = Some(snapshot.clone());
+        snapshot
+    }
+
+    fn clear_breadcrumbs(&mut self) {
+        self.breadcrumb = None;
+    }
+
+    fn search_hint_visible(
+        &mut self,
+        font: &Font,
+        state: SearchHintState,
+        measure: impl Fn(&str, Pixels) -> f32,
+    ) -> bool {
+        if !search_keycap_visible(state.input_empty, state.search_active, state.reconnecting) {
+            return false;
+        }
+        let keycap_size = font_px(SEARCH_KEYCAP_FONT_SIZE);
+        let placeholder_size = font_px(SEARCH_INPUT_TEXT_SIZE);
+        let keycap_text = TextStyle::new(font, keycap_size, state.scale_factor);
+        let placeholder_text = TextStyle::new(font, placeholder_size, state.scale_factor);
+        let keycap_width = self
+            .keycap_width
+            .get_or_measure(&keycap_text, || measure(SEARCH_KEYCAP_LABEL, keycap_size));
+        let placeholder_width = self
+            .placeholder_width
+            .get_or_measure(&placeholder_text, || {
+                measure(SEARCH_INPUT_PLACEHOLDER, placeholder_size)
+            });
+        search_keycap_fits(
+            state.search_width,
+            search_keycap_width(keycap_width),
+            placeholder_width,
+        )
+    }
+}
+
 /// Navigation bar button (32×32 hit area, 18 px icon).
 pub(crate) enum NavAction {
     Back,
@@ -388,7 +534,14 @@ impl AppShell {
         let command = self.current_path_suggestion(cx)?;
         let viewport_width = f32::from(window.viewport_size().width);
         let ui_font = font(cx.theme().font_family.clone());
-        let console_text_width = measure_text_width(window, &ui_font, CONSOLE_LABEL, font_px(13.));
+        let label_size = font_px(13.);
+        let text = TextStyle::new(&ui_font, label_size, window.scale_factor());
+        let console_text_width = {
+            let mut cache = self.active.remote_ui.navigation_cache.borrow_mut();
+            cache.console_width(&text, || {
+                measure_text_width(window, &ui_font, CONSOLE_LABEL, label_size)
+            })
+        };
         let (x, y, width) = path_suggestion_bounds(viewport_width, console_text_width);
         let view = cx.entity();
         let row = h_flex()
@@ -471,8 +624,15 @@ impl AppShell {
             let reconnecting = self.active.ui.reconnect.is_some();
             let viewport_width = f32::from(window.viewport_size().width);
             let ui_font = font(cx.theme().font_family.clone());
-            let console_text_width =
-                measure_text_width(window, &ui_font, CONSOLE_LABEL, font_px(13.));
+            let label_size = font_px(13.);
+            let scale_factor = window.scale_factor();
+            let text = TextStyle::new(&ui_font, label_size, scale_factor);
+            let console_text_width = {
+                let mut cache = self.active.remote_ui.navigation_cache.borrow_mut();
+                cache.console_width(&text, || {
+                    measure_text_width(window, &ui_font, CONSOLE_LABEL, label_size)
+                })
+            };
             let metrics = top_bar_metrics(viewport_width, console_text_width);
             let crumb_width = path_bar_content_width(viewport_width, console_text_width);
             let search_width = search_box_width(viewport_width);
@@ -518,6 +678,11 @@ impl AppShell {
                 ));
 
             let path_bar: AnyElement = if self.active.remote_ui.path_editing {
+                self.active
+                    .remote_ui
+                    .navigation_cache
+                    .borrow_mut()
+                    .clear_breadcrumbs();
                 let error = self.active.remote_ui.path_error.is_some();
                 let input = Input::new(&self.active.remote_ui.path_input)
                     .id("remote-path-input")
@@ -555,15 +720,22 @@ impl AppShell {
                     .child(input)
                     .into_any_element()
             } else {
-                let crumbs = breadcrumbs(&self.active.remote.path, &self.active.remote.home_dir);
-                let layout = layout_breadcrumbs(&crumbs, crumb_width, |label| {
-                    measure_text_width(window, &ui_font, label, font_px(13.))
-                });
+                let snapshot = {
+                    let mut cache = self.active.remote_ui.navigation_cache.borrow_mut();
+                    cache.breadcrumb_snapshot(
+                        &self.active.remote.path,
+                        &self.active.remote.home_dir,
+                        crumb_width,
+                        &text,
+                        |label| measure_text_width(window, &ui_font, label, label_size),
+                    )
+                };
+                let layout = snapshot.layout;
                 let mut children: Vec<AnyElement> = Vec::new();
-                let omitted = crumbs[..layout.start].to_vec();
-                let show_ellipsis = layout.ellipsis && !omitted.is_empty();
+                let show_ellipsis = layout.ellipsis && layout.start > 0;
                 if show_ellipsis {
                     let view_menu = view.clone();
+                    let menu_snapshot = snapshot.clone();
                     children.push(
                         h_flex()
                             .id("remote-crumb-ellipsis")
@@ -581,8 +753,16 @@ impl AppShell {
                                     })
                                     .on_click(move |event: &ClickEvent, window, cx| {
                                         let (x, _) = click_position(event);
-                                        let items = omitted.clone();
                                         view_menu.update(cx, |this, cx| {
+                                            if !menu_snapshot.is_current(
+                                                &this.active.remote.path,
+                                                &this.active.remote.home_dir,
+                                            ) {
+                                                return;
+                                            }
+                                            let items = menu_snapshot.crumbs
+                                                [..menu_snapshot.layout.start]
+                                                .to_vec();
                                             this.open_breadcrumb_overflow_menu(
                                                 items,
                                                 x - px(12.),
@@ -604,8 +784,8 @@ impl AppShell {
                             .into_any_element(),
                     );
                 }
-                let visible = &crumbs[layout.start..];
-                let total = crumbs.len();
+                let visible = &snapshot.crumbs[layout.start..];
+                let total = snapshot.crumbs.len();
                 for (offset, crumb) in visible.iter().enumerate() {
                     let index = layout.start + offset;
                     if offset > 0 || show_ellipsis {
@@ -829,22 +1009,20 @@ impl AppShell {
                 .value()
                 .is_empty();
             let search_active = !self.active.remote.filter.is_empty();
-            let show_keycap = search_keycap_visible(input_empty, search_active, reconnecting)
-                && search_keycap_fits(
-                    search_width,
-                    search_keycap_width(measure_text_width(
-                        window,
-                        &ui_font,
-                        SEARCH_KEYCAP_LABEL,
-                        font_px(SEARCH_KEYCAP_FONT_SIZE),
-                    )),
-                    measure_text_width(
-                        window,
-                        &ui_font,
-                        SEARCH_INPUT_PLACEHOLDER,
-                        font_px(SEARCH_INPUT_TEXT_SIZE),
-                    ),
-                );
+            let show_keycap = {
+                let mut cache = self.active.remote_ui.navigation_cache.borrow_mut();
+                cache.search_hint_visible(
+                    &ui_font,
+                    SearchHintState {
+                        search_width,
+                        input_empty,
+                        search_active,
+                        reconnecting,
+                        scale_factor,
+                    },
+                    |text, size| measure_text_width(window, &ui_font, text, size),
+                )
+            };
             let mut filter = h_flex()
                 .id("remote-filter-wrap")
                 .flex_shrink_0()
@@ -895,13 +1073,18 @@ impl AppShell {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui_kit::{Pixels, font, px};
+
     use super::{
-        NAV_GROUP_WIDTH, PATH_BAR_CHROME, PATH_BAR_HEIGHT, PATH_SUGGESTION_GAP,
-        PATH_SUGGESTION_MIN_WIDTH, SEARCH_INPUT_GAP, SEARCH_INPUT_PADDING_X,
+        BreadcrumbSnapshot, NAV_GROUP_WIDTH, NavigationCache, PATH_BAR_CHROME, PATH_BAR_HEIGHT,
+        PATH_SUGGESTION_GAP, PATH_SUGGESTION_MIN_WIDTH, SEARCH_INPUT_GAP, SEARCH_INPUT_PADDING_X,
         SEARCH_KEYCAP_FONT_SIZE, SEARCH_KEYCAP_LABEL, SEARCH_KEYCAP_LINE_HEIGHT, STAR_SLOT,
-        console_button_width, path_bar_content_width, path_suggestion_bounds, search_box_width,
-        search_input_chrome, search_keycap_fits, search_keycap_visible, search_keycap_width,
-        top_bar_metrics,
+        SearchHintState, TextStyle, console_button_width, path_bar_content_width,
+        path_suggestion_bounds, search_box_width, search_input_chrome, search_keycap_fits,
+        search_keycap_visible, search_keycap_width, top_bar_metrics,
     };
     use crate::ui::icons::IconSlot;
     use crate::ui::shell::titlebar::TAB_BAR_HEIGHT;
@@ -914,6 +1097,36 @@ mod tests {
             (actual - expected).abs() < 0.01,
             "expected {expected}, got {actual}"
         );
+    }
+
+    fn breadcrumb(
+        cache: &mut NavigationCache,
+        calls: &Cell<usize>,
+        path: &str,
+        home_dir: &str,
+        content_width: f32,
+        text: &TextStyle,
+    ) -> Rc<BreadcrumbSnapshot> {
+        cache.breadcrumb_snapshot(path, home_dir, content_width, text, |label| {
+            calls.set(calls.get() + 1);
+            label.chars().count() as f32 * 8.0
+        })
+    }
+
+    fn hint_state(
+        search_width: f32,
+        input_empty: bool,
+        search_active: bool,
+        reconnecting: bool,
+        scale_factor: f32,
+    ) -> SearchHintState {
+        SearchHintState {
+            search_width,
+            input_empty,
+            search_active,
+            reconnecting,
+            scale_factor,
+        }
     }
 
     fn expected_search_width(viewport_width: f32) -> f32 {
@@ -1113,6 +1326,186 @@ mod tests {
                 "suggestion starts inside the navigation row, below the path field"
             );
             assert!(x + suggestion_width <= width);
+        }
+    }
+
+    #[test]
+    fn breadcrumb_cache_reuses_and_invalidates() {
+        let mut cache = NavigationCache::default();
+        let calls = Cell::new(0);
+        let base_font = font("Segoe UI");
+        let base_style = TextStyle::new(&base_font, px(13.), 1.0);
+        let alt_size = TextStyle::new(&base_font, px(14.), 1.0);
+        let alt_family = TextStyle::new(&font("Microsoft YaHei UI"), px(13.), 1.0);
+        let alt_scale = TextStyle::new(&base_font, px(13.), 1.5);
+        let path = "/home/user/project/very-long-directory-name";
+        let home = "/home/user";
+
+        // A stable redraw reuses the single Rc snapshot: five more renders
+        // issue zero additional text measurement requests.
+        let first = breadcrumb(&mut cache, &calls, path, home, 140.0, &base_style);
+        let first_requests = calls.get();
+        assert!(first_requests > 0);
+        assert!(first.layout.ellipsis || first.layout.last_truncated);
+        assert!(first.is_current(path, home));
+        assert!(!first.is_current("/home/user/project/docs", home));
+        for _ in 0..5 {
+            let repeated = breadcrumb(&mut cache, &calls, path, home, 140.0, &base_style);
+            assert!(Rc::ptr_eq(&first, &repeated));
+        }
+        assert_eq!(calls.get(), first_requests);
+
+        let cases = [
+            (
+                "path",
+                "/home/user/project/docs",
+                home,
+                140.0,
+                &base_style,
+                "/home/user",
+            ),
+            (
+                "home",
+                "/home/other/project/very-long-directory-name",
+                "/home/other",
+                140.0,
+                &base_style,
+                "/home/other",
+            ),
+            ("width", path, home, 220.0, &base_style, "/home/user"),
+            ("font size", path, home, 140.0, &alt_size, "/home/user"),
+            ("font family", path, home, 140.0, &alt_family, "/home/user"),
+            ("scale", path, home, 140.0, &alt_scale, "/home/user"),
+        ];
+        let mut previous = first;
+        let mut measured = first_requests;
+        for (name, case_path, case_home, width, text, first_crumb) in cases {
+            let next = breadcrumb(&mut cache, &calls, case_path, case_home, width, text);
+            assert!(
+                !Rc::ptr_eq(&previous, &next),
+                "{name} must refresh snapshot"
+            );
+            assert_eq!(
+                next.crumbs.first().map(|crumb| crumb.path.as_str()),
+                Some(first_crumb),
+                "{name}"
+            );
+            assert_eq!(
+                next.crumbs.last().map(|crumb| crumb.path.as_str()),
+                Some(case_path),
+                "{name}"
+            );
+            let requests = calls.get();
+            assert!(requests > measured, "{name} must remeasure");
+            let repeated = breadcrumb(&mut cache, &calls, case_path, case_home, width, text);
+            assert!(Rc::ptr_eq(&next, &repeated), "{name}");
+            assert_eq!(calls.get(), requests, "{name}");
+            measured = requests;
+            previous = next;
+        }
+
+        // Entering path editing clears the snapshot; exiting recomputes once.
+        cache.clear_breadcrumbs();
+        let after_edit = breadcrumb(&mut cache, &calls, path, home, 140.0, &alt_scale);
+        assert!(!Rc::ptr_eq(&previous, &after_edit));
+        assert!(calls.get() > measured);
+    }
+
+    #[test]
+    fn search_hint_cache_reuses_widths_and_tracks_state_changes() {
+        let mut cache = NavigationCache::default();
+        let ui_font = font("Segoe UI");
+        let alt_font = font("Microsoft YaHei UI");
+        let calls = Cell::new(0);
+        let measure = |text: &str, _size: Pixels| {
+            calls.set(calls.get() + 1);
+            if text == SEARCH_KEYCAP_LABEL {
+                31.0
+            } else {
+                78.0
+            }
+        };
+        // Each row: name, font, state, expected visibility and added requests.
+        let idle = hint_state(210.0, true, false, false, 1.0);
+        let cases = [
+            ("visible", &ui_font, idle, true, 2),
+            ("repeat", &ui_font, idle, true, 0),
+            (
+                "narrow",
+                &ui_font,
+                hint_state(0.0, true, false, false, 1.0),
+                false,
+                0,
+            ),
+            (
+                "typed",
+                &ui_font,
+                hint_state(210.0, false, false, false, 1.0),
+                false,
+                0,
+            ),
+            (
+                "searching",
+                &ui_font,
+                hint_state(210.0, true, true, false, 1.0),
+                false,
+                0,
+            ),
+            (
+                "reconnecting",
+                &ui_font,
+                hint_state(210.0, true, false, true, 1.0),
+                false,
+                0,
+            ),
+            (
+                "typed/new font",
+                &alt_font,
+                hint_state(210.0, false, false, false, 1.0),
+                false,
+                0,
+            ),
+            ("idle again", &ui_font, idle, true, 0),
+            ("new font", &alt_font, idle, true, 2),
+            (
+                "new scale",
+                &alt_font,
+                hint_state(210.0, true, false, false, 1.25),
+                true,
+                2,
+            ),
+        ];
+        for (name, font, state, visible, delta) in cases {
+            let before = calls.get();
+            let actual = cache.search_hint_visible(font, state, measure);
+            assert_eq!(actual, visible, "{name}");
+            assert_eq!(calls.get() - before, delta, "{name}");
+        }
+    }
+
+    #[test]
+    fn console_width_cache_reuses_and_invalidates() {
+        let mut cache = NavigationCache::default();
+        let base_font = font("Segoe UI");
+        let calls = Cell::new(0);
+        let measure = || {
+            calls.set(calls.get() + 1);
+            39.0
+        };
+        let styles = [
+            TextStyle::new(&base_font, px(13.), 1.0),
+            TextStyle::new(&font("Microsoft YaHei UI"), px(13.), 1.0),
+            TextStyle::new(&base_font, px(14.), 1.0),
+            TextStyle::new(&base_font, px(13.), 1.5),
+        ];
+        let mut requests = 0;
+        for style in &styles {
+            requests += 1;
+            assert_eq!(cache.console_width(style, measure), 39.0);
+            assert_eq!(calls.get(), requests);
+            // A repeated render for the same style issues no additional request.
+            assert_eq!(cache.console_width(style, measure), 39.0);
+            assert_eq!(calls.get(), requests);
         }
     }
 }

@@ -366,7 +366,7 @@ impl AppShell {
         let session_path = "/home/user/project";
         self.active.remote.home_dir = "/home/user".to_string();
         self.active.remote.path = session_path.to_string();
-        self.active.remote.entries = entries;
+        self.active.remote.set_entries(entries);
         self.active.remote.loading = false;
         self.active.remote.load_error = None;
         self.active.remote.loaded_once = true;

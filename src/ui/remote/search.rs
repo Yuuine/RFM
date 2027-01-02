@@ -10,10 +10,12 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
 
-use gpui_kit::{FontWeight, HighlightStyle, SharedString, StyledText, rgb};
+use gpui_kit::{FontWeight, HighlightStyle, rgb};
 
 use crate::sftp::{FsError, RequestId, SearchHit, is_hidden, name_matches};
-use crate::ui::remote::files::{compare_entries_folder_then_name, format_size_bytes};
+use crate::ui::remote::files::{
+    compare_entries_folder_then_name, format_size_bytes, selected_file_totals,
+};
 use crate::ui::style::palette::{PRIMARY, PRIMARY_SOFT};
 
 /// Which portion of the current directory the search box covers.
@@ -474,18 +476,6 @@ pub fn match_highlight_style() -> HighlightStyle {
     }
 }
 
-/// `StyledText` with every case-insensitive occurrence of `query` in `text`
-/// highlighted. Plain text when nothing matches.
-pub fn highlighted_text(text: &str, query: &str) -> StyledText {
-    let styled = StyledText::new(SharedString::from(text.to_string()));
-    let ranges = find_match_ranges(text, query);
-    if ranges.is_empty() {
-        return styled;
-    }
-    let style = match_highlight_style();
-    styled.with_highlights(ranges.into_iter().map(move |range| (range, style)))
-}
-
 /// Live recursive-search progress text shown by the bottom status-bar pill:
 /// `匹配 N 个 （显示前 M 个） 已扫描 S 个项目`.
 pub fn progress_summary(search: &SearchState) -> String {
@@ -524,17 +514,8 @@ pub fn selected_summary(visible: &[SearchHit], selection: &BTreeSet<String>) -> 
     if count == 0 {
         return String::new();
     }
-    let selected: Vec<&SearchHit> = visible
-        .iter()
-        .filter(|hit| selection.contains(&hit.entry.path))
-        .collect();
-    let file_count = selected.iter().filter(|hit| hit.entry.is_file()).count();
+    let (file_count, bytes) = selected_file_totals(visible.iter().map(|hit| &hit.entry), selection);
     if file_count > 0 {
-        let bytes: u64 = selected
-            .iter()
-            .filter(|hit| hit.entry.is_file())
-            .filter_map(|hit| hit.entry.size)
-            .sum();
         format!("已选 {count} 项 ({})", format_size_bytes(bytes))
     } else {
         format!("已选 {count} 项")
@@ -928,5 +909,40 @@ mod tests {
         assert_eq!(SearchScope::Recursive.toggled(), SearchScope::CurrentDir);
         assert_eq!(hit_dir_label(""), "当前目录");
         assert_eq!(hit_dir_label("src/ui"), "src/ui");
+    }
+
+    #[test]
+    fn selected_summary_counts_only_regular_files_and_missing_paths() {
+        let visible = vec![
+            entry("dir", "", EntryKind::Directory, None),
+            entry("link", "", EntryKind::Symlink, Some(50)),
+            entry("empty", "", EntryKind::File, Some(0)),
+            entry("no-size", "", EntryKind::File, None),
+        ];
+        let mut selection = BTreeSet::new();
+        selection.insert("/root/dir".to_string());
+        selection.insert("/root/link".to_string());
+        selection.insert("/root/missing".to_string());
+        assert_eq!(selected_summary(&visible, &selection), "已选 3 项");
+
+        selection.insert("/root/empty".to_string());
+        selection.insert("/root/no-size".to_string());
+        assert_eq!(selected_summary(&visible, &selection), "已选 5 项 (0 B)");
+        assert_eq!(selected_summary(&visible, &BTreeSet::new()), "");
+    }
+
+    #[test]
+    fn selected_summary_counts_duplicate_hits_and_later_files() {
+        let visible = vec![
+            entry("dup.bin", "", EntryKind::File, Some(10)),
+            entry("dup.bin", "", EntryKind::File, Some(20)),
+            entry("tail.bin", "", EntryKind::File, Some(30)),
+        ];
+        let selection: BTreeSet<String> =
+            ["/root/dup.bin".to_string(), "/root/tail.bin".to_string()]
+                .into_iter()
+                .collect();
+        assert_eq!(selected_summary(&visible, &selection), "已选 2 项 (60 B)");
+        assert_eq!(selected_summary(&visible, &BTreeSet::new()), "");
     }
 }

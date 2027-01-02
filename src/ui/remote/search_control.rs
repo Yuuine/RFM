@@ -428,7 +428,7 @@ mod tests {
         search.scope = SearchScope::Recursive;
         let old_id = search.begin_scan("/root", "txt");
         let mut browser = test_browser("/other");
-        browser.entries = vec![test_entry("/other/keep.txt", "keep.txt")];
+        browser.set_entries(vec![test_entry("/other/keep.txt", "keep.txt")]);
         browser.rebuild_visible();
         browser.selection.insert("/other/keep.txt".to_string());
         browser.anchor = Some("/other/keep.txt".to_string());
@@ -458,10 +458,10 @@ mod tests {
         let mut search = SearchState::default();
         search.scope = SearchScope::Recursive;
         let mut browser = test_browser("/root");
-        browser.entries = vec![
+        browser.set_entries(vec![
             test_entry("/root/config", "config"),
             test_entry("/root/const.txt", "const.txt"),
-        ];
+        ]);
         browser.rebuild_visible();
         browser.filter = "co".to_string();
         browser.selection.insert("/root/config".to_string());

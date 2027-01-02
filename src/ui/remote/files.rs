@@ -162,7 +162,7 @@ pub struct RemoteBrowser {
     /// Forward history stack (most recent last).
     pub forward: Vec<String>,
     /// All entries of the current directory in server order.
-    pub entries: Vec<FsEntry>,
+    entries: Vec<FsEntry>,
     /// Entries after hidden/filter/sort, paired with display order.
     pub visible: Vec<FsEntry>,
     /// A normal listing request is pending.
@@ -206,6 +206,9 @@ pub struct RemoteBrowser {
     pub pending_select: Option<String>,
     /// Visible row index to scroll to after a pending selection was applied.
     pub reveal_index: Option<usize>,
+    /// Number of non-hidden entries in `entries`, maintained by every
+    /// mutation path for O(1) `visible_unfiltered_len` queries.
+    non_hidden_len: usize,
     next_request_id: RequestId,
 }
 
@@ -245,6 +248,7 @@ impl RemoteBrowser {
             deleted_count: 0,
             pending_select: None,
             reveal_index: None,
+            non_hidden_len: 0,
             next_request_id: 0,
         }
     }
@@ -333,8 +337,7 @@ impl RemoteBrowser {
 
     fn reset_for_navigation(&mut self, target: String) {
         self.path = target;
-        self.entries.clear();
-        self.visible.clear();
+        self.clear_entries();
         self.selection.clear();
         self.anchor = None;
         self.filter.clear();
@@ -421,6 +424,8 @@ impl RemoteBrowser {
         self.loading = false;
         self.load_error = None;
         self.loaded_once = true;
+        // Both branches below call rebuild_visible immediately, which also
+        // refreshes non_hidden_len, so only assign the list here.
         self.entries = entries;
         if pending.probe {
             let old = std::mem::replace(&mut self.path, path);
@@ -487,15 +492,22 @@ impl RemoteBrowser {
     /// then drops selected entries that are no longer visible.
     pub fn rebuild_visible(&mut self) {
         let needle = self.filter.trim().to_lowercase();
-        let mut visible: Vec<FsEntry> = self
-            .entries
-            .iter()
-            .filter(|entry| self.show_hidden || !is_hidden(&entry.name))
-            .filter(|entry| {
-                needle.is_empty() || entry.name.to_lowercase().contains(needle.as_str())
-            })
-            .cloned()
-            .collect();
+        let mut non_hidden_len = 0;
+        let mut visible = Vec::new();
+        for entry in &self.entries {
+            let hidden = is_hidden(&entry.name);
+            if !hidden {
+                non_hidden_len += 1;
+            }
+            if hidden && !self.show_hidden {
+                continue;
+            }
+            if !needle.is_empty() && !entry.name.to_lowercase().contains(needle.as_str()) {
+                continue;
+            }
+            visible.push(entry.clone());
+        }
+        self.non_hidden_len = non_hidden_len;
         sort_entries(&mut visible, self.sort);
         self.visible = visible;
         let visible_paths: BTreeSet<&str> = self.visible.iter().map(|e| e.path.as_str()).collect();
@@ -556,6 +568,29 @@ impl RemoteBrowser {
         self.column_widths
     }
 
+    /// All entries of the current directory in server order.
+    pub fn entries(&self) -> &[FsEntry] {
+        &self.entries
+    }
+
+    /// Replaces the current directory entries and refreshes the hidden-file
+    /// count; callers still rebuild `visible` for filtering and sorting.
+    pub fn set_entries(&mut self, entries: Vec<FsEntry>) {
+        self.non_hidden_len = entries
+            .iter()
+            .filter(|entry| !is_hidden(&entry.name))
+            .count();
+        self.entries = entries;
+    }
+
+    /// Clears the full entry list and visible rows, resetting the hidden-file
+    /// count. Selection and anchor cleanup stay with the caller.
+    pub fn clear_entries(&mut self) {
+        self.entries.clear();
+        self.visible.clear();
+        self.non_hidden_len = 0;
+    }
+
     /// Number of rows currently displayed (after filtering / hidden files).
     pub fn visible_len(&self) -> usize {
         self.visible.len()
@@ -572,10 +607,7 @@ impl RemoteBrowser {
         if self.show_hidden {
             self.total_len()
         } else {
-            self.entries
-                .iter()
-                .filter(|entry| !is_hidden(&entry.name))
-                .count()
+            self.non_hidden_len
         }
     }
 
@@ -665,21 +697,16 @@ impl RemoteBrowser {
 
     /// Sum of `size` for selected regular files (directories and links do
     /// not count, per US-208 AC2).
+    #[cfg(test)]
     pub fn selected_file_bytes(&self) -> u64 {
-        self.entries
-            .iter()
-            .filter(|entry| self.selection.contains(&entry.path) && entry.is_file())
-            .filter_map(|entry| entry.size)
-            .sum()
+        selected_file_totals(self.entries.iter(), &self.selection).1
     }
 
     /// Number of selected regular files (used to decide whether a size total
     /// is meaningful in the status bar).
+    #[cfg(test)]
     pub fn selected_file_count(&self) -> usize {
-        self.entries
-            .iter()
-            .filter(|entry| self.selection.contains(&entry.path) && entry.is_file())
-            .count()
+        selected_file_totals(self.entries.iter(), &self.selection).0
     }
 
     /// The single selected entry, if exactly one is selected.
@@ -766,7 +793,18 @@ impl RemoteBrowser {
     /// remaining rows are already sorted, so only the removed paths are
     /// filtered out (no full re-sort per deleted item in a large batch).
     pub fn remove_entry(&mut self, path: &str) {
-        self.entries.retain(|entry| entry.path != path);
+        let mut removed_non_hidden = 0usize;
+        self.entries.retain(|entry| {
+            if entry.path == path {
+                if !is_hidden(&entry.name) {
+                    removed_non_hidden += 1;
+                }
+                false
+            } else {
+                true
+            }
+        });
+        self.non_hidden_len = self.non_hidden_len.saturating_sub(removed_non_hidden);
         self.visible.retain(|entry| entry.path != path);
         self.deleting.remove(path);
         self.selection.remove(path);
@@ -1145,6 +1183,7 @@ pub fn format_entry_modified(entry: &FsEntry, offset_secs: i64) -> String {
 }
 
 /// Name text for a row: `name → target` for symlinks, plain name otherwise.
+#[cfg(test)]
 pub fn display_name(entry: &FsEntry) -> String {
     match (&entry.kind, &entry.symlink_target) {
         (EntryKind::Symlink, Some(target)) if !target.is_empty() => {
@@ -1154,6 +1193,29 @@ pub fn display_name(entry: &FsEntry) -> String {
     }
 }
 
+/// Counts selected regular files and sums their sizes in one pass. Repeated
+/// rows with the same path each contribute, matching the list rows shown.
+pub(crate) fn selected_file_totals<'a>(
+    entries: impl Iterator<Item = &'a FsEntry>,
+    selection: &BTreeSet<String>,
+) -> (usize, u64) {
+    if selection.is_empty() {
+        return (0, 0);
+    }
+    let mut file_count = 0usize;
+    let mut file_bytes = 0u64;
+    for entry in entries {
+        if !entry.is_file() || !selection.contains(&entry.path) {
+            continue;
+        }
+        file_count += 1;
+        if let Some(size) = entry.size {
+            file_bytes += size;
+        }
+    }
+    (file_count, file_bytes)
+}
+
 /// Status-bar selection summary: `已选 N 项 (<size>)` or `已选 N 项` when no
 /// regular files contribute a size.
 pub fn selection_summary(browser: &RemoteBrowser) -> String {
@@ -1161,8 +1223,8 @@ pub fn selection_summary(browser: &RemoteBrowser) -> String {
     if count == 0 {
         return String::new();
     }
-    let bytes = browser.selected_file_bytes();
-    if browser.selected_file_count() > 0 {
+    let (file_count, bytes) = selected_file_totals(browser.entries().iter(), &browser.selection);
+    if file_count > 0 {
         format!("已选 {count} 项 ({})", format_size_bytes(bytes))
     } else {
         format!("已选 {count} 项")
@@ -1263,7 +1325,7 @@ mod tests {
         assert!(b.loading);
         assert!(!b.loaded_once, "a fresh navigation is loading, not empty");
         assert!(b.load_error.is_none());
-        assert!(b.entries.is_empty());
+        assert!(b.entries().is_empty());
         assert!(matches!(
             b.on_listed(
                 id,
@@ -1549,6 +1611,169 @@ mod tests {
         );
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, vec!["dir_a", "dir_b", "a.txt", "b.txt"]);
+    }
+
+    #[test]
+    fn visible_unfiltered_len_tracks_filters_entries_and_mutations() {
+        let mut b = browser();
+        b.set_show_hidden(false);
+        listed(
+            &mut b,
+            vec![
+                entry("a.txt", EntryKind::File, Some(1), None),
+                entry(".hidden", EntryKind::File, Some(1), None),
+                entry("b.txt", EntryKind::File, Some(2), None),
+                entry(".env", EntryKind::File, Some(3), None),
+            ],
+        );
+        assert_eq!(b.visible_unfiltered_len(), 2);
+
+        b.set_filter("a");
+        assert_eq!(b.visible_len(), 1);
+        assert_eq!(b.visible_unfiltered_len(), 2);
+
+        // Recursive search updates only the filter text; the maintained
+        // hidden-filtered count stays valid without a rebuild.
+        b.set_filter_text("missing");
+        assert_eq!(b.filter, "missing");
+        assert_eq!(b.visible_len(), 1);
+        assert_eq!(b.visible_unfiltered_len(), 2);
+
+        b.set_filter_text("");
+        b.remove_entry("/data/.hidden");
+        assert_eq!(b.visible_unfiltered_len(), 2);
+        b.remove_entry("/data/a.txt");
+        assert_eq!(b.visible_unfiltered_len(), 1);
+        assert_eq!(b.visible_len(), 0);
+
+        b.add_created_file("/data/new.txt", "new.txt");
+        assert_eq!(b.visible_unfiltered_len(), 2);
+        assert_eq!(b.visible_len(), 2);
+
+        // The maintained count is independent of toggling hidden-file
+        // visibility directly.
+        b.show_hidden = true;
+        assert_eq!(b.visible_unfiltered_len(), 3);
+        b.show_hidden = false;
+        assert_eq!(b.visible_unfiltered_len(), 2);
+    }
+
+    #[test]
+    fn visible_unfiltered_len_tracks_same_length_replacements_and_clear_refill() {
+        let mut b = browser();
+        b.set_show_hidden(false);
+        b.set_entries(vec![
+            entry("visible.txt", EntryKind::File, Some(1), None),
+            entry(".hidden", EntryKind::File, Some(2), None),
+        ]);
+        assert_eq!(b.entries().len(), 2);
+        assert_eq!(b.visible_unfiltered_len(), 1);
+
+        // Same length, both hidden: hidden/non-hidden swap must update count.
+        b.set_entries(vec![
+            entry(".hidden-a", EntryKind::File, Some(1), None),
+            entry(".hidden-b", EntryKind::File, Some(2), None),
+        ]);
+        assert_eq!(b.visible_unfiltered_len(), 0);
+
+        // Same length, both non-hidden.
+        b.set_entries(vec![
+            entry("one.txt", EntryKind::File, Some(1), None),
+            entry("two.txt", EntryKind::File, Some(2), None),
+        ]);
+        assert_eq!(b.visible_unfiltered_len(), 2);
+        b.rebuild_visible();
+        assert_eq!(b.visible_len(), 2);
+
+        // Clear/refill keeps the count and visible rows in sync.
+        b.clear_entries();
+        assert_eq!(b.total_len(), 0);
+        assert_eq!(b.visible_len(), 0);
+        assert_eq!(b.visible_unfiltered_len(), 0);
+        b.set_entries(vec![
+            entry("again.txt", EntryKind::File, Some(3), None),
+            entry(".dot", EntryKind::File, Some(4), None),
+        ]);
+        b.rebuild_visible();
+        assert_eq!(b.visible_unfiltered_len(), 1);
+        assert_eq!(b.visible_len(), 1);
+    }
+
+    #[test]
+    fn rename_tracks_hidden_state_in_unfiltered_count() {
+        let mut b = browser();
+        b.set_show_hidden(false);
+        listed(
+            &mut b,
+            vec![
+                entry("visible.txt", EntryKind::File, Some(1), None),
+                entry(".hidden", EntryKind::File, Some(2), None),
+            ],
+        );
+        assert_eq!(b.visible_unfiltered_len(), 1);
+
+        b.apply_renamed("/data/visible.txt", "/data/.visible.txt");
+        assert_eq!(b.visible_unfiltered_len(), 0);
+        assert_eq!(b.visible_len(), 0);
+
+        b.apply_renamed("/data/.visible.txt", "/data/visible.txt");
+        assert_eq!(b.visible_unfiltered_len(), 1);
+        assert_eq!(b.visible_len(), 1);
+
+        b.apply_renamed("/data/.hidden", "/data/shown.txt");
+        assert_eq!(b.visible_unfiltered_len(), 2);
+        assert_eq!(b.visible_len(), 2);
+    }
+
+    #[test]
+    fn selection_summary_counts_only_regular_files_for_size() {
+        let mut b = browser();
+        listed(
+            &mut b,
+            vec![
+                entry("dir", EntryKind::Directory, None, None),
+                entry("link", EntryKind::Symlink, Some(99), None),
+                entry("empty", EntryKind::File, Some(0), None),
+                entry("unknown-size", EntryKind::File, None, None),
+            ],
+        );
+
+        b.selection.insert("/data/dir".to_string());
+        b.selection.insert("/data/link".to_string());
+        b.selection.insert("/data/missing".to_string());
+        assert_eq!(b.selected_file_count(), 0);
+        assert_eq!(b.selected_file_bytes(), 0);
+        assert_eq!(selection_summary(&b), "已选 3 项");
+
+        // Zero-byte and size-less regular files still count as files.
+        b.selection.insert("/data/empty".to_string());
+        b.selection.insert("/data/unknown-size".to_string());
+        assert_eq!(b.selected_file_count(), 2);
+        assert_eq!(b.selected_file_bytes(), 0);
+        assert_eq!(selection_summary(&b), "已选 5 项 (0 B)");
+
+        b.clear_selection();
+        assert_eq!(b.selected_file_count(), 0);
+        assert_eq!(b.selected_file_bytes(), 0);
+        assert_eq!(selection_summary(&b), "");
+    }
+
+    #[test]
+    fn selection_summary_counts_duplicate_rows_and_later_files() {
+        let mut b = browser();
+        listed(
+            &mut b,
+            vec![
+                entry("dup.bin", EntryKind::File, Some(10), None),
+                entry("dup.bin", EntryKind::File, Some(20), None),
+                entry("tail.bin", EntryKind::File, Some(30), None),
+            ],
+        );
+        b.selection.insert("/data/dup.bin".to_string());
+        b.selection.insert("/data/tail.bin".to_string());
+        assert_eq!(b.selected_file_count(), 3);
+        assert_eq!(b.selected_file_bytes(), 60);
+        assert_eq!(selection_summary(&b), "已选 2 项 (60 B)");
     }
 
     #[test]

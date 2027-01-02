@@ -69,6 +69,9 @@ use crate::ui::system::crash::CrashView;
 /// Engine event / toast expiry poll interval on the UI thread.
 const POLL_INTERVAL_MS: u64 = 25;
 
+/// Quiet period after the last window bounds change before saving geometry.
+const WINDOW_GEOMETRY_DEBOUNCE: Duration = Duration::from_millis(400);
+
 /// Window options for the single application window.
 ///
 /// Uses GPUI Kit's `TitleBar` (client-side decorations): the title bar owns
@@ -393,6 +396,36 @@ fn non_remote_drawer_shortcut(
     (ctrl_only && key.eq_ignore_ascii_case("j")).then_some(DrawerPage::Transfer)
 }
 
+/// Tail-edge deadline for persisting pending window geometry, checked by the
+/// existing foreground poll task.
+#[derive(Debug, Default)]
+struct WindowGeometryDebounce {
+    due: Option<Instant>,
+}
+
+impl WindowGeometryDebounce {
+    fn schedule(&mut self, now: Instant) {
+        self.due = Some(now + WINDOW_GEOMETRY_DEBOUNCE);
+    }
+
+    fn is_scheduled(&self) -> bool {
+        self.due.is_some()
+    }
+
+    fn take_if_due(&mut self, now: Instant) -> bool {
+        if self.due.is_some_and(|due| now >= due) {
+            self.due = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn cancel(&mut self) {
+        self.due = None;
+    }
+}
+
 /// Root view of the single application window.
 pub struct AppShell {
     pub(crate) store: ProfileStore,
@@ -462,8 +495,8 @@ pub struct AppShell {
     pub(crate) settings_show_whats_new_focus: FocusHandle,
     /// Latest observed window geometry waiting for the debounce timer.
     pub(crate) window_geometry_pending: Option<WindowGeometry>,
-    /// Debounce timer for persisting window geometry (replaced on each change).
-    window_geometry_task: Option<Task<()>>,
+    /// Tail-edge deadline for persisting the pending geometry.
+    window_geometry_debounce: WindowGeometryDebounce,
     /// Debounce timer for persisting the open tabs / active tab.
     pub(crate) tabs_save_task: Option<Task<()>>,
     /// Set when closing the last tab already cleared the saved tab state, so
@@ -508,14 +541,18 @@ impl AppShell {
         let root_focus = cx.focus_handle();
 
         // Engine and file-operation events (and toast expiry) are polled on a
-        // foreground timer; the UI thread never blocks on the network.
+        // foreground timer; the UI thread never blocks on the network. The same
+        // tick checks the window-geometry debounce deadline.
         let poll_task = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(POLL_INTERVAL_MS))
                     .await;
                 if this
-                    .update_in(cx, |this, window, cx| this.poll_engine(window, cx))
+                    .update_in(cx, |this, window, cx| {
+                        this.poll_window_geometry();
+                        this.poll_engine(window, cx)
+                    })
                     .is_err()
                 {
                     break;
@@ -733,7 +770,7 @@ impl AppShell {
             settings_show_permission_focus: cx.focus_handle().tab_stop(true),
             settings_show_whats_new_focus: cx.focus_handle().tab_stop(true),
             window_geometry_pending: None,
-            window_geometry_task: None,
+            window_geometry_debounce: WindowGeometryDebounce::default(),
             tabs_save_task: None,
             skip_tabs_flush_on_drop: false,
             _window_bounds_subscription: None,
@@ -826,9 +863,13 @@ impl AppShell {
     }
 
     /// Window bounds changed (move/resize/maximize): remember the latest
-    /// value and persist it after a short debounce so dragging does not write
-    /// on every frame.
-    pub(crate) fn on_window_bounds_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// exact value and persist it after a short trailing debounce (checked by
+    /// the foreground poll task) so dragging does not write on every frame.
+    pub(crate) fn on_window_bounds_changed(
+        &mut self,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
         if !self.settings.settings().remember_window_geometry {
             return;
         }
@@ -836,15 +877,18 @@ impl AppShell {
             return;
         };
         self.window_geometry_pending = Some(geometry);
-        self.window_geometry_task = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(400))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.flush_window_geometry();
-                cx.notify();
-            });
-        }));
+        self.window_geometry_debounce.schedule(Instant::now());
+    }
+
+    /// Saves pending geometry once the 400 ms tail deadline has elapsed.
+    /// Driven by the existing 25 ms foreground poll task; no-op when idle.
+    fn poll_window_geometry(&mut self) {
+        if !self.window_geometry_debounce.is_scheduled() {
+            return;
+        }
+        if self.window_geometry_debounce.take_if_due(Instant::now()) {
+            self.flush_window_geometry();
+        }
     }
 
     /// Writes the pending geometry to `settings.json` if it changed.
@@ -873,6 +917,7 @@ impl AppShell {
         if let Some(geometry) = Self::capture_window_geometry(window) {
             self.window_geometry_pending = Some(geometry);
         }
+        self.window_geometry_debounce.cancel();
         self.flush_window_geometry();
     }
 
@@ -888,8 +933,8 @@ impl AppShell {
         let remember = !self.settings.settings().remember_window_geometry;
         if !remember {
             self.window_geometry_pending = None;
-            self.window_geometry_task = None;
         }
+        self.window_geometry_debounce.cancel();
         let geometry = if remember {
             Self::capture_window_geometry(window)
         } else {
@@ -2189,8 +2234,7 @@ impl AppShell {
             AutomationScenario::RemoteEmpty => {
                 self.apply_connected_scenario(window, cx);
                 self.active.remote.path = "/home/user/empty".to_string();
-                self.active.remote.entries.clear();
-                self.active.remote.visible.clear();
+                self.active.remote.clear_entries();
                 self.active.remote.selection.clear();
                 self.active.remote.anchor = None;
                 self.active.remote.load_error = None;
@@ -2200,8 +2244,7 @@ impl AppShell {
             AutomationScenario::RemoteError => {
                 self.apply_connected_scenario(window, cx);
                 self.active.remote.path = "/root/private".to_string();
-                self.active.remote.entries.clear();
-                self.active.remote.visible.clear();
+                self.active.remote.clear_entries();
                 self.active.remote.selection.clear();
                 self.active.remote.anchor = None;
                 self.active.remote.load_error = Some(crate::sftp::FsError::new(
@@ -2407,7 +2450,7 @@ impl AppShell {
                     if self
                         .active
                         .remote
-                        .entries
+                        .entries()
                         .iter()
                         .any(|entry| entry.path == path)
                     {
@@ -2579,7 +2622,7 @@ impl AppShell {
                 let selected_path = format!("{BASE}/latest-release");
                 self.active.remote.home_dir = "/home/user".to_string();
                 self.active.remote.path = BASE.to_string();
-                self.active.remote.entries = vec![
+                self.active.remote.set_entries(vec![
                     file("README.md", 3_890, 0o100_644, 1_766_345_100),
                     file(
                         "archive-2026-12-31.tar.gz",
@@ -2604,7 +2647,7 @@ impl AppShell {
                         true,
                         1_766_390_320,
                     ),
-                ];
+                ]);
                 self.active.remote.filter.clear();
                 self.active.remote.selection.clear();
                 self.active.remote.selection.insert(selected_path.clone());
@@ -2670,7 +2713,7 @@ impl AppShell {
                 if let Some(entry) = self
                     .active
                     .remote
-                    .entries
+                    .entries()
                     .iter()
                     .find(|entry| entry.path == "/home/user/project/notes.md")
                     .cloned()
@@ -2901,10 +2944,18 @@ impl Drop for AppShell {
 
 #[cfg(test)]
 mod ui {
-    use super::{NonRemoteShortcutGuards, non_remote_drawer_shortcut};
+    use super::{
+        NonRemoteShortcutGuards, WINDOW_GEOMETRY_DEBOUNCE, WindowGeometryDebounce,
+        non_remote_drawer_shortcut,
+    };
     use crate::config::{DrawerPage, ProfileId};
     use crate::ui::shell::state::{PendingRemote, RemoteSession, Screen};
     use gpui_kit::Modifiers;
+    use std::time::{Duration, Instant};
+
+    fn ms(milliseconds: u64) -> Duration {
+        Duration::from_millis(milliseconds)
+    }
 
     fn ctrl() -> Modifiers {
         Modifiers {
@@ -3085,5 +3136,55 @@ mod ui {
                 );
             }
         }
+    }
+
+    #[test]
+    fn window_geometry_debounce_uses_latest_event_for_tail_and_reports_once() {
+        let start = Instant::now();
+        let mut debounce = WindowGeometryDebounce::default();
+        assert!(!debounce.is_scheduled());
+
+        for step in 0..=100 {
+            debounce.schedule(start + ms(step * 16));
+            assert!(debounce.is_scheduled());
+        }
+        let last_event = start + ms(100 * 16);
+        assert!(!debounce.take_if_due(start + WINDOW_GEOMETRY_DEBOUNCE));
+        assert!(!debounce.take_if_due(last_event + ms(399)));
+        assert!(debounce.take_if_due(last_event + WINDOW_GEOMETRY_DEBOUNCE));
+        assert!(!debounce.is_scheduled());
+        assert!(!debounce.take_if_due(last_event + ms(401)));
+    }
+
+    #[test]
+    fn window_geometry_debounce_resets_deadline_for_a_later_event() {
+        let start = Instant::now();
+        let mut debounce = WindowGeometryDebounce::default();
+
+        debounce.schedule(start);
+        debounce.schedule(start + ms(300));
+        assert!(!debounce.take_if_due(start + ms(699)));
+        assert!(debounce.take_if_due(start + ms(700)));
+        assert!(!debounce.take_if_due(start + ms(701)));
+
+        debounce.schedule(start + ms(1_000));
+        debounce.schedule(start + ms(1_400));
+        assert!(!debounce.take_if_due(start + ms(1_400)));
+        assert!(debounce.take_if_due(start + ms(1_800)));
+    }
+
+    #[test]
+    fn window_geometry_debounce_cancel_discards_deadline_and_allows_reschedule() {
+        let start = Instant::now();
+        let mut debounce = WindowGeometryDebounce::default();
+
+        debounce.schedule(start);
+        debounce.cancel();
+        assert!(!debounce.is_scheduled());
+        assert!(!debounce.take_if_due(start + ms(10_000)));
+
+        debounce.schedule(start + ms(20_000));
+        assert!(debounce.is_scheduled());
+        assert!(debounce.take_if_due(start + ms(20_400)));
     }
 }

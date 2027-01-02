@@ -6,14 +6,14 @@ use gpui_kit::*;
 
 use crate::app::AppShell;
 use crate::config::{ColumnWidths, PermissionFormat};
-use crate::sftp::{FsEntry, SearchHit};
+use crate::sftp::{EntryKind, FsEntry, SearchHit};
 use crate::ui::components::spinner;
 use crate::ui::icons::{IconSlot, UiIcon, entry_icon, icon as render_icon};
 use crate::ui::remote::files::{
-    Column, MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH, display_name, format_entry_mode,
-    format_entry_modified, format_entry_size,
+    Column, MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH, format_entry_mode, format_entry_modified,
+    format_entry_size,
 };
-use crate::ui::remote::search::{highlighted_text, hit_dir_label};
+use crate::ui::remote::search::{find_match_ranges, hit_dir_label, match_highlight_style};
 use crate::ui::style::font_scale::{current_scale, font_px};
 use crate::ui::style::palette::*;
 
@@ -183,6 +183,18 @@ fn rendered_column_width(widths: &ColumnWidths, column: Column) -> f32 {
     column.width(widths).max(MIN_RENDERED_COLUMN_WIDTH)
 }
 
+/// Rendered-floor widths for every file-table track, computed once per list
+/// render so row builders do not repeat per-column clamping.
+pub(super) fn rendered_column_widths(widths: &ColumnWidths) -> ColumnWidths {
+    ColumnWidths {
+        name: rendered_column_width(widths, Column::Name),
+        size: rendered_column_width(widths, Column::Size),
+        modified: rendered_column_width(widths, Column::Modified),
+        permission: rendered_column_width(widths, Column::Permission),
+        kind: rendered_column_width(widths, Column::Kind),
+    }
+}
+
 fn shrink_columns_toward_floors(
     values: &mut [f32; 4],
     floors: [f32; 4],
@@ -306,7 +318,11 @@ fn fitted_column_widths_at_scale(
 /// Large font levels raise the readable minimums; extreme custom widths are
 /// capped and, when the list narrows for the details panel, fitted so the
 /// name/location columns keep a readable reserve. Stored widths are untouched.
-fn search_column_widths(widths: ColumnWidths, scale: f32, available_width: f32) -> (f32, f32) {
+pub(super) fn search_column_widths(
+    widths: ColumnWidths,
+    scale: f32,
+    available_width: f32,
+) -> (f32, f32) {
     let growth = font_growth(scale);
     let mut modified = preferred_column_width(Column::Modified, widths.modified, growth)
         .clamp(MIN_RENDERED_COLUMN_WIDTH, SEARCH_MODIFIED_MAX_WIDTH);
@@ -702,11 +718,56 @@ pub(super) struct InlineRowEdit {
     pub(super) error: bool,
 }
 
+/// Row-invariant layout metrics shared by every visible file/search row in a
+/// list render. Computed once per list instead of once per row.
+#[derive(Clone, Copy)]
+pub(super) struct RowMetrics {
+    icon_size: f32,
+    icon_gap: f32,
+    body_size: Pixels,
+    meta_size: Pixels,
+    inline_body_size: Pixels,
+}
+
+impl RowMetrics {
+    pub(super) fn current() -> Self {
+        let visual = crate::theme::visual();
+        Self {
+            icon_size: visual.file_icon_size,
+            icon_gap: visual.file_gap,
+            body_size: font_px(visual.body_size),
+            meta_size: font_px(visual.meta_size),
+            inline_body_size: font_px(visual.body_size - 0.5),
+        }
+    }
+}
+
+fn display_name_shared(entry: &FsEntry) -> SharedString {
+    match (&entry.kind, &entry.symlink_target) {
+        (EntryKind::Symlink, Some(target)) if !target.is_empty() => {
+            format!("{} → {}", entry.name, target).into()
+        }
+        _ => entry.name.as_str().into(),
+    }
+}
+
+fn highlighted_shared(text: SharedString, query: &str) -> StyledText {
+    if query.trim().is_empty() {
+        return StyledText::new(text);
+    }
+    let ranges = find_match_ranges(text.as_str(), query);
+    if ranges.is_empty() {
+        return StyledText::new(text);
+    }
+    let style = match_highlight_style();
+    StyledText::new(text).with_highlights(ranges.into_iter().map(move |range| (range, style)))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_file_row(
-    view: Entity<AppShell>,
+    view: &Entity<AppShell>,
     index: usize,
-    entry: FsEntry,
+    entry: &FsEntry,
     selected: bool,
     deleting: bool,
     editing: Option<InlineRowEdit>,
@@ -714,28 +775,31 @@ pub(super) fn build_file_row(
     widths: ColumnWidths,
     show_permission: bool,
     permission_format: PermissionFormat,
-    mono: SharedString,
+    mono: &SharedString,
     offset: i64,
-    query: SharedString,
+    query: &str,
     scrollbar_visible: bool,
+    metrics: RowMetrics,
 ) -> AnyElement {
-    let visual = crate::theme::visual();
-    let icon_size = visual.file_icon_size;
-    let icon_gap = visual.file_gap;
-    let body_size = font_px(visual.body_size);
-    let meta_size = font_px(visual.meta_size);
+    let RowMetrics {
+        icon_size,
+        icon_gap,
+        body_size,
+        meta_size,
+        inline_body_size,
+    } = metrics;
     let view_down = view.clone();
     let view_click = view.clone();
     let view_right = view.clone();
     let mut row = h_flex()
-        .id(format!("file-row-{index}"))
+        .id(("file-row", index))
         .w_full()
         .h(px(row_height))
         .pl(px(ROW_INSET))
         .pr(px(row_right_inset(scrollbar_visible)))
         .items_center();
     let mut inner = h_flex()
-        .id(format!("file-row-inner-{index}"))
+        .id(("file-row-inner", index))
         .w_full()
         .h(px(row_surface_height(row_height)))
         .items_center()
@@ -783,25 +847,19 @@ pub(super) fn build_file_row(
         });
 
     // ---- name column ------------------------------------------------------
-    let name_width = rendered_column_width(&widths, Column::Name);
-    let (inline_padding_x, inline_input_width) = inline_editor_layout(name_width);
-    let name_padding_x = if editing.is_some() {
-        inline_padding_x
-    } else {
-        ROW_CELL_PADDING_X
-    };
+    let name_width = widths.name;
     let mut name_cell = h_flex()
-        .id(format!("file-name-{index}"))
+        .id(("file-name", index))
         .w(px(name_width))
         .h_full()
         .flex_shrink_0()
         .items_center()
         .gap(px(icon_gap))
-        .pl(px(name_padding_x))
-        .pr(px(name_padding_x))
         .min_w_0()
         .overflow_hidden();
     if let Some(edit) = editing {
+        let (inline_padding_x, inline_input_width) = inline_editor_layout(name_width);
+        name_cell = name_cell.pl(px(inline_padding_x)).pr(px(inline_padding_x));
         let view_esc = view.clone();
         let input = Input::new(&edit.input)
             .id("remote-inline-input")
@@ -810,7 +868,7 @@ pub(super) fn build_file_row(
             .bg(rgb(WHITE))
             .border_color(rgb(if edit.error { DANGER } else { PRIMARY }))
             .text_color(rgb(ROW_NAME_TEXT))
-            .text_size(font_px(visual.body_size - 0.5))
+            .text_size(inline_body_size)
             .line_height(px(22.))
             .disabled(edit.pending);
         let input = Styled::h(input, px(INLINE_INPUT_HEIGHT));
@@ -829,8 +887,11 @@ pub(super) fn build_file_row(
                 .child(input),
         );
     } else {
+        name_cell = name_cell
+            .pl(px(ROW_CELL_PADDING_X))
+            .pr(px(ROW_CELL_PADDING_X));
         let icon_el = entry_icon(entry.kind, &entry.name, icon_size).into_any_element();
-        let display = display_name(&entry);
+        let display = display_name_shared(entry);
         let name_tooltip = display.clone();
         name_cell = name_cell.child(icon_el).child(
             div()
@@ -851,30 +912,26 @@ pub(super) fn build_file_row(
                 }))
                 .whitespace_nowrap()
                 .truncate()
-                .child(highlighted_text(&display, &query)),
+                .child(highlighted_shared(display, query)),
         );
         if deleting {
-            name_cell = name_cell.child(spinner(
-                format!("spinner-deleting-{index}"),
-                12.,
-                rgb(PRIMARY),
-            ));
+            name_cell = name_cell.child(spinner(("spinner-deleting", index), 12., rgb(PRIMARY)));
         }
         name_cell = name_cell
             .tooltip(move |window, cx| Tooltip::new(name_tooltip.clone()).build(window, cx));
     }
     inner = inner.child(name_cell);
 
-    let size_text = format_entry_size(&entry);
-    let modified_text = format_entry_modified(&entry, offset);
+    let size_text: SharedString = format_entry_size(entry).into();
+    let modified_text: SharedString = format_entry_modified(entry, offset).into();
     let kind_text = crate::ui::icons::entry_type_label(entry.kind, &entry.name);
 
     // ---- size -------------------------------------------------------------
-    let size_width = rendered_column_width(&widths, Column::Size);
+    let size_width = widths.size;
     let size_tooltip = size_text.clone();
     inner = inner.child(
         h_flex()
-            .id(format!("file-size-{index}"))
+            .id(("file-size", index))
             .w(px(size_width))
             .h_full()
             .flex_shrink_0()
@@ -900,11 +957,11 @@ pub(super) fn build_file_row(
             .tooltip(move |window, cx| Tooltip::new(size_tooltip.clone()).build(window, cx)),
     );
     // ---- modified ---------------------------------------------------------
-    let modified_width = rendered_column_width(&widths, Column::Modified);
+    let modified_width = widths.modified;
     let modified_tooltip = modified_text.clone();
     inner = inner.child(
         h_flex()
-            .id(format!("file-modified-{index}"))
+            .id(("file-modified", index))
             .w(px(modified_width))
             .h_full()
             .flex_shrink_0()
@@ -929,12 +986,12 @@ pub(super) fn build_file_row(
     );
     // ---- permissions ------------------------------------------------------
     if show_permission {
-        let permission_text = format_entry_mode(&entry, permission_format);
-        let permission_width = rendered_column_width(&widths, Column::Permission);
+        let permission_text: SharedString = format_entry_mode(entry, permission_format).into();
+        let permission_width = widths.permission;
         let permission_tooltip = permission_text.clone();
         inner = inner.child(
             h_flex()
-                .id(format!("file-permission-{index}"))
+                .id(("file-permission", index))
                 .w(px(permission_width))
                 .h_full()
                 .flex_shrink_0()
@@ -962,11 +1019,10 @@ pub(super) fn build_file_row(
         );
     }
     // ---- type -------------------------------------------------------------
-    let kind_width = rendered_column_width(&widths, Column::Kind);
-    let kind_tooltip = kind_text.to_string();
+    let kind_width = widths.kind;
     inner = inner.child(
         h_flex()
-            .id(format!("file-kind-{index}"))
+            .id(("file-kind", index))
             .w(px(kind_width))
             .h_full()
             .flex_shrink_0()
@@ -987,7 +1043,7 @@ pub(super) fn build_file_row(
                     .whitespace_nowrap()
                     .child(kind_text),
             )
-            .tooltip(move |window, cx| Tooltip::new(kind_tooltip.clone()).build(window, cx)),
+            .tooltip(move |window, cx| Tooltip::new(kind_text).build(window, cx)),
     );
 
     row = row.child(inner);
@@ -996,41 +1052,40 @@ pub(super) fn build_file_row(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_search_row(
-    view: Entity<AppShell>,
+    view: &Entity<AppShell>,
     index: usize,
-    hit: SearchHit,
+    hit: &SearchHit,
     selected: bool,
     deleting: bool,
     row_height: f32,
-    widths: ColumnWidths,
-    available_width: f32,
+    fixed_widths: (f32, f32),
     offset: i64,
-    query: SharedString,
+    query: &str,
     scrollbar_visible: bool,
+    metrics: RowMetrics,
 ) -> AnyElement {
-    let visual = crate::theme::visual();
-    let icon_size = visual.file_icon_size;
-    let icon_gap = visual.file_gap;
-    let body_size = font_px(visual.body_size);
-    let meta_size = font_px(visual.meta_size);
-    let (modified_width, size_width) =
-        search_column_widths(widths, current_scale(), available_width);
-    let SearchHit {
-        entry,
-        relative_dir,
-    } = hit;
+    let RowMetrics {
+        icon_size,
+        icon_gap,
+        body_size,
+        meta_size,
+        ..
+    } = metrics;
+    let (modified_width, size_width) = fixed_widths;
+    let entry = &hit.entry;
+    let relative_dir = &hit.relative_dir;
     let view_down = view.clone();
     let view_click = view.clone();
     let view_right = view.clone();
     let mut row = h_flex()
-        .id(format!("search-row-{index}"))
+        .id(("search-row", index))
         .w_full()
         .h(px(row_height))
         .pl(px(ROW_INSET))
         .pr(px(row_right_inset(scrollbar_visible)))
         .items_center();
     let mut inner = h_flex()
-        .id(format!("search-row-inner-{index}"))
+        .id(("search-row-inner", index))
         .w_full()
         .h(px(row_surface_height(row_height)))
         .items_center()
@@ -1085,16 +1140,16 @@ pub(super) fn build_search_row(
 
     // ---- name -------------------------------------------------------------
     let icon_el = entry_icon(entry.kind, &entry.name, icon_size).into_any_element();
-    let display = display_name(&entry);
-    let dir_label = hit_dir_label(&relative_dir);
-    let tooltip_path = entry.path.clone();
-    let location_tooltip = entry.path.clone();
-    let modified_text = format_entry_modified(&entry, offset);
+    let display = display_name_shared(entry);
+    let dir_label = hit_dir_label(relative_dir);
+    let location_tooltip: SharedString = entry.path.as_str().into();
+    let name_tooltip = location_tooltip.clone();
+    let modified_text: SharedString = format_entry_modified(entry, offset).into();
     let modified_tooltip = modified_text.clone();
-    let size_text = format_entry_size(&entry);
+    let size_text: SharedString = format_entry_size(entry).into();
     let size_tooltip = size_text.clone();
     let mut name_cell = h_flex()
-        .id(format!("search-name-{index}"))
+        .id(("search-name", index))
         .flex_1()
         .min_w_0()
         .h_full()
@@ -1103,7 +1158,7 @@ pub(super) fn build_search_row(
         .overflow_hidden()
         .pl(px(ROW_CELL_PADDING_X))
         .pr(px(ROW_CELL_PADDING_X))
-        .tooltip(move |window, cx| Tooltip::new(tooltip_path.clone()).build(window, cx))
+        .tooltip(move |window, cx| Tooltip::new(name_tooltip.clone()).build(window, cx))
         .child(icon_el)
         .child(
             div()
@@ -1124,11 +1179,11 @@ pub(super) fn build_search_row(
                 }))
                 .whitespace_nowrap()
                 .truncate()
-                .child(highlighted_text(&display, &query)),
+                .child(highlighted_shared(display, query)),
         );
     if deleting {
         name_cell = name_cell.child(spinner(
-            format!("spinner-deleting-search-{index}"),
+            ("spinner-deleting-search", index),
             12.,
             rgb(PRIMARY),
         ));
@@ -1138,7 +1193,7 @@ pub(super) fn build_search_row(
     // ---- location ---------------------------------------------------------
     inner = inner.child(
         h_flex()
-            .id(format!("search-location-{index}"))
+            .id(("search-location", index))
             .flex_1()
             .min_w_0()
             .h_full()
@@ -1163,7 +1218,7 @@ pub(super) fn build_search_row(
     // ---- modified ---------------------------------------------------------
     inner = inner.child(
         h_flex()
-            .id(format!("search-modified-{index}"))
+            .id(("search-modified", index))
             .w(px(modified_width))
             .h_full()
             .flex_shrink_0()
@@ -1189,7 +1244,7 @@ pub(super) fn build_search_row(
     // ---- size -------------------------------------------------------------
     inner = inner.child(
         h_flex()
-            .id(format!("search-size-{index}"))
+            .id(("search-size", index))
             .w(px(size_width))
             .h_full()
             .flex_shrink_0()
@@ -1227,18 +1282,20 @@ mod tests {
         INLINE_EDIT_PADDING_X_COMPACT, MIN_RENDERED_COLUMN_WIDTH, PROTECTED_NAME_MIN_WIDTH,
         ROW_AUX_TEXT, ROW_CELL_PADDING_X, ROW_HOVER_BG, ROW_NAME_TEXT, ROW_SELECTED_BG,
         ROW_SELECTED_HOVER_BG, ROW_SELECTED_NAME_TEXT, ROW_SELECTED_SIZE_TEXT, ROW_SELECTED_TEXT,
-        ROW_SELECTION_RADIUS, ROW_SIZE_PADDING_RIGHT, ROW_SURFACE_BORDER,
+        ROW_SELECTION_RADIUS, ROW_SIZE_PADDING_RIGHT, ROW_SURFACE_BORDER, RowMetrics,
         SEARCH_FLEX_COLUMN_MIN_WIDTH, SEARCH_MODIFIED_MAX_WIDTH, SEARCH_SIZE_MAX_WIDTH,
-        dragged_column_stored_width, file_table_content_width, fitted_column_widths,
-        fitted_column_widths_at_scale, inline_editor_layout, rendered_column_width,
-        row_surface_height, search_column_widths,
+        display_name_shared, dragged_column_stored_width, file_table_content_width,
+        fitted_column_widths, fitted_column_widths_at_scale, inline_editor_layout,
+        rendered_column_width, rendered_column_widths, row_surface_height, search_column_widths,
     };
     use crate::config::{
         ColumnWidths, DEFAULT_DETAILS_WIDTH, ListDensity, MAX_DETAILS_WIDTH, MIN_DETAILS_WIDTH,
     };
+    use crate::sftp::{EntryKind, FsEntry};
     use crate::theme::visual;
-    use crate::ui::remote::files::{Column, MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH};
+    use crate::ui::remote::files::{Column, MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH, display_name};
     use crate::ui::style::palette::SELECTED_ROW_BORDER;
+    use gpui_kit::ElementId;
 
     const STANDARD_ROWS: [f32; 3] = [30.0, 35.0, 42.0];
 
@@ -1754,8 +1811,101 @@ mod tests {
     }
 
     #[test]
+    fn rendered_column_widths_apply_each_track_floor_once() {
+        let stored = ColumnWidths {
+            name: 0.0,
+            size: 10.0,
+            modified: 24.0,
+            permission: -5.0,
+            kind: 30.0,
+        };
+        let rendered = rendered_column_widths(&stored);
+        assert_eq!(
+            rendered,
+            ColumnWidths {
+                name: MIN_RENDERED_COLUMN_WIDTH,
+                size: MIN_RENDERED_COLUMN_WIDTH,
+                modified: 24.0,
+                permission: MIN_RENDERED_COLUMN_WIDTH,
+                kind: 30.0,
+            }
+        );
+        for (column, width) in [
+            (Column::Name, rendered.name),
+            (Column::Size, rendered.size),
+            (Column::Modified, rendered.modified),
+            (Column::Permission, rendered.permission),
+            (Column::Kind, rendered.kind),
+        ] {
+            assert_eq!(width, rendered_column_width(&stored, column));
+        }
+    }
+
+    #[test]
+    fn shared_display_names_match_display_name_for_files_and_symlinks() {
+        let plain = FsEntry {
+            name: "report.txt".to_string(),
+            path: "/root/report.txt".to_string(),
+            kind: EntryKind::File,
+            size: Some(12),
+            modified: None,
+            mode: None,
+            symlink_target: None,
+            symlink_resolved: None,
+            symlink_is_dir: false,
+        };
+        assert_eq!(display_name_shared(&plain).as_str(), "report.txt");
+        assert_eq!(
+            display_name_shared(&plain).as_str(),
+            display_name(&plain).as_str()
+        );
+
+        let mut linked = plain.clone();
+        linked.kind = EntryKind::Symlink;
+        linked.symlink_target = Some("target.txt".to_string());
+        assert_eq!(
+            display_name_shared(&linked).as_str(),
+            "report.txt → target.txt"
+        );
+        assert_eq!(
+            display_name_shared(&linked).as_str(),
+            display_name(&linked).as_str()
+        );
+
+        linked.symlink_target = Some(String::new());
+        assert_eq!(
+            display_name_shared(&linked).as_str(),
+            display_name(&linked).as_str()
+        );
+        linked.symlink_target = None;
+        assert_eq!(
+            display_name_shared(&linked).as_str(),
+            display_name(&linked).as_str()
+        );
+    }
+
+    #[test]
+    fn tuple_row_ids_keep_named_integer_text() {
+        assert_eq!(
+            ElementId::from(("file-row", 7usize)).to_string(),
+            "file-row-7"
+        );
+        assert_eq!(
+            ElementId::from(("search-size", 12usize)).to_string(),
+            "search-size-12"
+        );
+        assert_eq!(
+            ElementId::from(("spinner-deleting-search", 3usize)).to_string(),
+            "spinner-deleting-search-3"
+        );
+    }
+
+    #[test]
     fn web_table_spec_tokens_and_density_heights_match() {
         let tokens = visual();
+        let metrics = RowMetrics::current();
+        assert_eq!(metrics.icon_size, tokens.file_icon_size);
+        assert_eq!(metrics.icon_gap, tokens.file_gap);
         assert_eq!(tokens.file_icon_size, 20.0);
         assert_eq!(tokens.file_gap, 10.0);
         assert_eq!(tokens.body_size, 14.0);

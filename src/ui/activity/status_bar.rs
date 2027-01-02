@@ -5,7 +5,7 @@ use gpui_kit::component::h_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::transfer::{has_active_transfer, total_transfer_speed, transfer_summary};
+use super::transfer::summarize_transfer_status;
 use crate::app::AppShell;
 use crate::config::DrawerPage;
 use crate::ssh::ConnectionState;
@@ -326,25 +326,17 @@ impl AppShell {
             }
         }
 
-        let tasks = self.active.transfer_snapshot.tasks.clone();
-        let has_active = !tasks.is_empty() && has_active_transfer(&tasks);
-        let unfinished = tasks
-            .iter()
-            .filter(|task| !task.status.is_finished())
-            .count();
-        let transfer_badge = (unfinished > 0).then_some(unfinished);
-        let speed = if has_active {
-            total_transfer_speed(&tasks)
-        } else {
-            0.0
-        };
+        let stats = summarize_transfer_status(&self.active.transfer_snapshot.tasks);
+        let has_active = stats.has_active;
+        let transfer_badge = (stats.unfinished > 0).then_some(stats.unfinished);
+        let speed = if has_active { stats.speed_bps } else { 0.0 };
         let speed_positive = speed > 0.0;
         let speed_text = if speed_positive {
             crate::transfer::format_speed(speed)
         } else {
             "—".to_string()
         };
-        let summary = transfer_summary(&tasks);
+        let summary = stats.summary;
         let speed_slot_w = speed_slot_width(&speed_text, scale);
         let summary_slot_w = summary
             .as_ref()

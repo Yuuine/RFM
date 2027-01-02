@@ -212,11 +212,15 @@ impl AppShell {
         let resize_view_up_out = view.clone();
         let height = self.effective_drawer_height(viewport_height);
         let panel_height = height + DRAWER_HEADER_HEIGHT;
-        let tasks = self.active.transfer_snapshot.tasks.clone();
         let scale = current_scale();
 
         let mut actions = if page == DrawerPage::Transfer {
-            let has_finished = tasks.iter().any(|t| t.status.is_finished());
+            let has_finished = self
+                .active
+                .transfer_snapshot
+                .tasks
+                .iter()
+                .any(|t| t.status.is_finished());
             let clear_view = view.clone();
             h_flex()
                 .items_center()
