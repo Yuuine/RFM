@@ -1,5 +1,6 @@
 //! Tab keyboard shortcuts and the guards that keep overlays in control.
 
+use gpui_kit::component::input::InputState;
 use gpui_kit::*;
 
 use crate::app::AppShell;
@@ -30,7 +31,32 @@ pub(crate) fn shortcut_index(len: usize, digit: u8) -> Option<usize> {
     }
 }
 
-/// Layers that must keep Ctrl+T/W, Ctrl+Tab and Ctrl+1…9 for themselves:
+/// Exact Ctrl+, accelerator for the settings gear. Windows GPUI maps
+/// `VK_OEM_COMMA` to the key `","`; auto-repeat and extra modifiers are
+/// ignored so only the precise chord opens settings.
+fn settings_shortcut_key(modifiers: &Modifiers, key: &str, is_held: bool) -> bool {
+    !is_held
+        && key == ","
+        && modifiers.control
+        && !modifiers.alt
+        && !modifiers.shift
+        && !modifiers.platform
+        && !modifiers.function
+}
+
+/// Pure routing for Ctrl+,: the exact chord must also be free of open
+/// Tab-shortcut guards and focused text inputs.
+fn settings_shortcut_allowed(
+    modifiers: &Modifiers,
+    key: &str,
+    is_held: bool,
+    tab_shortcuts_blocked: bool,
+    text_input_focused: bool,
+) -> bool {
+    settings_shortcut_key(modifiers, key, is_held) && !tab_shortcuts_blocked && !text_input_focused
+}
+
+/// Layers that must keep Ctrl+T/W, Ctrl+Tab, Ctrl+1…9 and Ctrl+, for themselves:
 /// popup menus, modal confirmations, the font picker, the close guard,
 /// transfer conflicts, native file dialogs and inline edits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -81,9 +107,9 @@ impl AppShell {
         }
     }
 
-    /// Global tab shortcuts (Ctrl+T, Ctrl+W, Ctrl+Tab / Ctrl+Shift+Tab,
-    /// Ctrl+1…8, Ctrl+9). Returns `true` when handled. Modal layers and
-    /// inline edits take precedence and suppress them.
+    /// Global shortcuts (Ctrl+T, Ctrl+W, Ctrl+Tab / Ctrl+Shift+Tab,
+    /// Ctrl+1…8, Ctrl+9 and Ctrl+,). Returns `true` when handled. Modal
+    /// layers, inline edits and focused text inputs take precedence.
     pub(crate) fn on_tab_shortcut(
         &mut self,
         event: &KeyDownEvent,
@@ -91,10 +117,23 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) -> bool {
         let m = event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        if key == "," {
+            let handled = settings_shortcut_allowed(
+                &m,
+                key,
+                event.is_held,
+                self.tab_shortcuts_blocked(),
+                self.text_input_focused(window, cx),
+            );
+            if handled {
+                self.open_settings_from_gear(window, cx);
+            }
+            return handled;
+        }
         if !m.control || m.alt || m.platform {
             return false;
         }
-        let key = event.keystroke.key.as_str();
         let is_tab_key = matches!(
             key,
             "t" | "w" | "tab" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
@@ -150,11 +189,32 @@ impl AppShell {
         }
         .any_open()
     }
+
+    /// Focused search, path or inline text inputs keep Ctrl+, for themselves.
+    fn text_input_focused(&self, window: &Window, cx: &App) -> bool {
+        let is_focused =
+            |input: &Entity<InputState>| input.read(cx).focus_handle(cx).is_focused(window);
+        if is_focused(&self.active.remote_ui.filter_input)
+            || is_focused(&self.active.remote_ui.path_input)
+        {
+            return true;
+        }
+        self.active
+            .remote_ui
+            .inline_input
+            .as_ref()
+            .is_some_and(is_focused)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{TabShortcutGuards, cycle_index, shortcut_index};
+    use gpui_kit::Modifiers;
+
+    use super::{
+        TabShortcutGuards, cycle_index, settings_shortcut_allowed, settings_shortcut_key,
+        shortcut_index,
+    };
 
     #[test]
     fn cycling_wraps_in_both_directions() {
@@ -172,6 +232,54 @@ mod tests {
         assert_eq!(shortcut_index(5, 9), Some(4));
         assert_eq!(shortcut_index(0, 9), None);
         assert_eq!(shortcut_index(5, 0), None);
+    }
+
+    #[test]
+    fn ctrl_comma_is_exact_and_ignores_auto_repeat() {
+        let ctrl = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+        assert!(settings_shortcut_key(&ctrl, ",", false));
+        assert!(!settings_shortcut_key(&ctrl, ",", true));
+        for key in [".", "comma", "j", ""] {
+            assert!(!settings_shortcut_key(&ctrl, key, false), "Ctrl+{key}");
+        }
+        let blocked_modifiers = [
+            Modifiers::default(),
+            Modifiers { alt: true, ..ctrl },
+            Modifiers {
+                shift: true,
+                ..ctrl
+            },
+            Modifiers {
+                platform: true,
+                ..ctrl
+            },
+            Modifiers {
+                function: true,
+                ..ctrl
+            },
+        ];
+        for modifiers in blocked_modifiers {
+            assert!(
+                !settings_shortcut_key(&modifiers, ",", false),
+                "{modifiers:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ctrl_comma_yields_to_tab_guards_and_text_input_focus() {
+        let ctrl = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+        assert!(settings_shortcut_allowed(&ctrl, ",", false, false, false));
+        assert!(!settings_shortcut_allowed(&ctrl, ",", true, false, false));
+        assert!(!settings_shortcut_allowed(&ctrl, ",", false, true, false));
+        assert!(!settings_shortcut_allowed(&ctrl, ",", false, false, true));
+        assert!(!settings_shortcut_allowed(&ctrl, ".", false, false, false));
     }
 
     #[test]
@@ -232,7 +340,7 @@ mod tests {
         }
         assert!(
             !TabShortcutGuards::default().any_open(),
-            "ordinary tabs keep Ctrl+T/W, Ctrl+Tab and Ctrl+1..9"
+            "ordinary tabs keep Ctrl+T/W, Ctrl+Tab, Ctrl+1..9 and Ctrl+,"
         );
     }
 }

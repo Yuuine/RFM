@@ -39,7 +39,7 @@ pub use settings::{
     MAX_SAVED_TABS, MAX_WINDOW_SIZE, MIN_DETAILS_WIDTH, MIN_DRAWER_HEIGHT, MIN_FONT_LEVEL,
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, PermissionFormat, PinnedRemotePath,
     SETTINGS_FORMAT_VERSION, SavedTab, SavedTabs, Settings, SettingsError, SettingsStore,
-    SortColumn, SortPreference, WhatsNewEntry, WindowGeometry, clamp_font_level,
+    SortColumn, SortPreference, UpdateSchedule, WhatsNewEntry, WindowGeometry, clamp_font_level,
 };
 pub(crate) use settings::{apply_pinned_order, sanitize_details_width};
 #[allow(unused_imports)] // re-exported for the UI layer (M1b); unused until then

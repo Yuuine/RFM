@@ -834,7 +834,7 @@ fn render_inline(
     }
 }
 
-fn render_markdown(notes: &str, mono: &SharedString) -> AnyElement {
+pub(crate) fn render_markdown(notes: &str, mono: &SharedString) -> AnyElement {
     let blocks = parse_markdown(notes);
     if blocks.is_empty() {
         return div()
@@ -1005,6 +1005,151 @@ fn render_markdown(notes: &str, mono: &SharedString) -> AnyElement {
     column.into_any_element()
 }
 
+/// Concise, bounded update-note summary for the update prompt.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct UpdateNotesSummary {
+    pub(crate) added: Vec<String>,
+    pub(crate) improved: Vec<String>,
+    pub(crate) fixed: Vec<String>,
+    pub(crate) other: Vec<String>,
+    pub(crate) omitted: usize,
+}
+
+impl UpdateNotesSummary {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.added.is_empty()
+            && self.improved.is_empty()
+            && self.fixed.is_empty()
+            && self.other.is_empty()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SummarySection {
+    Added,
+    Improved,
+    Fixed,
+    Other,
+}
+
+impl UpdateNotesSummary {
+    fn section_mut(&mut self, section: SummarySection) -> &mut Vec<String> {
+        match section {
+            SummarySection::Added => &mut self.added,
+            SummarySection::Improved => &mut self.improved,
+            SummarySection::Fixed => &mut self.fixed,
+            SummarySection::Other => &mut self.other,
+        }
+    }
+
+    fn section_is_full(&self, section: SummarySection, limit: usize) -> bool {
+        let len = match section {
+            SummarySection::Added => self.added.len(),
+            SummarySection::Improved => self.improved.len(),
+            SummarySection::Fixed => self.fixed.len(),
+            SummarySection::Other => self.other.len(),
+        };
+        len >= limit
+    }
+}
+
+fn contains_any(haystack: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|needle| haystack.contains(needle))
+}
+
+fn summary_section_for_heading(heading: &str) -> SummarySection {
+    let lower = heading.trim().to_ascii_lowercase();
+    if contains_any(&lower, &["修复", "fixed", "fix", "bug"]) {
+        SummarySection::Fixed
+    } else if contains_any(&lower, &["新增", "新功能", "added", "feature", "new"]) {
+        SummarySection::Added
+    } else if contains_any(
+        &lower,
+        &[
+            "优化",
+            "改进",
+            "变更",
+            "性能",
+            "improved",
+            "changed",
+            "performance",
+            "update",
+        ],
+    ) {
+        SummarySection::Improved
+    } else {
+        SummarySection::Other
+    }
+}
+
+fn summary_section_for_text(text: &str) -> SummarySection {
+    let lower = text.to_ascii_lowercase();
+    if contains_any(&lower, &["修复", "解决", "fixed", "fix", "bug"]) {
+        SummarySection::Fixed
+    } else if contains_any(
+        &lower,
+        &["新增", "添加", "增加", "加入", "added", "new ", "add "],
+    ) {
+        SummarySection::Added
+    } else if contains_any(
+        &lower,
+        &[
+            "优化",
+            "改进",
+            "提升",
+            "调整",
+            "性能",
+            "improved",
+            "improve",
+            "performance",
+            "update",
+        ],
+    ) {
+        SummarySection::Improved
+    } else {
+        SummarySection::Other
+    }
+}
+
+fn summary_inline_text(text: &str) -> String {
+    parse_inline(text)
+        .into_iter()
+        .map(|span| span.text)
+        .collect::<String>()
+}
+
+/// Extracts a bounded summary of real release notes using the existing
+/// Markdown/Inline parsers. Only items that fit `limit` per category are
+/// materialised; `omitted` counts the rest so huge notes are not cloned in full.
+pub(crate) fn summarize_update_notes(notes: &str, limit: usize) -> UpdateNotesSummary {
+    let mut summary = UpdateNotesSummary::default();
+    let mut section: Option<SummarySection> = None;
+    for block in parse_markdown(notes) {
+        match block {
+            MarkdownBlock::Heading { text, .. } => {
+                section = Some(summary_section_for_heading(&text));
+            }
+            MarkdownBlock::Paragraph(text)
+            | MarkdownBlock::Bullet { text, .. }
+            | MarkdownBlock::Numbered { text, .. }
+            | MarkdownBlock::Quote(text) => {
+                let category = section.unwrap_or_else(|| summary_section_for_text(&text));
+                if limit == 0 || summary.section_is_full(category, limit) {
+                    summary.omitted += 1;
+                    continue;
+                }
+                let plain = summary_inline_text(&text);
+                if plain.is_empty() {
+                    continue;
+                }
+                summary.section_mut(category).push(plain);
+            }
+            MarkdownBlock::Code { .. } | MarkdownBlock::Rule => {}
+        }
+    }
+    summary
+}
+
 #[cfg(test)]
 mod tests {
     use super::plan_startup_whats_new;
@@ -1074,7 +1219,7 @@ mod tests {
 
 #[cfg(test)]
 mod markdown_tests {
-    use super::{InlineStyle, MarkdownBlock, parse_inline, parse_markdown};
+    use super::{InlineStyle, MarkdownBlock, parse_inline, parse_markdown, summarize_update_notes};
 
     #[test]
     fn markdown_blocks_parse_headings_lists_code_and_localize() {
@@ -1146,5 +1291,35 @@ mod markdown_tests {
     #[test]
     fn empty_notes_yield_no_blocks() {
         assert!(parse_markdown("   \n\n").is_empty());
+    }
+
+    #[test]
+    fn update_summary_reuses_markdown_parser_and_bounds_clones() {
+        let notes = "### Added\n- **First** [link](https://example.com)\n- Second\n- Third\n### 改进\n- 优化排序\n### 修复\n- 修复崩溃\n### 未分类\n- 其他说明\n```\n- 不应进入摘要\n```\n";
+        let summary = summarize_update_notes(notes, 2);
+        assert_eq!(summary.added, vec!["First link", "Second"]);
+        assert_eq!(summary.improved, vec!["优化排序"]);
+        assert_eq!(summary.fixed, vec!["修复崩溃"]);
+        assert_eq!(summary.other, vec!["其他说明"]);
+        assert_eq!(summary.omitted, 1);
+        assert!(!summary.is_empty());
+    }
+
+    #[test]
+    fn update_summary_falls_back_without_headings_and_handles_empty() {
+        let summary =
+            summarize_update_notes("- 新增自动更新\n- 优化下载速度\n- 修复崩溃\n- 普通说明", 2);
+        assert_eq!(summary.added, vec!["新增自动更新"]);
+        assert_eq!(summary.improved, vec!["优化下载速度"]);
+        assert_eq!(summary.fixed, vec!["修复崩溃"]);
+        assert_eq!(summary.other, vec!["普通说明"]);
+        assert_eq!(summary.omitted, 0);
+
+        let empty = summarize_update_notes("   \n\n", 2);
+        assert!(empty.is_empty());
+        assert_eq!(empty.omitted, 0);
+        let bounded = summarize_update_notes("- 新增一\n- 新增二\n- 新增三", 1);
+        assert_eq!(bounded.added, vec!["新增一"]);
+        assert_eq!(bounded.omitted, 2);
     }
 }

@@ -68,7 +68,7 @@ let brand = app_logo(52.0);
 
 ## 检查方式
 
-- 图标边界静态检查：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-icon-constraints.ps1`；脚本自身规则自检使用 `-SelfTest`。脚本扫描 `src/ui/**/*.rs` 与 `src/app.rs`，仅允许 `src/ui/icons/mod.rs`（统一图标实现，全部规则豁免）、`src/ui/icons/file.rs`（图标构造器与原始 SVG）和 `src/ui/components/spinner.rs`（框架 `IconName`/SVG）越过图标入口约束；业务代码直接调用内部 `file::entry_icon`/`file_icons::entry_icon` 或旧图标入口同样会被拒绝。
+- 图标边界静态检查：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-icon-constraints.ps1`；脚本自身规则自检使用 `-SelfTest`。脚本扫描 `src/ui/**/*.rs`、`src/app.rs` 与 `src/app/**/*.rs`，仅允许 `src/ui/icons/mod.rs`（统一图标实现，全部规则豁免）、`src/ui/icons/file.rs`（图标构造器与原始 SVG）和 `src/ui/components/spinner.rs`（框架 `IconName`/SVG）越过图标入口约束；业务代码直接调用内部 `file::entry_icon`/`file_icons::entry_icon` 或旧图标入口同样会被拒绝。
 - 模块测试：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-modules.ps1 -Module ui` 会先运行上述图标边界检查，再执行 `ui::`、`theme::`、`assets::` 相关单测；全量模块与测试归属校验使用 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-modules.ps1`。图标相关单测覆盖 `src/ui/icons/mod.rs`（SVG 网格/描边、语义映射、共享载荷限制、槽位、入口与 logo 构造）、`src/ui/icons/file.rs`（文件/目录映射与类型标签）、`src/icons/app.rs`（三层 logo 网格与品牌色）和 `src/assets.rs`（框架资源可加载与索引去重）。
 - 代码门禁：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked`；发布前运行 `cargo build --release --locked`、`powershell -File scripts/check-exe.ps1 target/release/RFM.exe`，并在界面中按 `playground/` 原型核对颜色、尺寸与对齐。
 

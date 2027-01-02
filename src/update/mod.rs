@@ -12,6 +12,7 @@ pub mod download;
 pub mod http;
 pub mod install;
 pub mod manifest;
+pub(crate) mod schedule;
 pub mod service;
 
 pub use http::{Fetcher, WinHttpFetcher};

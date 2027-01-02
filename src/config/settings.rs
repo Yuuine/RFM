@@ -653,6 +653,43 @@ impl WindowGeometry {
     }
 }
 
+/// Persisted update-check schedule and notification preferences.
+///
+/// All timestamps are UTC Unix seconds. The policy is implemented in
+/// `crate::update::schedule`; this type only holds serialized state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateSchedule {
+    /// Whether automatic update checks are enabled.
+    pub auto_check: bool,
+    /// UTC Unix seconds of the last successful update check.
+    pub last_success_at: Option<u64>,
+    /// UTC Unix seconds of the last failed update check.
+    pub(crate) last_failure_at: Option<u64>,
+    /// Consecutive failed checks, capped at the 24-hour backoff step.
+    pub(crate) consecutive_failures: u8,
+    /// Version the user chose to skip (never newer versions).
+    pub(crate) skipped_version: Option<String>,
+    /// Version the user chose to snooze.
+    pub(crate) snoozed_version: Option<String>,
+    /// UTC Unix seconds when the snooze started.
+    pub(crate) snoozed_at: Option<u64>,
+}
+
+impl Default for UpdateSchedule {
+    fn default() -> Self {
+        Self {
+            auto_check: true,
+            last_success_at: None,
+            last_failure_at: None,
+            consecutive_failures: 0,
+            skipped_version: None,
+            snoozed_version: None,
+            snoozed_at: None,
+        }
+    }
+}
+
 /// Persisted preferences document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -663,6 +700,8 @@ pub struct Settings {
     pub show_hidden: bool,
     /// Show what's-new highlights after an update (About & Updates toggle).
     pub show_whats_new: bool,
+    /// Update-check schedule and notification preferences.
+    pub update_schedule: UpdateSchedule,
     /// UI font size level (1..=5, default 2 = baseline).
     pub font_level: u8,
     /// Preferred UI font family (`None` = probed default).
@@ -723,6 +762,7 @@ impl Default for Settings {
             version: SETTINGS_FORMAT_VERSION,
             show_hidden: true,
             show_whats_new: true,
+            update_schedule: UpdateSchedule::default(),
             font_level: DEFAULT_FONT_LEVEL,
             ui_font_family: None,
             mono_font_family: None,
@@ -1853,5 +1893,130 @@ mod tests {
         let (reopened, _) = SettingsStore::open(dir.path(), fixed_clock());
         assert!(!reopened.settings().remember_tabs);
         assert_eq!(reopened.settings().tabs, None);
+    }
+
+    #[test]
+    fn legacy_settings_default_update_schedule_enabled() {
+        let dir = TempDir::new("update-schedule-legacy");
+        fs::write(
+            dir.path(),
+            br#"{"version":1,"show_hidden":false,"show_whats_new":false}"#,
+        )
+        .unwrap();
+        let (store, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        let settings = store.settings();
+        assert!(!settings.show_hidden);
+        assert!(!settings.show_whats_new);
+        assert!(settings.update_schedule.auto_check);
+        assert_eq!(settings.update_schedule.last_success_at, None);
+        assert!(settings.update_schedule.is_due(FIXED_SECS));
+
+        let partial = TempDir::new("update-schedule-partial");
+        fs::write(
+            partial.path(),
+            br#"{"version":1,"update_schedule":{"auto_check":false}}"#,
+        )
+        .unwrap();
+        let (store, notice) = SettingsStore::open(partial.path(), fixed_clock());
+        assert!(notice.is_none());
+        assert!(!store.settings().update_schedule.auto_check);
+        assert_eq!(store.settings().update_schedule.last_success_at, None);
+        assert!(!store.settings().update_schedule.is_due(FIXED_SECS));
+    }
+
+    #[test]
+    fn update_schedule_roundtrips_restart_boundaries_and_disable() {
+        let dir = TempDir::new("update-schedule-roundtrip");
+        let (mut store, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        store
+            .update(|settings| {
+                settings.show_whats_new = false;
+                settings.update_schedule.record_success(FIXED_SECS);
+            })
+            .unwrap();
+
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.path()).unwrap()).unwrap();
+        assert_eq!(saved["update_schedule"]["auto_check"].as_bool(), Some(true));
+        assert_eq!(
+            saved["update_schedule"]["last_success_at"].as_u64(),
+            Some(FIXED_SECS)
+        );
+
+        let restart_clock: Arc<dyn Clock> = Arc::new(FixedClock(FIXED_SECS + 3_600));
+        let (mut reopened, notice) = SettingsStore::open(dir.path(), restart_clock);
+        assert!(notice.is_none());
+        assert!(!reopened.settings().show_whats_new);
+        let schedule = reopened.settings().update_schedule.clone();
+        assert!(schedule.auto_check);
+        assert_eq!(schedule.last_success_at, Some(FIXED_SECS));
+        // Same-day restart and exact 24-hour boundary.
+        assert!(!schedule.is_due(FIXED_SECS + 3_600));
+        assert!(!schedule.is_due(FIXED_SECS + 86_399));
+        assert!(schedule.is_due(FIXED_SECS + 86_400));
+        // Clock rollback must not leave the schedule blocked in the future.
+        assert!(schedule.is_due(FIXED_SECS - 1));
+
+        reopened
+            .update(|settings| settings.update_schedule.auto_check = false)
+            .unwrap();
+        let (disabled, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        assert!(!disabled.settings().update_schedule.auto_check);
+        assert!(!disabled.settings().show_whats_new);
+        assert!(
+            !disabled
+                .settings()
+                .update_schedule
+                .is_due(FIXED_SECS + 100 * 86_400)
+        );
+    }
+
+    #[test]
+    fn update_schedule_persists_failure_skip_and_snooze_state() {
+        let dir = TempDir::new("update-schedule-state");
+        let (mut store, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        store
+            .update(|settings| {
+                settings.update_schedule.record_failure(FIXED_SECS);
+                settings.update_schedule.skip("0.1.9");
+                settings.update_schedule.snooze("0.2.0", FIXED_SECS);
+            })
+            .unwrap();
+
+        let (reopened, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        let schedule = &reopened.settings().update_schedule;
+        assert!(!schedule.is_due(FIXED_SECS + 3_599));
+        assert!(schedule.is_due(FIXED_SECS + 3_600));
+        assert!(schedule.is_skipped("0.1.9"));
+        assert!(!schedule.is_skipped("0.2.0"));
+        assert!(!schedule.can_notify("0.1.9", FIXED_SECS));
+        assert!(!schedule.can_notify("0.2.0", FIXED_SECS));
+        assert!(!schedule.can_notify("0.2.0", FIXED_SECS + 86_399));
+        assert!(schedule.can_notify("0.2.0", FIXED_SECS + 86_400));
+        assert!(schedule.can_notify("0.2.1", FIXED_SECS));
+    }
+
+    #[test]
+    fn future_update_schedule_timestamp_does_not_block_checks() {
+        let dir = TempDir::new("update-schedule-future");
+        let future = FIXED_SECS + 30 * 86_400;
+        let legacy = serde_json::json!({
+            "version": 1,
+            "update_schedule": {
+                "auto_check": true,
+                "last_success_at": future,
+            }
+        });
+        fs::write(dir.path(), legacy.to_string()).unwrap();
+        let (store, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        let schedule = &store.settings().update_schedule;
+        assert_eq!(schedule.last_success_at, Some(future));
+        assert!(schedule.is_due(FIXED_SECS));
     }
 }

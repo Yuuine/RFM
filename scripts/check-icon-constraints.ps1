@@ -59,9 +59,11 @@ function Get-IconFileViolations {
 function Test-IconConstraints {
     $files = @()
     $app = Join-Path $IconRoot 'src/app.rs'
-    if (Test-Path -LiteralPath $app) { $files += Get-Item -LiteralPath $app }
+    if (Test-Path -LiteralPath $app -PathType Leaf) { $files += Get-Item -LiteralPath $app }
+    $appDir = Join-Path $IconRoot 'src/app'
+    if (Test-Path -LiteralPath $appDir -PathType Container) { $files += Get-ChildItem -LiteralPath $appDir -Recurse -File -Filter '*.rs' }
     $ui = Join-Path $IconRoot 'src/ui'
-    if (Test-Path -LiteralPath $ui) { $files += Get-ChildItem -LiteralPath $ui -Recurse -File -Filter '*.rs' }
+    if (Test-Path -LiteralPath $ui -PathType Container) { $files += Get-ChildItem -LiteralPath $ui -Recurse -File -Filter '*.rs' }
 
     $violations = @()
     $exempt = @()

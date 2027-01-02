@@ -230,6 +230,17 @@ impl Render for TabDrag {
 }
 
 impl AppShell {
+    /// Shared settings-gear action for the title-bar button and `Ctrl+,`:
+    /// opens or activates the settings tab and, while the update badge is
+    /// visible, jumps straight to 关于与更新.
+    pub(crate) fn open_settings_from_gear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus_update = self.update_badge_visible();
+        self.open_settings_tab(window, cx);
+        if focus_update && matches!(self.active.ui.screen, Screen::Settings) {
+            self.set_settings_section(crate::ui::settings::SettingsSection::About, cx);
+        }
+    }
+
     /// Top row of the window: 42 px, split into a nav-width brand column
     /// (product mark, RFM and settings) and the right tab header (tabs, `+`
     /// and native window controls). Both columns share the title-bar
@@ -325,8 +336,10 @@ impl AppShell {
 
         let settings_view = view.clone();
         let settings_active = matches!(self.active.ui.screen, Screen::Settings);
+        let has_update = self.update_badge_visible();
         let settings_button = h_flex()
             .id("settings-button")
+            .relative()
             .size(px(28.))
             .flex_shrink_0()
             .items_center()
@@ -341,13 +354,32 @@ impl AppShell {
                     .active(|s| s.bg(rgb(0xDCE9F7)))
             })
             .on_click(move |_, window, cx| {
-                settings_view.update(cx, |this, cx| this.open_settings_tab(window, cx));
+                settings_view.update(cx, |this, cx| this.open_settings_from_gear(window, cx));
             })
-            .tooltip(|window, cx| Tooltip::new("设置").build(window, cx))
+            .tooltip(move |window, cx| {
+                let label = if has_update {
+                    "设置（有可用更新） (Ctrl+,)"
+                } else {
+                    "设置 (Ctrl+,)"
+                };
+                Tooltip::new(label).build(window, cx)
+            })
             .child(
                 render_icon(UiIcon::Settings, IconSlot::Custom(19.))
                     .text_color(rgb(if settings_active { PRIMARY } else { TAB_TEXT })),
-            );
+            )
+            .when(has_update, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(3.))
+                        .right(px(3.))
+                        .p(px(1.5))
+                        .rounded_full()
+                        .bg(rgb(WHITE))
+                        .child(dot(6., PRIMARY)),
+                )
+            });
 
         let (brand_pl, brand_pr) = if viewport_width <= 1080.0 {
             (14., 12.)

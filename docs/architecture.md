@@ -9,21 +9,22 @@ RFM（Remote File Manager）是精简的 Windows SSH/SFTP 客户端：单窗口�
 
 ## 模块划分
 - `src/main.rs`、`src/launch.rs`：入口、CLI、数据目录、自动化场景
-- `src/app.rs`：`AppShell` 全局状态、多标签外壳、事件分发与根渲染
-- `src/config/`、`src/credentials.rs`：配置与凭据存储
+- `src/app.rs`、`src/app/`：`src/app.rs` 保留 `AppShell` 组装、根渲染和 `Drop`；`src/app/` 的十二个领域为 `services.rs`、`window.rs`（含跨区域拖动）、`automation.rs`、`preferences.rs`、`profiles.rs`、`menu.rs`、`shortcuts.rs`、`events.rs`（协调前后台）、`connection.rs`（处理 SSH）、`lifecycle.rs`（统一关闭）、`update_guards.rs`（更新提示守卫）、`updates.rs`（更新调度、后台控制器与运行时）
+- `src/config/`、`src/credentials.rs`：配置与凭据存储（`settings.rs` 含更新调度 `UpdateSchedule`）
 - `src/ssh/`：连接、认证、主机指纹、KeepAlive、自动重连、电源/唤醒探测、exec 命令流、复用现有连接的 PTY 控制台通道
 - `src/console/`：`mod.rs` 处理隐藏入口 `--console-host`，`bridge.rs` 启动辅助进程并建立命名管道，`protocol.rs` 定义帧协议，`host.rs` 负责 Windows 控制台输入输出，`encoding.rs` 处理流式字符转换。路径栏命令识别、补全和标题处理归 `src/ui/remote/console_command.rs`。
 - `src/sftp/`：远程目录/文件操作与递归搜索（GNU find exec 优先、SFTP BFS 回退、节流快照与取消）
 - `src/transfer/`：每标签传输队列、上传下载管道、断点续传、冲突/重试/速度
-- `src/update/`、`src/logging.rs`、`src/crash_guard.rs`：应用更新、日志轮转、崩溃看守与错误页
+- `src/update/`：应用更新核心——`manifest.rs`（`latest.json` 解析校验与版本比较）、`http.rs`（`Fetcher`/`WinHttpFetcher`）、`download.rs`（`.part` 流式下载与大小/SHA-256 校验）、`install.rs`（安装/绿色版识别与提权启动安装器）、`schedule.rs`（每日/退避/跳过/推迟策略）、`service.rs`（`UpdateState`/`UpdateEvent`）
+- `src/logging.rs`、`src/crash_guard.rs`：日志轮转、崩溃看守与错误页
 - `src/ui/`：GPUI 视图与交互层，按职责分目录，各目录统一以 `mod.rs` 为入口：
   - `shell/`：`state.rs` 仅保留 `Screen`、`RemoteSession`、`PendingRemote`；`notifications.rs` 管理 `ToastKind`、`ToastItem`、`ToastQueue` 与提示时长常量；`time.rs` 提供 `local_offset_secs`、`parse_rfc3339_utc` 与本地时间格式化辅助；`tabs.rs` 负责多标签与标签排序/生命周期；`shortcuts.rs` 处理标签快捷键与拦截条件；`titlebar.rs` 负责标题栏、标签条与 `TAB_BAR_HEIGHT`
   - `connection/`：`home.rs`（连接首页）、`dialog.rs`（新建/编辑连接）、`hostkey.rs`（主机指纹）、`state.rs`（`ConnectionUi`、`ConnectSource`、重连与连接流程状态）
   - `remote/`：远程工作区及其子模块
   - `activity/`：`status_bar.rs`（全局状态栏）、`drawer.rs`（底部抽屉布局、状态与 `DRAWER_BOTTOM_GAP`/`DRAWER_HEADER_HEIGHT` 常量）、`logs.rs`（日志页及 `activity::LogConsoleState`）、`transfer.rs`（传输页）
-  - `settings/`：设置页、`font_picker.rs`、`update.rs`、`whats_new.rs`
+  - `settings/`：设置页、`font_picker.rs`、`update.rs`（关于与更新卡片）、`whats_new.rs`
   - `system/`：`crash.rs`、`recovery.rs`（崩溃与恢复页）
-  - `overlays/`：`toast.rs` 通知展示、`menu.rs` 菜单渲染/定位与 `menu::click_position`、`confirm.rs` 删除与关闭确认逻辑
+  - `overlays/`：`toast.rs` 通知展示、`menu.rs` 菜单渲染/定位与 `menu::click_position`、`confirm.rs` 删除与关闭确认逻辑、`update_prompt.rs` 更新右下提示/居中详情与键盘
   - `style/`：`palette.rs`、`font_scale.rs`（主题 token 与字号缩放）
 - `src/ui/components/`：唯一的统一共享控件层，统一经 `components/mod.rs` 导出按钮（`btn`/`icon_btn`）、开关、复选框（`checkbox`）、单选框（`radio`）、状态点（`dot`）、分段控件、卡片、弹窗、图标底块（`icon_tile`）、徽标与 `spinner` 等
 - `src/ui/remote/mod.rs`：远程工作区壳、会话协调与事件分发；子模块：
@@ -44,6 +45,12 @@ RFM（Remote File Manager）是精简的 Windows SSH/SFTP 客户端：单窗口�
 - 每个已认证的 SSH 会话独立通知其所有终端退出。主动断开、替换连接或关闭标签时取消，意外断线及唤醒探测失败时尽可能在终端显示断线提示。重连会创建新会话，旧终端不会迁移。
 - `ssh/console.rs` 在后台独立转发 PTY 输入和输出，任一方向等待写入时仍可响应会话结束。UI 只接收打开失败事件，终端字节流直接经命名管道送达辅助进程。
 
+## 应用更新
+- 调度与开关：`src/app/updates.rs` 负责后台检查/下载与提示运行时，`src/update/schedule.rs` 负责调度；`settings.json` 持久化自动检查开关（默认开启）、上次成功时间及失败/跳过/推迟记录。自动检查仅正常正式启动启用（调试、自动化、隔离及崩溃恢复运行禁用），启动后 30 秒首次评估，成功后（含已发现可用版本）每 24 小时复查，失败按 1/6/24 小时退避；关闭开关停止调度并清除提示，手动检查不受开关、间隔或跳过/推迟限制。
+- 手动覆盖与提示：手动检查复用进行中的检查、不抢占下载/校验或待安装流程，发现新版本直接打开详情。自动发现只发非抢焦点右下提示；窗口失焦、输入编辑、拖拽、菜单、Toast 或更高优先级弹层时延后；详情打开时接管键盘（Tab/Shift+Tab 循环当前全部动作，Enter/Space 执行）并拦截背景快捷键与拖入上传。
+- 跳过与推迟：跳过仅抑制该版本的自动提示/徽标，推迟（明天提醒）24 小时内不再提示该版本，均不停止自动检查且不影响新版本；关闭可用版本详情同样写入 24 小时推迟，下载/校验期间隐藏详情不中断后台任务。
+- 下载与保护：自动检查只获取清单，不自动下载；安装版由用户下载并校验大小与 SHA-256，就绪安装通过统一关闭保护后启动安装器、记录新功能并退出；绿色版不下载/安装，下载与安装入口均打开 Releases 下载页。
+
 ## 界面要点
 - 窗口与主题：单窗口默认 1120×720，最小 1040×640；嵌入 `themes/rfm-light.json`（RFM Light，`src/theme.rs` 注入字体，`src/ui/style/palette.rs` 提供颜色与尺寸 token）。42 px 标题栏左列产品图标/RFM/设置，右列标签/加号/窗控，活动标签外弧连接白色工作区；左栏 196 px（≤1080 px 为 177 px，`ui::style::palette::nav_width`）`#F5F8FC`、右列白底；导航 56 px、工具栏 52 px、状态栏 32 px（`#F8FAFD`）；文件行高随列表密度为紧凑 30 / 标准 35 / 宽松 42 px（默认标准 35），文件与搜索结果选中行浅蓝底 `#DCEAFF`（悬停 `#D5E6FF`）+ 1 px `#8BB8F4` 描边，其余浅蓝强调/导航选中底使用 `#E3F0FD`。
 - 行高与密度：共享视觉参数 `themes/rfm-visual.json` 定义列表密度行高 `row_heights`（紧凑 30 / 标准 35 / 宽松 42 px，默认标准 35）、文件图标 20 px、文件图标间距 10 px 以及正文/辅助字号 14/13 px（`font_px(14.)`/`font_px(13.)` 对应 Web 字号）；设置行 60–64 px、卡片圆角 14 px、行图标 34 px 浅灰蓝底；分段控件高 30 px（浅灰蓝轨道 + 白色弹性滑块），开关 40×22 px；传输表头 32 px、任务行 46 px，日志行 26 px 并使用 12 px 等宽字体与 18 px 行高；大字号下日志/状态栏控件随字号自适应并在 1040 px 最小窗口保持不溢出。
@@ -54,8 +61,8 @@ RFM（Remote File Manager）是精简的 Windows SSH/SFTP 客户端：单窗口�
 - 搜索：默认当前目录过滤并高亮，可选包含子文件夹；`Ctrl+F` 聚焦，`Esc` 清理；递归扫描结果四列并支持双击定位高亮。
 - 底栏与抽屉：全局 32 px 状态栏（递归扫描状态居中胶囊）；远程左侧为与左栏对齐的连接/SFTP 状态轨（按真实状态显示 已连接/SFTP 就绪、重连中/SFTP 不可用、正在断开），其余显示文件摘要与搜索反馈；右侧为活动传输摘要与常显「传输」「日志」按钮，点当前页收起、点另一页切换。打开时抽屉浮动于状态栏上方，独立头部包含带图标的共享分段开关（传输/日志，白色弹性滑块）、当前页操作（传输页「全部清除」；日志页模块筛选/仅错误警告/复制）与关闭，支持拖高度并独占滚轮/交互；日志保留最近 500 条，行内时间/级别/消息按等宽列对齐。Ctrl+J 在远程页、重连页以及非远程的连接首页/设置页共用同一抽屉切换：日志页切到传输页，再按收起；输入框、菜单、模态对话框、字体选择、关闭保护、传输冲突或行内编辑打开时不抢键，Esc 仍由层级关闭优先处理。
 - 状态来源：连接/重连/SFTP 状态、传输摘要、凭据认证、主机指纹、文件操作、搜索和远程控制台均使用当前会话与后端服务。
-- 关闭确认包含正在打开的终端。关闭标签页（X / 中键 / Ctrl+W）只检查目标标签，关闭窗口（标题栏 X / Alt+F4）检查所有标签。断开连接还检查目标标签的未完成传输，安装更新同时检查全部标签的终端与未完成传输。弹窗默认聚焦「取消」，Esc 取消。绿色版更新只打开下载页。
-- 设置：独立标签页（常规 / 外观 / 数据与日志 / 关于与更新），左栏贴合导航宽度 `nav_width`、右列白底与内容滚动分区；支持字体、权限列、窗口/标签持久化与更新检查，行图标统一浅灰蓝底、分组卡片与分段控件沿用统一组件规格。
+- 关闭确认包含正在打开的终端。关闭标签页（X / 中键 / Ctrl+W）只检查目标标签，关闭窗口（标题栏 X / Alt+F4）检查所有标签。断开连接还检查目标标签的未完成传输，安装更新同时检查全部标签的终端与未完成传输。弹窗默认聚焦「取消」，Esc 取消。
+- 设置：独立标签页（常规 / 外观 / 数据与日志 / 关于与更新），左栏贴合导航宽度 `nav_width`、右列白底与内容滚动分区；支持字体、权限列、窗口/标签持久化与「关于与更新」，行图标统一浅灰蓝底、分组卡片与分段控件沿用统一组件规格。
 
 ## 数据与配置
 - 配置目录 `%APPDATA%\RemoteFileManager\`：`profiles.json`、`settings.json`、`known_hosts`（原子写、损坏备份）；`settings.json` 保存窗口、标签、字体、列宽及详情栏宽度 `details_width` 等偏好；debug 使用 `-dev` 隔离目录；`--data-dir`/`RFM_DATA_DIR` 覆盖全部路径。
@@ -64,7 +71,6 @@ RFM（Remote File Manager）是精简的 Windows SSH/SFTP 客户端：单窗口�
 
 ## 发布与验证
 - 版本唯一来源 `Cargo.toml`；release-plz 管理版本 PR/tag/draft Release；`scripts/package-release.ps1` 生成 `dist/RFM.exe` 与 `dist/RFM-Setup.exe`（Inno Setup）。
-- 应用内更新读取 `latest.json`，下载校验大小/SHA-256；安装版静默更新，绿色版跳转 Releases。
 - CLI：`--data-dir`、`--memory-credentials`、`--automation-scenario`、`--exit-after-ms`、`--version`、`--help`；自动化场景覆盖连接、远程、抽屉、关闭保护等状态，并提供 `remote-fixtures` 隔离夹具（长路径、符号链接、详情面板与侧栏活动任务）。
 - 验证：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked`、`cargo build --release --locked`、`scripts/check-exe.ps1`、`scripts/e2e-modules.ps1`、`cargo audit --no-fetch`。
 - 界面设计以 Penpot 设计稿为准，仓库不维护设计文档与导出图。

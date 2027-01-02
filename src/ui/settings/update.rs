@@ -1,394 +1,23 @@
-//! In-app update controller and Settings → 关于与更新 UI.
+//! Settings → 关于与更新 update card UI.
+//!
+//! The background update controller/runtime lives in `crate::app::updates`.
 
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{self, TryRecvError};
-use std::time::Instant;
 
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 
-use crate::app::{AppShell, CloseIntent};
-use crate::logging::{LogLevel, raw_event};
+use super::UpdateSettingsAction;
+use crate::app::AppShell;
 use crate::transfer::format_bytes;
 use crate::ui::components::{BtnKind, btn, settings_icon_tile, spinner, surface_card, yang_btn};
 use crate::ui::icons::UiIcon;
-use crate::ui::shell::notifications::ToastKind;
+use crate::ui::shell::time::{format_local_minute, local_offset_secs};
 use crate::ui::style::font_scale::font_px;
 use crate::ui::style::palette::*;
-use crate::update::download;
-use crate::update::manifest::{MANIFEST_MAX_BYTES, MANIFEST_URL};
-use crate::update::{InstallMode, UpdateError, UpdateEvent, UpdateManifest, UpdateState};
+use crate::update::{InstallMode, UpdateState};
 
 impl AppShell {
-    /// Starts a background manifest check. Ignored while another update
-    /// operation is running.
-    pub(crate) fn start_update_check(&mut self, cx: &mut Context<Self>) {
-        if self.update_state.is_busy() {
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        self.update_rx = Some(rx);
-        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        self.update_cancel = cancel.clone();
-        self.update_state = UpdateState::Checking;
-        let fetcher = self.update_fetcher.clone();
-        let spawned = std::thread::Builder::new()
-            .name("rfm-update-check".to_string())
-            .spawn(move || {
-                let result = fetcher
-                    .fetch_manifest(MANIFEST_URL, MANIFEST_MAX_BYTES, &cancel)
-                    .and_then(|bytes| UpdateManifest::parse(&bytes));
-                let _ = tx.send(UpdateEvent::Checked(result));
-            });
-        if let Err(error) = spawned {
-            self.update_rx = None;
-            self.update_state = UpdateState::Error {
-                message: format!("无法启动更新检查：{error}"),
-                manifest: None,
-            };
-            self.log_event(
-                LogLevel::Warn,
-                "update",
-                raw_event("update_failed", &[("stage", "check"), ("kind", "spawn")]),
-            );
-        } else {
-            self.log_event(
-                LogLevel::Info,
-                "update",
-                raw_event(
-                    "update_check",
-                    &[("action", "start"), ("version", env!("CARGO_PKG_VERSION"))],
-                ),
-            );
-        }
-        cx.notify();
-    }
-
-    /// Starts downloading the installer for the available update.
-    pub(crate) fn start_update_download(&mut self, cx: &mut Context<Self>) {
-        let manifest = match &self.update_state {
-            UpdateState::Available(manifest) => manifest.clone(),
-            UpdateState::Error {
-                manifest: Some(manifest),
-                ..
-            } => manifest.clone(),
-            _ => return,
-        };
-        if self.update_install_mode == InstallMode::Portable {
-            self.open_release_page(cx);
-            return;
-        }
-        let asset = manifest.assets.installer.clone();
-        let version = manifest.version.clone();
-        let version_log = version.clone();
-        let root = download::updates_root_dir();
-        let (tx, rx) = mpsc::channel();
-        self.update_rx = Some(rx);
-        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        self.update_cancel = cancel.clone();
-        self.update_state = UpdateState::Downloading {
-            manifest: manifest.clone(),
-            received: 0,
-            total: asset.size,
-        };
-        let fetcher = self.update_fetcher.clone();
-        let spawned = std::thread::Builder::new()
-            .name("rfm-update-download".to_string())
-            .spawn(move || {
-                let progress_tx = tx.clone();
-                let result = (|| -> Result<std::path::PathBuf, UpdateError> {
-                    let downloaded = download::download_part(
-                        fetcher.as_ref(),
-                        &asset,
-                        &version,
-                        &root,
-                        &cancel,
-                        &mut |received, total| {
-                            let _ =
-                                progress_tx.send(UpdateEvent::DownloadProgress { received, total });
-                        },
-                    )?;
-                    let _ = tx.send(UpdateEvent::DownloadVerifying);
-                    download::verify_and_finalize(downloaded, &asset)
-                })();
-                let _ = tx.send(UpdateEvent::DownloadFinished(result));
-            });
-        if let Err(error) = spawned {
-            self.update_rx = None;
-            self.update_state = UpdateState::Error {
-                message: format!("无法启动更新下载：{error}"),
-                manifest: Some(manifest),
-            };
-            self.log_event(
-                LogLevel::Warn,
-                "update",
-                raw_event("update_failed", &[("stage", "download"), ("kind", "spawn")]),
-            );
-        } else {
-            self.log_event(
-                LogLevel::Info,
-                "update",
-                raw_event(
-                    "update_download",
-                    &[("action", "start"), ("version", &version_log)],
-                ),
-            );
-        }
-        cx.notify();
-    }
-
-    /// Requests cancellation of an in-flight download. The state returns to
-    /// `Available` when the worker finishes cleaning up its `.part` file.
-    pub(crate) fn cancel_update_download(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.update_state, UpdateState::Downloading { .. }) {
-            self.update_cancel.store(true, Ordering::SeqCst);
-            self.log_event(
-                LogLevel::Info,
-                "update",
-                raw_event("update_cancel", &[("stage", "download")]),
-            );
-            cx.notify();
-        }
-    }
-
-    /// Opens the GitHub Releases page in the default browser.
-    pub(crate) fn open_release_page(&mut self, cx: &mut Context<Self>) {
-        cx.open_url(crate::update::RELEASES_PAGE_URL);
-        self.log_event(
-            LogLevel::Info,
-            "update",
-            raw_event("update_open_releases", &[]),
-        );
-    }
-
-    /// Drains update worker events (called from the 25 ms poll loop).
-    pub(crate) fn poll_update(&mut self, cx: &mut Context<Self>) -> bool {
-        let mut events = Vec::new();
-        let mut disconnected = false;
-        if let Some(rx) = &self.update_rx {
-            loop {
-                match rx.try_recv() {
-                    Ok(event) => events.push(event),
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        disconnected = true;
-                        break;
-                    }
-                }
-            }
-        }
-        if disconnected {
-            // Keep receiving any remaining events first: they were drained
-            // above, so the channel can be dropped now.
-            self.update_rx = None;
-        }
-        let mut changed = false;
-        for event in events {
-            changed |= self.handle_update_event(event);
-        }
-        if changed {
-            cx.notify();
-        }
-        changed
-    }
-
-    fn handle_update_event(&mut self, event: UpdateEvent) -> bool {
-        match event {
-            UpdateEvent::Checked(Ok(manifest)) => {
-                if !matches!(self.update_state, UpdateState::Checking) {
-                    return false;
-                }
-                match manifest.is_newer_than(env!("CARGO_PKG_VERSION")) {
-                    Ok(true) => {
-                        self.log_event(
-                            LogLevel::Info,
-                            "update",
-                            raw_event(
-                                "update_check",
-                                &[("result", "available"), ("version", &manifest.version)],
-                            ),
-                        );
-                        self.update_state = UpdateState::Available(manifest);
-                        true
-                    }
-                    Ok(false) => {
-                        self.log_event(
-                            LogLevel::Info,
-                            "update",
-                            raw_event("update_check", &[("result", "up_to_date")]),
-                        );
-                        self.update_state = UpdateState::UpToDate;
-                        true
-                    }
-                    Err(error) => {
-                        self.log_event(
-                            LogLevel::Warn,
-                            "update",
-                            raw_event(
-                                "update_failed",
-                                &[("stage", "check"), ("kind", error.kind.key())],
-                            ),
-                        );
-                        self.update_state = UpdateState::Error {
-                            message: error.message,
-                            manifest: None,
-                        };
-                        true
-                    }
-                }
-            }
-            UpdateEvent::Checked(Err(error)) => {
-                if !matches!(self.update_state, UpdateState::Checking) {
-                    return false;
-                }
-                self.log_event(
-                    LogLevel::Warn,
-                    "update",
-                    raw_event(
-                        "update_failed",
-                        &[("stage", "check"), ("kind", error.kind.key())],
-                    ),
-                );
-                self.update_state = UpdateState::Error {
-                    message: error.message,
-                    manifest: None,
-                };
-                true
-            }
-            UpdateEvent::DownloadProgress { received, total } => {
-                let manifest = match &self.update_state {
-                    UpdateState::Downloading { manifest, .. } => manifest.clone(),
-                    _ => return false,
-                };
-                self.update_state = UpdateState::Downloading {
-                    manifest,
-                    received,
-                    total,
-                };
-                true
-            }
-            UpdateEvent::DownloadVerifying => {
-                let manifest = match &self.update_state {
-                    UpdateState::Downloading { manifest, .. } => manifest.clone(),
-                    _ => return false,
-                };
-                self.update_state = UpdateState::Verifying(manifest);
-                true
-            }
-            UpdateEvent::DownloadFinished(result) => {
-                let manifest = match &self.update_state {
-                    UpdateState::Downloading { manifest, .. }
-                    | UpdateState::Verifying(manifest) => manifest.clone(),
-                    _ => return false,
-                };
-                match result {
-                    Ok(installer_path) => {
-                        self.log_event(
-                            LogLevel::Info,
-                            "update",
-                            raw_event(
-                                "update_download",
-                                &[("result", "verified"), ("version", &manifest.version)],
-                            ),
-                        );
-                        self.toasts.push(
-                            ToastKind::Success,
-                            format!("v{} 更新包已下载并校验通过", manifest.version),
-                            Instant::now(),
-                        );
-                        self.update_state = UpdateState::Ready {
-                            manifest,
-                            installer_path,
-                        };
-                    }
-                    Err(error) if error.kind == crate::update::UpdateErrorKind::Canceled => {
-                        self.update_state = UpdateState::Available(manifest);
-                    }
-                    Err(error) => {
-                        self.log_event(
-                            LogLevel::Warn,
-                            "update",
-                            raw_event(
-                                "update_failed",
-                                &[("stage", "download"), ("kind", error.kind.key())],
-                            ),
-                        );
-                        self.update_state = UpdateState::Error {
-                            message: error.message,
-                            manifest: Some(manifest),
-                        };
-                    }
-                }
-                true
-            }
-        }
-    }
-
-    /// Install button handler: portable builds open the release page;
-    /// installed builds go through the close confirmation before launching
-    /// the installer and exiting.
-    pub(crate) fn request_install_update(&mut self, cx: &mut Context<Self>) {
-        let ready = matches!(self.update_state, UpdateState::Ready { .. });
-        if !ready {
-            return;
-        }
-        if self.update_install_mode == InstallMode::Portable {
-            self.open_release_page(cx);
-            return;
-        }
-        if self.guard_close(CloseIntent::InstallUpdate, cx) {
-            self.begin_update_install(cx);
-        }
-    }
-
-    pub(crate) fn begin_update_install(&mut self, cx: &mut Context<Self>) {
-        let (path, version, notes, published_at) = match &self.update_state {
-            UpdateState::Ready {
-                manifest,
-                installer_path,
-            } => (
-                installer_path.clone(),
-                manifest.version.clone(),
-                manifest.notes.clone(),
-                manifest.published_at.clone(),
-            ),
-            _ => return,
-        };
-        match crate::update::install::launch_installer(&path) {
-            Ok(()) => {
-                // Cache the manifest notes so the new version can show the
-                // 新功能 page once on its first start.
-                let _ = self.settings.update(|settings| {
-                    settings.pending_whats_new = Some(crate::config::WhatsNewEntry {
-                        version: version.clone(),
-                        published_at,
-                        notes,
-                    });
-                });
-                self.log_event(
-                    LogLevel::Info,
-                    "update",
-                    raw_event("update_install", &[("version", &version)]),
-                );
-                self.disconnect_all();
-                cx.quit();
-            }
-            Err(error) => {
-                self.log_event(
-                    LogLevel::Warn,
-                    "update",
-                    raw_event(
-                        "update_failed",
-                        &[("stage", "install"), ("kind", error.kind.key())],
-                    ),
-                );
-                self.toasts
-                    .push(ToastKind::Error, error.message, Instant::now());
-                cx.notify();
-            }
-        }
-    }
-
     /// Settings → 关于与更新: software update card.
     pub(crate) fn render_settings_update_card(
         &self,
@@ -476,25 +105,20 @@ impl AppShell {
                         .child("校验中…"),
                 )
                 .into_any_element(),
-            UpdateState::Available(_) if portable => {
-                let view_open = view.clone();
-                btn(
-                    "update-open-releases",
-                    "前往下载",
-                    BtnKind::Primary,
-                    32.,
-                    16.,
-                )
-                .on_click(move |_, _window, cx| {
-                    view_open.update(cx, |this, cx| this.open_release_page(cx));
-                })
-                .into_any_element()
-            }
             UpdateState::Available(_) => {
-                let view_download = view.clone();
-                btn("update-download", "下载更新", BtnKind::Primary, 32., 16.)
-                    .on_click(move |_, _window, cx| {
-                        view_download.update(cx, |this, cx| this.start_update_download(cx));
+                let view_details = view.clone();
+                let focus = self
+                    .settings_focus
+                    .update(UpdateSettingsAction::Details)
+                    .clone();
+                let focus_click = focus.clone();
+                btn("update-details", "查看更新", BtnKind::Primary, 32., 16.)
+                    .track_focus(&focus)
+                    .tab_stop(true)
+                    .focus_visible(|s| s.bg(rgb(PRIMARY_HOVER)))
+                    .on_click(move |_, window, cx| {
+                        window.focus(&focus_click, cx);
+                        view_details.update(cx, |this, cx| this.open_update_dialog(cx));
                     })
                     .into_any_element()
             }
@@ -513,8 +137,17 @@ impl AppShell {
                         .into_any_element()
                 } else {
                     let view_cancel = view.clone();
+                    let focus = self
+                        .settings_focus
+                        .update(UpdateSettingsAction::Cancel)
+                        .clone();
+                    let focus_click = focus.clone();
                     yang_btn("update-cancel", "取消", 32., 16.)
-                        .on_click(move |_, _window, cx| {
+                        .track_focus(&focus)
+                        .tab_stop(true)
+                        .focus_visible(|s| s.bg(rgb(0xF2F7FC)).border_color(rgb(PRIMARY_BORDER)))
+                        .on_click(move |_, window, cx| {
+                            window.focus(&focus_click, cx);
                             view_cancel.update(cx, |this, cx| this.cancel_update_download(cx));
                         })
                         .into_any_element()
@@ -522,6 +155,11 @@ impl AppShell {
             }
             UpdateState::Ready { .. } if portable => {
                 let view_open = view.clone();
+                let focus = self
+                    .settings_focus
+                    .update(UpdateSettingsAction::OpenReleases)
+                    .clone();
+                let focus_click = focus.clone();
                 btn(
                     "update-open-releases",
                     "前往下载",
@@ -529,15 +167,28 @@ impl AppShell {
                     32.,
                     16.,
                 )
-                .on_click(move |_, _window, cx| {
+                .track_focus(&focus)
+                .tab_stop(true)
+                .focus_visible(|s| s.bg(rgb(PRIMARY_HOVER)))
+                .on_click(move |_, window, cx| {
+                    window.focus(&focus_click, cx);
                     view_open.update(cx, |this, cx| this.open_release_page(cx));
                 })
                 .into_any_element()
             }
             UpdateState::Ready { .. } => {
                 let view_install = view.clone();
+                let focus = self
+                    .settings_focus
+                    .update(UpdateSettingsAction::Install)
+                    .clone();
+                let focus_click = focus.clone();
                 btn("update-install", "安装并重启", BtnKind::Primary, 32., 16.)
-                    .on_click(move |_, _window, cx| {
+                    .track_focus(&focus)
+                    .tab_stop(true)
+                    .focus_visible(|s| s.bg(rgb(PRIMARY_HOVER)))
+                    .on_click(move |_, window, cx| {
+                        window.focus(&focus_click, cx);
                         view_install.update(cx, |this, cx| this.request_install_update(cx));
                     })
                     .into_any_element()
@@ -547,6 +198,16 @@ impl AppShell {
             } => {
                 let view_retry = view.clone();
                 let view_check = view.clone();
+                let retry_focus = self
+                    .settings_focus
+                    .update(UpdateSettingsAction::RetryDownload)
+                    .clone();
+                let retry_focus_click = retry_focus.clone();
+                let check_focus = self
+                    .settings_focus
+                    .update(UpdateSettingsAction::Check)
+                    .clone();
+                let check_focus_click = check_focus.clone();
                 h_flex()
                     .items_center()
                     .gap(px(8.))
@@ -558,21 +219,41 @@ impl AppShell {
                             32.,
                             16.,
                         )
-                        .on_click(move |_, _window, cx| {
+                        .track_focus(&retry_focus)
+                        .tab_stop(true)
+                        .focus_visible(|s| s.bg(rgb(PRIMARY_HOVER)))
+                        .on_click(move |_, window, cx| {
+                            window.focus(&retry_focus_click, cx);
                             view_retry.update(cx, |this, cx| this.start_update_download(cx));
                         }),
                     )
-                    .child(yang_btn("update-check", "检查更新", 32., 16.).on_click(
-                        move |_, _window, cx| {
-                            view_check.update(cx, |this, cx| this.start_update_check(cx));
-                        },
-                    ))
+                    .child(
+                        yang_btn("update-check", "检查更新", 32., 16.)
+                            .track_focus(&check_focus)
+                            .tab_stop(true)
+                            .focus_visible(|s| {
+                                s.bg(rgb(0xF2F7FC)).border_color(rgb(PRIMARY_BORDER))
+                            })
+                            .on_click(move |_, window, cx| {
+                                window.focus(&check_focus_click, cx);
+                                view_check.update(cx, |this, cx| this.start_update_check(cx));
+                            }),
+                    )
                     .into_any_element()
             }
             _ => {
                 let view_check = view.clone();
+                let focus = self
+                    .settings_focus
+                    .update(UpdateSettingsAction::Check)
+                    .clone();
+                let focus_click = focus.clone();
                 yang_btn("update-check", "检查更新", 32., 16.)
-                    .on_click(move |_, _window, cx| {
+                    .track_focus(&focus)
+                    .tab_stop(true)
+                    .focus_visible(|s| s.bg(rgb(0xF2F7FC)).border_color(rgb(PRIMARY_BORDER)))
+                    .on_click(move |_, window, cx| {
+                        window.focus(&focus_click, cx);
                         view_check.update(cx, |this, cx| this.start_update_check(cx));
                     })
                     .into_any_element()
@@ -656,7 +337,50 @@ impl AppShell {
             }
             card = card.child(body);
         }
+        let last_success = self
+            .settings
+            .settings()
+            .update_schedule
+            .last_success_at
+            .map(|secs| format_local_minute(secs.min(i64::MAX as u64) as i64, local_offset_secs()))
+            .unwrap_or_else(|| "尚未检查".to_string());
+        let mut schedule_row = h_flex()
+            .w_full()
+            .min_h(px(52.))
+            .py(px(10.))
+            .px(px(20.))
+            .items_center()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(font_px(13.))
+                    .line_height(font_px(18.))
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .child(format!("上次成功检查：{last_success}")),
+            );
+        if matches!(state, UpdateState::Available(_)) {
+            let view_check = view.clone();
+            let focus = self
+                .settings_focus
+                .update(UpdateSettingsAction::ManualCheck)
+                .clone();
+            let focus_click = focus.clone();
+            schedule_row = schedule_row.child(
+                yang_btn("update-manual-check", "检查更新", 30., 12.)
+                    .flex_shrink_0()
+                    .track_focus(&focus)
+                    .tab_stop(true)
+                    .focus_visible(|s| s.bg(rgb(0xF2F7FC)).border_color(rgb(PRIMARY_BORDER)))
+                    .on_click(move |_, window, cx| {
+                        window.focus(&focus_click, cx);
+                        view_check.update(cx, |this, cx| this.start_update_check(cx));
+                    }),
+            );
+        }
         card.child(div().mx(px(20.)).h(px(1.)).bg(rgb(DIVIDER)))
+            .child(schedule_row)
+            .child(div().mx(px(20.)).h(px(1.)).bg(rgb(DIVIDER)))
             .child(footer)
     }
 }

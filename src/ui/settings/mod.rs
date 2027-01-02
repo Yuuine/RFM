@@ -24,6 +24,7 @@ use crate::ui::icons::{IconSlot, UiIcon, app_logo, icon as render_icon};
 use crate::ui::style::font_scale::{current_scale, font_px};
 use crate::ui::style::palette::*;
 use crate::ui::system::recovery::display_path;
+use crate::update::UpdateState;
 
 /// Categories shown in the settings tab's left navigation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,6 +47,170 @@ pub(crate) fn settings_section_key(section: SettingsSection) -> &'static str {
         SettingsSection::Appearance => "appearance",
         SettingsSection::DataLogs => "data_logs",
         SettingsSection::About => "about",
+    }
+}
+
+/// Software-update actions rendered in the Settings → 关于与更新 card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpdateSettingsAction {
+    Details,
+    ManualCheck,
+    Check,
+    RetryDownload,
+    Cancel,
+    OpenReleases,
+    Install,
+}
+
+impl UpdateSettingsAction {
+    /// Whether this action's button is rendered for the current update state.
+    pub(crate) fn is_mounted(self, state: &UpdateState, portable: bool, canceling: bool) -> bool {
+        match self {
+            Self::Details | Self::ManualCheck => matches!(state, UpdateState::Available(_)),
+            Self::Check => matches!(
+                state,
+                UpdateState::Idle | UpdateState::UpToDate | UpdateState::Error { .. }
+            ),
+            Self::RetryDownload => {
+                matches!(
+                    state,
+                    UpdateState::Error {
+                        manifest: Some(_),
+                        ..
+                    }
+                )
+            }
+            Self::Cancel => matches!(state, UpdateState::Downloading { .. }) && !canceling,
+            Self::OpenReleases => matches!(state, UpdateState::Ready { .. }) && portable,
+            Self::Install => matches!(state, UpdateState::Ready { .. }) && !portable,
+        }
+    }
+}
+
+/// Mounted-state rule for one settings focus target, used to detect stale
+/// window focus after a control unmounts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SettingsFocusSlot {
+    /// Left navigation item; always present on the settings page.
+    Nav,
+    /// One of the 常规 switch rows.
+    GeneralRow,
+    /// One of the 关于与更新 switch rows.
+    AboutRow,
+    /// One software-update action button.
+    Update(UpdateSettingsAction),
+}
+
+impl SettingsFocusSlot {
+    /// Whether the element owning this slot is rendered in the given state.
+    pub(crate) fn is_mounted(
+        self,
+        on_settings: bool,
+        section: SettingsSection,
+        state: &UpdateState,
+        portable: bool,
+        canceling: bool,
+    ) -> bool {
+        if !on_settings {
+            return false;
+        }
+        match self {
+            Self::Nav => true,
+            Self::GeneralRow => section == SettingsSection::General,
+            Self::AboutRow => section == SettingsSection::About,
+            Self::Update(action) => {
+                section == SettingsSection::About && action.is_mounted(state, portable, canceling)
+            }
+        }
+    }
+}
+
+/// Focus targets for the settings navigation and update-card actions. Every
+/// action owns a distinct handle so focus can never map one action onto another
+/// after the update state changes.
+pub(crate) struct SettingsFocus {
+    nav_general: FocusHandle,
+    nav_appearance: FocusHandle,
+    nav_data_logs: FocusHandle,
+    nav_about: FocusHandle,
+    update_details: FocusHandle,
+    update_manual_check: FocusHandle,
+    update_check: FocusHandle,
+    update_retry_download: FocusHandle,
+    update_cancel: FocusHandle,
+    update_open_releases: FocusHandle,
+    update_install: FocusHandle,
+}
+
+impl SettingsFocus {
+    pub(crate) fn new(cx: &App) -> Self {
+        Self {
+            nav_general: cx.focus_handle().tab_stop(true),
+            nav_appearance: cx.focus_handle().tab_stop(true),
+            nav_data_logs: cx.focus_handle().tab_stop(true),
+            nav_about: cx.focus_handle().tab_stop(true),
+            update_details: cx.focus_handle().tab_stop(true),
+            update_manual_check: cx.focus_handle().tab_stop(true),
+            update_check: cx.focus_handle().tab_stop(true),
+            update_retry_download: cx.focus_handle().tab_stop(true),
+            update_cancel: cx.focus_handle().tab_stop(true),
+            update_open_releases: cx.focus_handle().tab_stop(true),
+            update_install: cx.focus_handle().tab_stop(true),
+        }
+    }
+
+    pub(crate) fn nav(&self, section: SettingsSection) -> &FocusHandle {
+        match section {
+            SettingsSection::General => &self.nav_general,
+            SettingsSection::Appearance => &self.nav_appearance,
+            SettingsSection::DataLogs => &self.nav_data_logs,
+            SettingsSection::About => &self.nav_about,
+        }
+    }
+
+    pub(crate) fn update(&self, action: UpdateSettingsAction) -> &FocusHandle {
+        match action {
+            UpdateSettingsAction::Details => &self.update_details,
+            UpdateSettingsAction::ManualCheck => &self.update_manual_check,
+            UpdateSettingsAction::Check => &self.update_check,
+            UpdateSettingsAction::RetryDownload => &self.update_retry_download,
+            UpdateSettingsAction::Cancel => &self.update_cancel,
+            UpdateSettingsAction::OpenReleases => &self.update_open_releases,
+            UpdateSettingsAction::Install => &self.update_install,
+        }
+    }
+
+    /// Maps a focused handle owned by this group back to its mounted-state rule.
+    pub(crate) fn slot(&self, focused: &FocusHandle) -> Option<SettingsFocusSlot> {
+        let slot = if focused == &self.nav_general
+            || focused == &self.nav_appearance
+            || focused == &self.nav_data_logs
+            || focused == &self.nav_about
+        {
+            SettingsFocusSlot::Nav
+        } else if focused == &self.update_details {
+            SettingsFocusSlot::Update(UpdateSettingsAction::Details)
+        } else if focused == &self.update_manual_check {
+            SettingsFocusSlot::Update(UpdateSettingsAction::ManualCheck)
+        } else if focused == &self.update_check {
+            SettingsFocusSlot::Update(UpdateSettingsAction::Check)
+        } else if focused == &self.update_retry_download {
+            SettingsFocusSlot::Update(UpdateSettingsAction::RetryDownload)
+        } else if focused == &self.update_cancel {
+            SettingsFocusSlot::Update(UpdateSettingsAction::Cancel)
+        } else if focused == &self.update_open_releases {
+            SettingsFocusSlot::Update(UpdateSettingsAction::OpenReleases)
+        } else if focused == &self.update_install {
+            SettingsFocusSlot::Update(UpdateSettingsAction::Install)
+        } else {
+            return None;
+        };
+        Some(slot)
+    }
+
+    /// Whether `focused` is one of the handles owned by this group.
+    pub(crate) fn contains(&self, focused: &FocusHandle) -> bool {
+        self.slot(focused).is_some()
     }
 }
 
@@ -190,20 +355,41 @@ fn about_info(view: &Entity<AppShell>) -> Div {
         )
 }
 
-/// Settings row for the "更新后显示新功能" switch (title + description +
+/// Settings row for an About-page switch (title + optional description +
 /// switch, without an icon; whole row is clickable and keyboard focusable).
-fn whats_new_toggle_row(
+#[allow(clippy::too_many_arguments)]
+fn about_toggle_row(
     view: &Entity<AppShell>,
     window: &Window,
     id: &'static str,
     switch_id: &'static str,
     focus: &FocusHandle,
+    title: &'static str,
+    description: Option<&'static str>,
     checked: bool,
     action: impl Fn(&mut AppShell, &mut Context<AppShell>) + 'static,
 ) -> Stateful<Div> {
     let focused = focus.is_focused(window);
     let view_click = view.clone();
     let focus_click = focus.clone();
+    let mut copy = v_flex().flex_1().min_w_0().mr(px(14.)).child(
+        div()
+            .text_size(font_px(14.))
+            .font_weight(FontWeight::NORMAL)
+            .line_height(font_px(20.))
+            .text_color(rgb(TEXT))
+            .child(title),
+    );
+    if let Some(description) = description {
+        copy = copy.child(
+            div()
+                .mt(px(3.))
+                .text_size(font_px(13.))
+                .line_height(font_px(18.))
+                .text_color(rgb(TEXT_SECONDARY))
+                .child(description),
+        );
+    }
     h_flex()
         .id(id)
         .w_full()
@@ -222,16 +408,7 @@ fn whats_new_toggle_row(
             window.focus(&focus_click, cx);
             view_click.update(cx, |this, cx| action(this, cx));
         })
-        .child(
-            v_flex().flex_1().min_w_0().mr(px(14.)).child(
-                div()
-                    .text_size(font_px(14.))
-                    .font_weight(FontWeight::NORMAL)
-                    .line_height(font_px(20.))
-                    .text_color(rgb(TEXT))
-                    .child("更新后显示新功能"),
-            ),
-        )
+        .child(copy)
         .child(switch(switch_id, checked, focused))
 }
 
@@ -468,6 +645,8 @@ impl AppShell {
         label: &'static str,
     ) -> Stateful<Div> {
         let active = self.settings_section == section;
+        let focus = self.settings_focus.nav(section).clone();
+        let focus_click = focus.clone();
         let view = view.clone();
         let mut item = h_flex()
             .id(id)
@@ -480,8 +659,11 @@ impl AppShell {
             .rounded(px(10.))
             .occlude()
             .cursor_pointer()
+            .track_focus(&focus)
+            .tab_stop(true)
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(move |_, _window, cx| {
+            .on_click(move |_, window, cx| {
+                window.focus(&focus_click, cx);
                 view.update(cx, |this, cx| this.set_settings_section(section, cx));
             })
             .child(
@@ -504,7 +686,9 @@ impl AppShell {
         if active {
             item = item.bg(rgb(PRIMARY_SOFT));
         } else {
-            item = item.hover(|s| s.bg(rgb(0xEAF2FB)));
+            item = item
+                .hover(|s| s.bg(rgb(0xEAF2FB)))
+                .focus(|s| s.bg(rgb(0xEAF2FB)));
         }
         item
     }
@@ -901,24 +1085,40 @@ impl AppShell {
                 )
             }
             SettingsSection::About => {
+                let auto_check = self.settings.settings().update_schedule.auto_check;
+                let auto_check_row = about_toggle_row(
+                    &view,
+                    window,
+                    "settings-row-auto-check",
+                    "auto-check",
+                    &self.settings_auto_check_focus,
+                    "自动检查更新",
+                    Some("每天检查一次更新，发现新版本时提示"),
+                    auto_check,
+                    |this, cx| this.toggle_auto_check(cx),
+                );
                 let show_whats_new = self.settings.settings().show_whats_new;
-                let whats_new = whats_new_toggle_row(
+                let whats_new = about_toggle_row(
                     &view,
                     window,
                     "settings-row-whats-new",
                     "whats-new",
                     &self.settings_show_whats_new_focus,
+                    "更新后显示新功能",
+                    None,
                     show_whats_new,
                     |this, cx| this.toggle_show_whats_new(cx),
-                )
-                .into_any_element();
+                );
+                let toggles = v_flex()
+                    .w_full()
+                    .child(auto_check_row)
+                    .child(div().mx(px(20.)).h(px(1.)).bg(rgb(DIVIDER)))
+                    .child(whats_new)
+                    .into_any_element();
                 v_flex()
                     .child(Self::settings_header("关于与更新"))
                     .child(about_info(&view).mt(px(24.)))
-                    .child(
-                        self.render_settings_update_card(&view, whats_new)
-                            .mt(px(22.)),
-                    )
+                    .child(self.render_settings_update_card(&view, toggles).mt(px(22.)))
             }
         };
 
@@ -955,9 +1155,13 @@ impl AppShell {
 #[cfg(test)]
 mod tests {
     use super::{
-        SettingsSection, font_trigger_width, settings_section_from_key, settings_section_key,
-        settings_sidebar_width,
+        SettingsFocusSlot, SettingsSection, UpdateSettingsAction, font_trigger_width,
+        settings_section_from_key, settings_section_key, settings_sidebar_width,
     };
+    use std::path::PathBuf;
+
+    use crate::update::UpdateState;
+    use crate::update::manifest::demo_manifest;
 
     #[test]
     fn font_trigger_widens_for_maximum_font_scale() {
@@ -990,5 +1194,79 @@ mod tests {
             settings_section_from_key("unknown"),
             SettingsSection::General
         );
+    }
+
+    #[test]
+    fn update_actions_mount_only_in_their_own_states() {
+        let manifest = demo_manifest();
+        let available = UpdateState::Available(manifest.clone());
+        let downloading = UpdateState::Downloading {
+            manifest: manifest.clone(),
+            received: 10,
+            total: 100,
+        };
+        let ready = UpdateState::Ready {
+            manifest: manifest.clone(),
+            installer_path: PathBuf::from("RFM-Setup.exe"),
+        };
+        let failed_retry = UpdateState::Error {
+            message: "下载失败".to_string(),
+            manifest: Some(manifest.clone()),
+        };
+        let failed_check = UpdateState::Error {
+            message: "检查失败".to_string(),
+            manifest: None,
+        };
+
+        assert!(UpdateSettingsAction::Details.is_mounted(&available, false, false));
+        assert!(UpdateSettingsAction::ManualCheck.is_mounted(&available, false, false));
+        assert!(UpdateSettingsAction::Check.is_mounted(&UpdateState::Idle, false, false));
+        assert!(UpdateSettingsAction::Check.is_mounted(&UpdateState::UpToDate, false, false));
+        assert!(UpdateSettingsAction::Check.is_mounted(&failed_retry, false, false));
+        assert!(UpdateSettingsAction::Check.is_mounted(&failed_check, false, false));
+        assert!(UpdateSettingsAction::RetryDownload.is_mounted(&failed_retry, false, false));
+        assert!(!UpdateSettingsAction::RetryDownload.is_mounted(&failed_check, false, false));
+        assert!(UpdateSettingsAction::Cancel.is_mounted(&downloading, false, false));
+        assert!(!UpdateSettingsAction::Cancel.is_mounted(&downloading, false, true));
+        assert!(UpdateSettingsAction::OpenReleases.is_mounted(&ready, true, false));
+        assert!(!UpdateSettingsAction::OpenReleases.is_mounted(&ready, false, false));
+        assert!(UpdateSettingsAction::Install.is_mounted(&ready, false, false));
+        assert!(!UpdateSettingsAction::Install.is_mounted(&ready, true, false));
+        assert!(!UpdateSettingsAction::Install.is_mounted(&UpdateState::Checking, false, false));
+        for action in [
+            UpdateSettingsAction::Details,
+            UpdateSettingsAction::ManualCheck,
+            UpdateSettingsAction::Check,
+            UpdateSettingsAction::RetryDownload,
+            UpdateSettingsAction::Cancel,
+            UpdateSettingsAction::OpenReleases,
+        ] {
+            assert!(!action.is_mounted(&ready, false, false));
+        }
+    }
+
+    #[test]
+    fn settings_focus_slots_require_settings_page_and_matching_section() {
+        let ready = UpdateState::Ready {
+            manifest: demo_manifest(),
+            installer_path: PathBuf::from("RFM-Setup.exe"),
+        };
+        let nav = SettingsFocusSlot::Nav;
+        assert!(nav.is_mounted(true, SettingsSection::General, &ready, false, false));
+        assert!(!nav.is_mounted(false, SettingsSection::About, &ready, false, false));
+
+        let install = SettingsFocusSlot::Update(UpdateSettingsAction::Install);
+        assert!(!install.is_mounted(true, SettingsSection::General, &ready, false, false));
+        assert!(!install.is_mounted(true, SettingsSection::About, &ready, true, false));
+        assert!(install.is_mounted(true, SettingsSection::About, &ready, false, false));
+
+        let general = SettingsFocusSlot::GeneralRow;
+        assert!(general.is_mounted(true, SettingsSection::General, &ready, false, false));
+        assert!(!general.is_mounted(true, SettingsSection::Appearance, &ready, false, false));
+        assert!(!general.is_mounted(false, SettingsSection::General, &ready, false, false));
+
+        let about = SettingsFocusSlot::AboutRow;
+        assert!(about.is_mounted(true, SettingsSection::About, &ready, false, false));
+        assert!(!about.is_mounted(true, SettingsSection::General, &ready, false, false));
     }
 }
