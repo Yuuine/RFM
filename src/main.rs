@@ -23,6 +23,7 @@ mod assets;
 // milestones/tests, so the shared modules keep their dead-code allowance.
 #[allow(dead_code)]
 mod config;
+mod console;
 mod crash_guard;
 #[allow(dead_code)]
 mod credentials;
@@ -40,7 +41,7 @@ mod ui;
 mod update;
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::*;
 
@@ -48,7 +49,7 @@ use app::{AppServices, AppShell};
 use config::ConfigProblem;
 use launch::{AppPaths, AutomationScenario};
 use theme::APP_NAME;
-use ui::recovery::{RecoveryLaunch, RecoveryView, recovery_window_options};
+use ui::system::recovery::{RecoveryLaunch, RecoveryView, recovery_window_options};
 
 const USAGE: &str = "\
 usage: RFM [OPTIONS]
@@ -85,6 +86,47 @@ struct CliOptions {
     memory_credentials: bool,
     /// Automation only: pre-drive the UI into a built-in demo state.
     scenario: Option<AutomationScenario>,
+}
+
+/// Compile-time build class used to gate unattended update checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AutoUpdateBuild {
+    /// Release build without `cfg(test)`.
+    Formal,
+    /// Debug build (`debug_assertions`).
+    Debug,
+    /// Test harness (`cfg(test)`), regardless of profile.
+    Test,
+}
+
+impl AutoUpdateBuild {
+    fn current() -> Self {
+        if cfg!(test) {
+            Self::Test
+        } else if cfg!(debug_assertions) {
+            Self::Debug
+        } else {
+            Self::Formal
+        }
+    }
+}
+
+impl CliOptions {
+    /// Whether this launch may schedule automatic update checks. Only formal,
+    /// non-test launches without automation, isolation or smoke-test options
+    /// qualify.
+    fn allows_auto_updates(
+        &self,
+        data_dir_override: Option<&Path>,
+        build: AutoUpdateBuild,
+    ) -> bool {
+        build == AutoUpdateBuild::Formal
+            && self.data_dir.is_none()
+            && data_dir_override.is_none()
+            && self.scenario.is_none()
+            && self.exit_after_ms.is_none()
+            && !self.memory_credentials
+    }
 }
 
 enum Command {
@@ -249,6 +291,13 @@ fn cli_output(text: &str, stderr: bool) {
 
 fn main() {
     let raw_args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if console::is_console_host(&raw_args) {
+        let args: Vec<String> = raw_args
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        std::process::exit(console::run_console_host(&args));
+    }
     match crash_guard::parse_guard_args(raw_args.clone()) {
         Ok(Some(invocation)) => {
             run_crash_guard(invocation);
@@ -279,6 +328,8 @@ fn main() {
     // Data paths: production layout from `crate::config::paths`, or the
     // automation override (`--data-dir` beats `RFM_DATA_DIR`).
     let data_dir_override = options.data_dir.clone().or_else(launch::env_data_dir);
+    let allow_auto_updates =
+        options.allows_auto_updates(data_dir_override.as_deref(), AutoUpdateBuild::current());
     let paths = match AppPaths::resolve(data_dir_override.as_deref()) {
         Ok(paths) => paths,
         Err(error) => {
@@ -308,7 +359,7 @@ fn main() {
 
     // Profile store + credential store + SSH engine (no network yet). When
     // the recovery window is shown these are opened only after confirmation.
-    let services = if problems.is_empty() {
+    let mut services = if problems.is_empty() {
         match AppServices::open(&paths, memory_credentials) {
             Ok(services) => Some(services),
             Err(message) => {
@@ -319,6 +370,9 @@ fn main() {
     } else {
         None
     };
+    if let Some(services) = services.as_mut() {
+        services.allow_auto_updates = allow_auto_updates;
+    }
 
     if let Some(services) = &services {
         crash_guard::spawn_guard_logged(services.log(), &raw_args);
@@ -390,7 +444,7 @@ fn run_crash_guard(invocation: crash_guard::GuardInvocation) {
             init_gpui(cx);
             let window_options = app::window_options(cx);
             gpui_kit::open_window(window_options, cx, move |window, cx| {
-                cx.new(|cx| ui::crash::CrashView::new(window, cx, report))
+                cx.new(|cx| ui::system::crash::CrashView::new(window, cx, report))
             })
             .detach_and_log_err(cx);
         });
@@ -415,7 +469,10 @@ fn init_gpui(cx: &mut App) {
 
 #[cfg(test)]
 mod cli_tests {
-    use super::{APP_NAME, AutomationScenario, CliOptions, Command, parse_args, version_line};
+    use super::{
+        APP_NAME, AutoUpdateBuild, AutomationScenario, CliOptions, Command, parse_args,
+        version_line,
+    };
     use std::path::PathBuf;
 
     fn args(list: &[&str]) -> Vec<String> {
@@ -515,6 +572,41 @@ mod cli_tests {
         };
         assert!(error.contains("dialog-password"), "{error}");
         assert!(parse_args(args(&["--automation-scenario"])).is_err());
+    }
+
+    #[test]
+    fn current_build_mode_is_test_in_unit_tests() {
+        assert_eq!(AutoUpdateBuild::current(), AutoUpdateBuild::Test);
+    }
+
+    #[test]
+    fn auto_updates_allowed_only_for_formal_unobstructed_launches() {
+        let plain = run_options(&[]);
+        assert!(plain.allows_auto_updates(None, AutoUpdateBuild::Formal));
+        for mode in [AutoUpdateBuild::Debug, AutoUpdateBuild::Test] {
+            assert!(!plain.allows_auto_updates(None, mode), "{mode:?}");
+        }
+
+        let data_dir = run_options(&["--data-dir", r"C:\temp\rfm"]);
+        let cli_override = data_dir.data_dir.clone();
+        assert!(!data_dir.allows_auto_updates(cli_override.as_deref(), AutoUpdateBuild::Formal));
+
+        let env_override = PathBuf::from(r"C:\env\rfm");
+        assert!(!plain.allows_auto_updates(Some(env_override.as_path()), AutoUpdateBuild::Formal));
+
+        for options in [
+            run_options(&["--memory-credentials"]),
+            run_options(&["--exit-after-ms", "700"]),
+        ] {
+            assert!(!options.allows_auto_updates(None, AutoUpdateBuild::Formal));
+        }
+        for name in AutomationScenario::NAMES {
+            let options = run_options(&["--automation-scenario", name]);
+            assert!(
+                !options.allows_auto_updates(None, AutoUpdateBuild::Formal),
+                "{name}"
+            );
+        }
     }
 
     #[test]

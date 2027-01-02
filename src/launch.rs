@@ -159,8 +159,17 @@ pub enum AutomationScenario {
     LogConsole,
     /// Three tabs: a home tab, an active connected tab and a connecting tab.
     Tabs,
+    /// Connected remote tab with the close-tab confirmation open (running
+    /// remote consoles).
+    ConsoleCloseConfirm,
+    /// Connected remote tab with the path-bar console command completion bar
+    /// open (`cm` typed).
+    ConsoleSuggest,
     /// Connected remote view with the shared drawer transfer page open.
     TransferPanel,
+    /// Connected remote view with a long breadcrumb path, symlink rows, the
+    /// details panel open and an active transfer job in the sidebar.
+    RemoteFixtures,
     /// Connected remote view with the conflict dialog (design 07) open.
     TransferConflict,
     /// Connected remote view with automatic reconnect in its first attempt.
@@ -175,7 +184,7 @@ pub enum AutomationScenario {
 
 impl AutomationScenario {
     /// Every accepted scenario name, in help-text order.
-    pub const NAMES: [&'static str; 31] = [
+    pub const NAMES: [&'static str; 34] = [
         "dialog-password",
         "dialog-privatekey",
         "dialog-errors",
@@ -201,7 +210,10 @@ impl AutomationScenario {
         "remote-rename",
         "log-console",
         "tabs",
+        "console-close-confirm",
+        "console-suggest",
         "transfer-panel",
+        "remote-fixtures",
         "transfer-conflict",
         "reconnecting",
         "reconnect-failed",
@@ -237,7 +249,10 @@ impl AutomationScenario {
             "remote-rename" => Some(Self::RemoteRename),
             "log-console" => Some(Self::LogConsole),
             "tabs" => Some(Self::Tabs),
+            "console-close-confirm" => Some(Self::ConsoleCloseConfirm),
+            "console-suggest" => Some(Self::ConsoleSuggest),
             "transfer-panel" => Some(Self::TransferPanel),
+            "remote-fixtures" => Some(Self::RemoteFixtures),
             "transfer-conflict" => Some(Self::TransferConflict),
             "reconnecting" => Some(Self::Reconnecting),
             "reconnect-failed" => Some(Self::ReconnectFailed),
@@ -276,7 +291,10 @@ impl AutomationScenario {
             Self::RemoteRename => "remote-rename",
             Self::LogConsole => "log-console",
             Self::Tabs => "tabs",
+            Self::ConsoleCloseConfirm => "console-close-confirm",
+            Self::ConsoleSuggest => "console-suggest",
             Self::TransferPanel => "transfer-panel",
+            Self::RemoteFixtures => "remote-fixtures",
             Self::TransferConflict => "transfer-conflict",
             Self::Reconnecting => "reconnecting",
             Self::ReconnectFailed => "reconnect-failed",
@@ -327,7 +345,7 @@ mod tests {
             let scenario = AutomationScenario::parse(name).expect(name);
             assert_eq!(scenario.key(), name);
         }
-        assert_eq!(AutomationScenario::NAMES.len(), 31);
+        assert_eq!(AutomationScenario::NAMES.len(), 34);
         assert!(AutomationScenario::parse("nope").is_none());
         assert!(AutomationScenario::parse("").is_none());
     }

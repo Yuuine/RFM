@@ -15,6 +15,7 @@
 //! and remembered secrets; `ConnectRequest::from_profile` ties them together.
 
 mod auth;
+mod console;
 #[cfg(test)]
 mod engine_tests;
 mod known_hosts;
@@ -23,6 +24,8 @@ mod service;
 #[cfg(test)]
 pub(crate) mod test_server;
 
+#[allow(unused_imports)] // re-exported for the UI layer (M1b); unused until then
+pub use console::{ConsoleFailure, ConsoleOpenError, ConsoleRequest};
 #[allow(unused_imports)] // used by the sibling sftp service (M2)
 pub(crate) use service::runtime_handle;
 #[allow(unused_imports)] // re-exported for the UI layer (M1b); unused until then

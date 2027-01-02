@@ -2,7 +2,7 @@
 
 use gpui_kit::*;
 
-use crate::ui::font_scale::font_px;
+use crate::ui::style::font_scale::font_px;
 
 /// Renders a compact status badge (e.g. 当前版本 / 预发布 / 标签).
 pub(crate) fn badge(label: impl Into<SharedString>, fg: u32, bg: u32, border: u32) -> Div {

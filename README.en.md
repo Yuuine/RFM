@@ -27,6 +27,8 @@
   <img src="assets/screenshots/main-window.png" width="900" alt="RFM main window screenshot">
 </p>
 
+<p align="center"><a href="playground/README.md">Run the interactive playground locally</a> (sample data, no server required)</p>
+
 ---
 
 ## Download

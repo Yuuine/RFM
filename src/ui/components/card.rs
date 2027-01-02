@@ -3,7 +3,7 @@
 use gpui_kit::component::v_flex;
 use gpui_kit::*;
 
-use crate::ui::palette::*;
+use crate::ui::style::palette::*;
 
 /// Standard white rounded card surface with a 1 px border and clipped content.
 pub(crate) fn surface_card(id: impl Into<ElementId>) -> Stateful<Div> {
@@ -14,5 +14,6 @@ pub(crate) fn surface_card(id: impl Into<ElementId>) -> Stateful<Div> {
         .bg(rgb(WHITE))
         .border_1()
         .border_color(rgb(BORDER))
+        .shadow_sm()
         .overflow_hidden()
 }

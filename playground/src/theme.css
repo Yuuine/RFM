@@ -1,0 +1,14 @@
+:root {
+  color-scheme: light;
+  --blue: #1676d2;
+  --ink: #1c2430;
+  --mut: #647082;
+  --soft: #a3aebb;
+  --line: #dce5ef;
+  --pale: #e3f0fd;
+  --hover: #f7fafd;
+  --radius: 10px;
+  --radius-sm: 6px;
+  --radius-lg: 12px;
+  --s: 14px;
+}
