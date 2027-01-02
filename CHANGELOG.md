@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.5](https://github.com/Yuuine/RFM/compare/v0.1.4...v0.1.5) - 2027-01-02
+
+### Added
+
+- add automatic update checks and prompts
+- redesign the native file workspace
+- add an interactive RFM playground
+- open remote console from the path bar
+
+### Fixed
+
+- *(deps)* update zbus and zgvariant for security advisories
+
+### Other
+
+- reduce work during window redraws
+- organize native UI modules by feature
+
 ## [0.1.4](https://github.com/Yuuine/RFM/compare/v0.1.3...v0.1.4) - 2026-12-30
 
 ### 新增
