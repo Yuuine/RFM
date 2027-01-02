@@ -14,20 +14,32 @@
 </p>
 
 <p align="center">
-  A lightweight Windows SSH/SFTP client: connect to remote Linux and browse, manage, and transfer files in a Windows Explorer-style interface.
+  RFM is a lightweight SSH/SFTP client for Windows. Browse, manage and transfer files on Linux servers in a familiar File Explorer interface.
 </p>
 
 <p align="center"><a href="README.md">简体中文</a> | English</p>
+
+<p align="center"><a href="#download">Download</a> · <a href="#features">Features</a> · <a href="CHANGELOG.md">Changelog</a></p>
 
 ---
 
 ## Screenshot
 
 <p align="center">
-  <img src="assets/screenshots/main-window.png" width="900" alt="RFM main window screenshot">
+  <img src="assets/screenshots/main-window.png" width="900" alt="RFM showing a remote directory, transfer progress and file details">
 </p>
 
-<p align="center"><a href="playground/README.md">Run the interactive playground locally</a> (sample data, no server required)</p>
+<p align="center">Native Windows client · Sample data</p>
+
+## Features
+
+- **Multiple connections** — Keep servers in separate tabs and pin frequently used folders to the sidebar.
+- **File search** — Filter the current folder or search its subfolders. Results show each file’s location so you can distinguish files with the same name.
+- **Transfers** — Upload and download files or entire folders. Track progress in the queue, retry failed transfers and resume interrupted transfers after reconnecting.
+- **Remote shell** — Open a terminal in the current remote directory over the tab’s existing SSH connection.
+- **Update notifications** — RFM checks for updates automatically. You can download an update, ask for a reminder tomorrow or skip that version.
+
+The [interactive playground](playground/README.md) lets you try file management and transfers locally with sample data. No SSH server is required.
 
 ---
 
@@ -50,7 +62,16 @@
   </tbody>
 </table>
 
-> System requirements: Windows 10 1903+ / Windows 11 (x64)
+RFM runs on x64 PCs with Windows 10 (version 1903 or later) or Windows 11.
+
+- **Portable** runs as a single executable. Replace it manually to update.
+- **Installer** adds a Start menu shortcut and supports in-app updates.
+
+The features above describe the current source tree. See the [latest release notes](https://github.com/Yuuine/RFM/releases/latest) for what’s in the download.
+
+## Project documentation
+
+[Architecture](docs/architecture.md) · [Maintenance guide](docs/maintenance.md) · [Icon guide](src/icons/README.md)
 
 ---
 

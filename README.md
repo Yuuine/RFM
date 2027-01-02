@@ -3,7 +3,7 @@
 ---
 
 <p align="center">
-  <img src="assets/app-icon.svg" width="160" height="160" alt="RFM application icon">
+  <img src="assets/app-icon.svg" width="160" height="160" alt="RFM 应用图标">
 </p>
 
 <p align="center">
@@ -14,20 +14,32 @@
 </p>
 
 <p align="center">
-  一款轻量的 Windows SSH/SFTP 客户端：连接远程 Linux，以 Windows 资源管理器风格浏览与操作远程文件。
+  RFM 是一款轻量的 Windows SSH/SFTP 客户端。你可以像使用文件资源管理器一样浏览、管理和传输 Linux 服务器上的文件。
 </p>
 
 <p align="center">简体中文 | <a href="README.en.md">English</a></p>
+
+<p align="center"><a href="#下载">下载</a> · <a href="#主要功能">主要功能</a> · <a href="CHANGELOG.md">更新日志</a></p>
 
 ---
 
 ## 应用截图
 
 <p align="center">
-  <img src="assets/screenshots/main-window.png" width="900" alt="RFM 主界面截图">
+  <img src="assets/screenshots/main-window.png" width="900" alt="RFM 主界面，展示远程目录、传输进度和文件详情">
 </p>
 
-<p align="center"><a href="playground/README.md">在本地体验交互原型</a>（使用示例数据，无需服务器）</p>
+<p align="center">Windows 原生客户端 · 示例数据</p>
+
+## 主要功能
+
+- **多标签连接**　在同一窗口切换多台服务器，将常用目录固定到侧栏。
+- **文件搜索**　可以筛选当前目录，也可以搜索所有子目录。搜索结果会列出文件所在位置，方便区分同名文件。
+- **文件传输**　支持批量上传和下载文件与文件夹。队列中可查看进度、重试失败任务，断线重连后可续传。
+- **远程控制台**　在当前远程目录打开终端，复用已有的 SSH 连接。
+- **更新提醒**　自动检查新版本。你可以立即下载、选择明天提醒，或跳过该版本。
+
+[交互原型](playground/README.md)使用本地示例数据，无需连接服务器即可体验文件管理和传输流程。
 
 ---
 
@@ -50,7 +62,16 @@
   </tbody>
 </table>
 
-> 系统要求：Windows 10 1903+ / Windows 11（x64）
+支持 Windows 10（1903 及以上版本）和 Windows 11，均为 x64 架构。
+
+- **绿色版**　单个可执行文件，免安装，更新时手动替换。
+- **安装版**　提供开始菜单快捷方式，支持在应用内下载并安装更新。
+
+本页介绍当前源码中的功能。已发布版本的功能见[最新发布说明](https://github.com/Yuuine/RFM/releases/latest)。
+
+## 项目文档
+
+[架构说明](docs/architecture.md) · [维护指南](docs/maintenance.md) · [图标规范](src/icons/README.md)
 
 ---
 

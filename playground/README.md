@@ -4,7 +4,7 @@ RFM 远程文件管理客户端的单页交互原型，使用 Vue 3 + TypeScript
 
 ## 本地运行
 
-需要 Node.js 22.12+ 与 npm，从仓库根目录进入子项目：
+建议使用 Node.js 24 和 npm。当前 Vitest 支持的 Node.js 版本范围为 `^22.12.0 || ^24.0.0 || >=26.0.0`。在仓库根目录运行以下命令。
 
 ```powershell
 cd playground
@@ -73,7 +73,7 @@ npm run preview    # 本地预览 dist/ 构建产物
 
 ## 共享资源与构建产物
 
-- 主题：`src/theme.css` 提供颜色、圆角与字号回退变量，`src/main.ts` 从仓库 `themes/rfm-light.json` 映射 `--blue`、`--ink`、`--mut`、`--soft`、`--line`、`--pale`、`--hover`、`--s`、`--radius-sm`、`--radius-lg` 等变量。
+- 主题：`src/theme.css` 提供颜色、圆角与字号回退变量，`src/main.ts` 从仓库 `themes/rfm-light.json` 映射 `--blue`、`--ink`、`--mut`、`--soft`、`--line`、`--pale`、`--hover`、`--s`、`--radius-sm`、`--radius-lg` 等变量。`src/App.vue`、`src/components/shell/FileTable.vue` 与 `src/model/settings.ts` 还读取仓库 `themes/rfm-visual.json` 的列表行高、文件图标尺寸、图标间距与正文字号。
 - 图标：界面线性图标与文件/文件夹图标在 `playground/` 内实现，应用 logo 复用仓库 `assets/app-icon.svg`，无外链资源。
-- Vite 开发服务仅允许访问 `playground/` 以及 `themes/rfm-light.json`、`assets/app-icon.svg` 两个上层文件，不暴露整个仓库。`base` 为相对路径 `./`，`dist/` 可在任意子路径离线托管。
+- Vite 开发服务仅允许访问 `playground/` 以及 `themes/rfm-light.json`、`themes/rfm-visual.json`、`assets/app-icon.svg` 三个上层文件，不暴露整个仓库。`base` 为相对路径 `./`，`dist/` 可在任意子路径离线托管。
 - `node_modules/`、`dist/`、Vite/vitest 缓存与测试产物、`*.tsbuildinfo` 等由 `.gitignore` 忽略，依赖版本由 `package-lock.json` 锁定。
