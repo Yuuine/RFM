@@ -24,15 +24,15 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::AppShell;
-use crate::assets::ExtraIcon;
 use crate::config::{AuthMethodKind, ProfileDraft, ProfileId, SecretInput, ValidationErrors};
 use crate::ssh::ConnectCredential;
 use crate::ui::font_scale::font_px;
+use crate::ui::icons::{IconSlot, UiIcon, icon as render_icon};
 use crate::ui::palette::*;
 use crate::ui::state::{ConnectSource, ToastKind, resolve_dialog_credential};
 use crate::ui::widgets::*;
@@ -707,12 +707,12 @@ impl AppShell {
                 .unwrap_or_else(|| "连接到远程主机".to_string()),
         };
 
-        // ---- header (rel y 20..44) -------------------------------------
+        // ---- header (rel y 18..44) -------------------------------------
         let view_close = view.clone();
         let header = h_flex()
             .items_center()
             .justify_between()
-            .pt(px(20.))
+            .pt(px(18.))
             .px(px(24.))
             .h(px(44.))
             .child(
@@ -725,12 +725,13 @@ impl AppShell {
             .child(
                 icon_btn(
                     "dialog-close",
-                    Icon::new(ExtraIcon::X),
-                    24.,
-                    12.,
+                    UiIcon::Close,
+                    28.,
+                    IconSlot::Menu,
                     TEXT_SECONDARY,
                     0xF0F0F0,
                 )
+                .rounded(px(8.))
                 .on_click(move |_, _window, cx| {
                     view_close.update(cx, |this, cx| this.close_connect_dialog(cx));
                 }),
@@ -800,8 +801,8 @@ impl AppShell {
         let auth_row = h_flex()
             .items_center()
             .w_full()
-            .mt(px(28.))
-            .h(px(30.))
+            .mt(px(18.))
+            .h(px(36.))
             .child(field_label("认证方式"))
             .child(
                 h_flex()
@@ -831,36 +832,28 @@ impl AppShell {
         let mut form = v_flex()
             .w_full()
             .px(px(24.))
-            .child(with_error(32., name_row, None));
-        form = form.child(with_error(28., host_row, None));
+            .child(with_error(22., name_row, None));
+        form = form.child(with_error(18., host_row, None));
         form = form.child(with_error(
-            28.,
+            18.,
             username_row,
             dialog.errors.username.as_deref(),
         ));
         form = form.child(auth_row);
 
-        let divider_mt = if dialog.form_error.is_some() {
-            16.
-        } else if is_private_key {
-            20.
-        } else {
-            25.
-        };
-
         if !is_private_key {
             // 05a: 密码 + eye, 记住密码 checkbox.
             let eye_icon = if dialog.password_visible {
-                IconName::EyeOff
+                UiIcon::EyeOff
             } else {
-                IconName::Eye
+                UiIcon::Eye
             };
             let view_eye = view.clone();
             let eye = icon_btn(
                 "dialog-password-eye",
-                Icon::new(eye_icon),
+                eye_icon,
                 24.,
-                16.,
+                IconSlot::Menu,
                 TEXT_SECONDARY,
                 0xF0F0F0,
             )
@@ -879,7 +872,7 @@ impl AppShell {
                 ),
             );
             form = form.child(with_error(
-                28.,
+                18.,
                 password_row,
                 dialog.password_error.as_deref(),
             ));
@@ -902,13 +895,17 @@ impl AppShell {
             // 05b: 私钥文件 + 浏览…, 口令 + eye, 记住口令, helper text.
             let browse = if connecting {
                 btn_disabled("dialog-browse", "浏览…", 36., 12.)
-                    .w(px(78.))
+                    .min_w(px(84.))
                     .flex_shrink_0()
+                    .text_size(font_px(14.))
+                    .font_weight(FontWeight::MEDIUM)
             } else {
                 let view_browse = view.clone();
                 btn("dialog-browse", "浏览…", BtnKind::Secondary, 36., 12.)
-                    .w(px(78.))
+                    .min_w(px(84.))
                     .flex_shrink_0()
+                    .text_size(font_px(14.))
+                    .font_weight(FontWeight::MEDIUM)
                     .on_click(move |_, window, cx| {
                         view_browse.update(cx, |this, cx| this.browse_private_key(window, cx));
                     })
@@ -922,7 +919,7 @@ impl AppShell {
                         .items_center()
                         .flex_1()
                         .min_w_0()
-                        .gap(px(14.))
+                        .gap(px(10.))
                         .child(
                             dialog_input_el(
                                 "dialog-key-path",
@@ -936,19 +933,19 @@ impl AppShell {
                         )
                         .child(browse),
                 );
-            form = form.child(with_error(28., key_row, dialog.errors.key_path.as_deref()));
+            form = form.child(with_error(18., key_row, dialog.errors.key_path.as_deref()));
 
             let eye_icon = if dialog.passphrase_visible {
-                IconName::EyeOff
+                UiIcon::EyeOff
             } else {
-                IconName::Eye
+                UiIcon::Eye
             };
             let view_eye = view.clone();
             let eye = icon_btn(
                 "dialog-passphrase-eye",
-                Icon::new(eye_icon),
+                eye_icon,
                 24.,
-                16.,
+                IconSlot::Menu,
                 TEXT_SECONDARY,
                 0xF0F0F0,
             )
@@ -967,14 +964,14 @@ impl AppShell {
                 ),
             );
             form = form.child(with_error(
-                20.,
+                18.,
                 passphrase_row,
                 dialog.password_error.as_deref(),
             ));
 
             let view_remember = view.clone();
             form = form.child(
-                h_flex().items_center().mt(px(14.)).pl(px(92.)).child(
+                h_flex().items_center().mt(px(12.)).pl(px(92.)).child(
                     checkbox(
                         "dialog-remember-passphrase",
                         "记住口令",
@@ -988,7 +985,7 @@ impl AppShell {
             );
             form = form.child(
                 div()
-                    .mt(px(21.))
+                    .mt(px(10.))
                     .pl(px(92.))
                     .text_size(font_px(12.))
                     .line_height(font_px(16.))
@@ -1011,8 +1008,7 @@ impl AppShell {
                     .border_1()
                     .border_color(rgb(0xF1B8B4))
                     .child(
-                        Icon::new(IconName::CircleAlert)
-                            .size(px(16.))
+                        render_icon(UiIcon::Alert, IconSlot::Menu)
                             .flex_shrink_0()
                             .text_color(rgb(DANGER)),
                     )
@@ -1028,30 +1024,35 @@ impl AppShell {
             );
         }
 
-        form = form.child(div().w_full().h(px(1.)).mt(px(divider_mt)).bg(rgb(DIVIDER)));
-
         // ---- footer: cancel / save & connect ------------------------------
         let view_cancel = view.clone();
-        let cancel = btn("dialog-cancel", "取消", BtnKind::Secondary, 36., 28.).on_click(
-            move |_, _window, cx| {
+        let cancel = btn("dialog-cancel", "取消", BtnKind::Secondary, 36., 20.)
+            .min_w(px(84.))
+            .text_size(font_px(14.))
+            .font_weight(FontWeight::MEDIUM)
+            .on_click(move |_, _window, cx| {
                 view_cancel.update(cx, |this, cx| this.close_connect_dialog(cx));
-            },
-        );
+            });
         let primary = if connecting {
-            btn_disabled("dialog-save", "保存并连接", 36., 23.)
+            btn_disabled("dialog-save", "保存并连接", 36., 20.)
+                .min_w(px(84.))
+                .text_size(font_px(14.))
+                .font_weight(FontWeight::MEDIUM)
         } else {
             let view_save = view.clone();
-            btn("dialog-save", "保存并连接", BtnKind::Primary, 36., 23.).on_click(
-                move |_, window, cx| {
+            btn("dialog-save", "保存并连接", BtnKind::Primary, 36., 20.)
+                .min_w(px(84.))
+                .text_size(font_px(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .on_click(move |_, window, cx| {
                     view_save.update(cx, |this, cx| this.submit_dialog(window, cx));
-                },
-            )
+                })
         };
         let status = h_flex()
             .flex_1()
             .min_w_0()
             .items_center()
-            .gap(px(6.))
+            .gap(px(7.))
             .when_some(
                 if connecting { pending_label } else { None },
                 |row, label| {
@@ -1068,8 +1069,8 @@ impl AppShell {
             .items_center()
             .w_full()
             .px(px(24.))
-            .mt(px(27.))
-            .pb(px(24.))
+            .pt(px(18.))
+            .pb(px(22.))
             .child(status)
             .child(
                 h_flex()
@@ -1086,6 +1087,7 @@ impl AppShell {
             .border_color(rgb(BORDER))
             .rounded(px(18.))
             .shadow_lg()
+            .overflow_hidden()
             .child(header)
             .child(form)
             .child(footer);
@@ -1148,7 +1150,7 @@ fn with_error(margin_top: f32, row: Div, error: Option<&str>) -> Div {
     column
 }
 
-/// Styled GPUI Kit text input (36 px high, 4 px radius, IME capable).
+/// Styled GPUI Kit text input (36 px high, 10 px radius, IME capable).
 fn dialog_input_el(
     id: &'static str,
     state: &Entity<InputState>,

@@ -35,7 +35,7 @@
     "secondary.active.background": "#E7F0F9",
     "secondary.foreground": "#1C2430",
 
-    "muted.background": "#F2F6FB",
+    "muted.background": "#EDF2F8",
     "muted.foreground": "#647082",
 
     "button.background": "#FFFFFF",
@@ -102,25 +102,25 @@
     "scrollbar.thumb.background": "#C5CFDBE6",
     "scrollbar.thumb.hover.background": "#AEBBCC",
 
-    "sidebar.background": "#F7FAFD",
+    "sidebar.background": "#F5F8FC",
     "sidebar.foreground": "#1C2430",
-    "sidebar.border": "#DCE5EF",
+    "sidebar.border": "#D6E0EC",
     "sidebar.accent.background": "#E3F0FD",
     "sidebar.accent.foreground": "#1676D2",
     "sidebar.primary.background": "#1676D2",
     "sidebar.primary.foreground": "#FFFFFF",
 
-    "title_bar.background": "#F2F6FB",
-    "title_bar.border": "#DCE5EF",
-    "status_bar.background": "#F2F6FB",
-    "status_bar.border": "#DCE5EF",
+    "title_bar.background": "#EDF2F8",
+    "title_bar.border": "#D9E2EF",
+    "status_bar.background": "#F8FAFD",
+    "status_bar.border": "#DFE5EE",
 
     "list.background": "#FFFFFF",
     "list.even.background": "#F7FAFD",
     "list.head.background": "#F7FAFD",
     "list.hover.background": "#F2F6FB",
     "list.active.background": "#E3F0FD",
-    "list.active.border": "#1676D2",
+    "list.active.border": "#8BB8F4",
     "list.highlight.foreground": "#1676D2",
 
     "table.background": "#FFFFFF",
@@ -131,7 +131,7 @@
     "table.foot.foreground": "#647082",
     "table.hover.background": "#F7FAFD",
     "table.active.background": "#E3F0FD",
-    "table.active.border": "#1676D2",
+    "table.active.border": "#8BB8F4",
     "table.row.border": "#E9EFF5",
 
     "popover.background": "#FFFFFF",
@@ -155,11 +155,11 @@
     "description_list.label.foreground": "#647082",
 
     "tab.background": "#00000000",
-    "tab.foreground": "#647082",
+    "tab.foreground": "#546783",
     "tab.active.background": "#FFFFFF",
-    "tab.active.foreground": "#1676D2",
-    "tab_bar.background": "#F2F6FB",
-    "tab_bar.segmented.background": "#F2F6FB",
+    "tab.active.foreground": "#15263C",
+    "tab_bar.background": "#EDF2F8",
+    "tab_bar.segmented.background": "#EDF2F8",
 
     "base.blue": "#1676D2",
     "base.blue.light": "#E3F0FD",

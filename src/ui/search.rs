@@ -142,6 +142,14 @@ impl SearchState {
             && (self.scanning || self.completed)
     }
 
+    /// True when an engine event for `request_id` still belongs to the
+    /// recursive view currently displayed for `root`/`query`.
+    pub fn accepts_event_for_view(&self, request_id: RequestId, root: &str, query: &str) -> bool {
+        self.request_id == Some(request_id)
+            && self.recursive_active(query)
+            && self.is_current_for(root, query)
+    }
+
     /// Waiting for first results (debounce pending or scan in flight).
     pub fn is_pending(&self) -> bool {
         self.error.is_none() && !self.completed
@@ -712,6 +720,28 @@ mod tests {
         let second = state.begin_scan("/root", "txt");
         assert!(second > id);
         assert!(!state.accept_finished(id, 0, 0, false));
+    }
+
+    #[test]
+    fn event_view_guard_requires_current_request_and_recursive_view() {
+        let mut state = SearchState {
+            scope: SearchScope::Recursive,
+            ..Default::default()
+        };
+        let id = state.begin_scan("/root", "txt");
+        assert!(state.accepts_event_for_view(id, "/root", "txt"));
+        // Case/whitespace-only input changes continue the same scan.
+        assert!(state.accepts_event_for_view(id, "/root", "  TXT "));
+        assert!(!state.accepts_event_for_view(id + 1, "/root", "txt"));
+        assert!(!state.accepts_event_for_view(id, "/other", "txt"));
+        assert!(!state.accepts_event_for_view(id, "/root", "pdf"));
+        assert!(!state.accepts_event_for_view(id, "/root", ""));
+
+        state.scope = SearchScope::CurrentDir;
+        assert!(!state.accepts_event_for_view(id, "/root", "txt"));
+        state.scope = SearchScope::Recursive;
+        state.reset_scan();
+        assert!(!state.accepts_event_for_view(id, "/root", "txt"));
     }
 
     #[test]

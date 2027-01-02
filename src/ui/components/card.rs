@@ -14,5 +14,6 @@ pub(crate) fn surface_card(id: impl Into<ElementId>) -> Stateful<Div> {
         .bg(rgb(WHITE))
         .border_1()
         .border_color(rgb(BORDER))
+        .shadow_sm()
         .overflow_hidden()
 }

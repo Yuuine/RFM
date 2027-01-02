@@ -9,14 +9,14 @@
 
 use std::time::Instant;
 
-use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::AppShell;
-use crate::assets::ExtraIcon;
-use crate::ui::components::{modal_card, modal_layer, yang_btn};
+use crate::ui::components::{BtnKind, btn, modal_card, modal_layer};
 use crate::ui::font_scale::font_px;
+use crate::ui::icons::{IconSlot, UiIcon, icon as render_icon};
 use crate::ui::palette::*;
 use crate::ui::state::ToastKind;
 
@@ -30,6 +30,16 @@ pub(crate) enum FontPickerKind {
 }
 
 const PREVIEW_TEXT: &str = "RFM 文件管理器 Aa 123";
+
+/// Persisted choice for a selected preset: picking the probed default stores
+/// `None` so future default-font probing stays automatic.
+fn stored_font_choice(default_family: &str, family: &'static str) -> Option<String> {
+    if family == default_family {
+        None
+    } else {
+        Some(family.to_string())
+    }
+}
 
 impl AppShell {
     pub(crate) fn open_font_picker(&mut self, kind: FontPickerKind, cx: &mut Context<Self>) {
@@ -70,11 +80,7 @@ impl AppShell {
             FontPickerKind::Ui => self.fonts.default_ui.clone(),
             FontPickerKind::Mono => self.fonts.default_mono.clone(),
         };
-        let stored = if family == default_family {
-            None
-        } else {
-            Some(family.to_string())
-        };
+        let stored = stored_font_choice(&default_family, family);
         let result = self.settings.update(|settings| match kind {
             FontPickerKind::Ui => settings.ui_font_family = stored,
             FontPickerKind::Mono => settings.mono_font_family = stored,
@@ -136,8 +142,9 @@ impl AppShell {
                     )
                     .child(
                         div()
-                            .mt(px(2.))
-                            .text_size(font_px(12.5))
+                            .mt(px(3.))
+                            .text_size(font_px(13.))
+                            .line_height(font_px(18.))
                             .text_color(rgb(TEXT_SECONDARY))
                             .child(subtitle),
                     ),
@@ -159,8 +166,7 @@ impl AppShell {
                         close_view.update(cx, |this, cx| this.close_font_picker(cx));
                     })
                     .child(
-                        Icon::new(ExtraIcon::X)
-                            .size(px(14.))
+                        render_icon(UiIcon::Close, IconSlot::Inline)
                             .text_color(rgb(TEXT_SECONDARY)),
                     ),
             );
@@ -184,14 +190,7 @@ impl AppShell {
                         .text_color(rgb(if installed { TEXT } else { TEXT_DISABLED }))
                         .whitespace_nowrap()
                         .child(family),
-                )
-                .when(selected && installed, |el| {
-                    el.child(
-                        Icon::new(IconName::Check)
-                            .size(px(14.))
-                            .text_color(rgb(PRIMARY)),
-                    )
-                });
+                );
             let preview = div()
                 .flex_1()
                 .min_w(px(0.))
@@ -200,7 +199,7 @@ impl AppShell {
                 .when(installed, |el| el.font_family(family))
                 .child(
                     div()
-                        .text_size(font_px(13.5))
+                        .text_size(font_px(13.))
                         .text_color(rgb(if installed {
                             TEXT_SECONDARY
                         } else {
@@ -219,7 +218,14 @@ impl AppShell {
                 .rounded(px(10.))
                 .when(selected && installed, |el| el.bg(rgb(0xF0F4F9)))
                 .child(name)
-                .child(preview);
+                .child(preview)
+                .when(selected && installed, |el| {
+                    el.child(
+                        render_icon(UiIcon::Check, IconSlot::Inline)
+                            .flex_shrink_0()
+                            .text_color(rgb(PRIMARY)),
+                    )
+                });
             if installed {
                 let select_view = view.clone();
                 row = row
@@ -245,12 +251,14 @@ impl AppShell {
             .pt(px(8.))
             .pb(px(16.))
             .child(
-                yang_btn("font-picker-done", "关闭", 32., 16.).on_click(move |_, _, cx| {
-                    done_view.update(cx, |this, cx| this.close_font_picker(cx));
-                }),
+                btn("font-picker-done", "关闭", BtnKind::Secondary, 32., 14.).on_click(
+                    move |_, _, cx| {
+                        done_view.update(cx, |this, cx| this.close_font_picker(cx));
+                    },
+                ),
             );
 
-        let card = modal_card(580.)
+        let card = modal_card(560.)
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
@@ -269,5 +277,19 @@ impl AppShell {
                 .child(card)
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stored_font_choice;
+
+    #[test]
+    fn choosing_probed_default_keeps_automatic_font_selection() {
+        assert_eq!(stored_font_choice("Segoe UI", "Segoe UI"), None);
+        assert_eq!(
+            stored_font_choice("Segoe UI", "Consolas"),
+            Some("Consolas".to_string())
+        );
     }
 }

@@ -11,15 +11,15 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::app::AppShell;
-use crate::assets::{ExtraIcon, paste_icon};
 use crate::config::DrawerPage;
 use crate::logging::{LogLevel, raw_event};
 use crate::ui::components::{BtnKind, btn, icon_btn, modal_card, modal_layer};
 use crate::ui::font_scale::font_px;
+use crate::ui::icons::{IconSlot, UiIcon, icon as render_icon};
 use crate::ui::palette::*;
 use crate::ui::state::{Screen, ToastKind};
 
@@ -191,7 +191,9 @@ impl AppShell {
                 h_flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(paste_icon(PRIMARY).size(px(18.)))
+                    .child(
+                        render_icon(UiIcon::Paste, IconSlot::Navigation).text_color(rgb(PRIMARY)),
+                    )
                     .child(
                         div()
                             .text_size(font_px(16.))
@@ -203,9 +205,9 @@ impl AppShell {
             .child(
                 icon_btn(
                     "paste-close",
-                    Icon::new(ExtraIcon::X),
+                    UiIcon::Close,
                     24.,
-                    12.,
+                    IconSlot::Custom(12.),
                     TEXT_SECONDARY,
                     0xF0F0F0,
                 )
@@ -223,15 +225,15 @@ impl AppShell {
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| item.path.display().to_string());
             let (icon, color) = if item.is_dir {
-                (Icon::new(ExtraIcon::Folder), 0xE5A11C)
+                (UiIcon::Folder, 0xE5A11C)
             } else {
-                (Icon::new(IconName::File), 0x7A7A7A)
+                (UiIcon::File, 0x7A7A7A)
             };
             let mut row = h_flex()
                 .h(px(24.))
                 .gap(px(6.))
                 .items_center()
-                .child(icon.size(px(15.)).text_color(rgb(color)))
+                .child(render_icon(icon, IconSlot::Custom(15.)).text_color(rgb(color)))
                 .child(
                     div()
                         .text_size(font_px(13.))

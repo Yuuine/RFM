@@ -32,15 +32,16 @@ pub use profile::{
     AuthMethod, AuthMethodKind, DEFAULT_SSH_PORT, PROFILES_FORMAT_VERSION, Profile, ProfileDraft,
     ProfileField, ProfileId, ValidatedProfile, ValidationErrors, format_endpoint,
 };
-pub(crate) use settings::apply_pinned_order;
 #[allow(unused_imports)] // re-exported for the UI layer (M2); unused until then
 pub use settings::{
-    ColumnWidths, DEFAULT_DRAWER_HEIGHT, DEFAULT_FONT_LEVEL, DrawerPage, MAX_DRAWER_HEIGHT,
-    MAX_FONT_LEVEL, MAX_SAVED_HISTORY, MAX_SAVED_TABS, MAX_WINDOW_SIZE, MIN_DRAWER_HEIGHT,
-    MIN_FONT_LEVEL, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, PermissionFormat, PinnedRemotePath,
+    ColumnWidths, DEFAULT_DETAILS_WIDTH, DEFAULT_DRAWER_HEIGHT, DEFAULT_FONT_LEVEL, DrawerPage,
+    ListDensity, MAX_DETAILS_WIDTH, MAX_DRAWER_HEIGHT, MAX_FONT_LEVEL, MAX_SAVED_HISTORY,
+    MAX_SAVED_TABS, MAX_WINDOW_SIZE, MIN_DETAILS_WIDTH, MIN_DRAWER_HEIGHT, MIN_FONT_LEVEL,
+    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, PermissionFormat, PinnedRemotePath,
     SETTINGS_FORMAT_VERSION, SavedTab, SavedTabs, Settings, SettingsError, SettingsStore,
     SortColumn, SortPreference, WhatsNewEntry, WindowGeometry, clamp_font_level,
 };
+pub(crate) use settings::{apply_pinned_order, sanitize_details_width};
 #[allow(unused_imports)] // re-exported for the UI layer (M1b); unused until then
 pub use store::{
     ConfigProblem, DeleteOutcome, ProfileStore, SecretInput, StoreError, StoreNotice, write_atomic,

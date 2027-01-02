@@ -28,6 +28,7 @@ import { HOME } from './model/files';
 import type { Entry, InlineEditKind, Session, SortKey } from './model/files';
 import { createSettings, fontSize } from './model/settings';
 import type { Settings } from './model/settings';
+import visual from '../../themes/rfm-visual.json';
 import { assessClose, affectedJobs } from './shell/closeGuard';
 import type { CloseAssessment, CloseCopy, CloseScope } from './shell/closeGuard';
 import { buildDialog } from './shell/dialogs';
@@ -191,11 +192,18 @@ const modalFailure = computed<ModalFailureKind | null>(() => sim.state.modal);
 const fileOpsBlocked = computed(
   () => !online.value || searchingTree.value || permissionActive.value || reconnectActive.value,
 );
+function rowHeight(value: Density): number {
+  if (value === 'dense') return visual.row_heights[0];
+  if (value === 'air') return visual.row_heights[2];
+  return visual.row_heights[1];
+}
+
 const rootStyle = computed<Record<string, string>>(() => {
   const uiFont = settings.value.uiFont.trim();
   const monoFont = settings.value.monoFont.trim();
   return {
     '--rfm-s': `${fontSize(settings.value.fontLevel)}px`,
+    '--rfm-row': `${rowHeight(density.value)}px`,
     '--rfm-font-sans': uiFont ? `"${uiFont}", ${DEFAULT_FONT_SANS}` : DEFAULT_FONT_SANS,
     '--rfm-mono': monoFont ? `"${monoFont}", ${DEFAULT_FONT_MONO}` : DEFAULT_FONT_MONO,
     '--rfm-drawer-h': `${drawerHeight.value}px`,
@@ -2153,7 +2161,6 @@ onBeforeUnmount(() => {
 
 .rfm-shell {
   --rfm-left: 196px;
-  --rfm-row: 35px;
   --rfm-tab: 42px;
   --rfm-bar: 56px;
   --rfm-foot: 32px;
@@ -2188,14 +2195,6 @@ onBeforeUnmount(() => {
   border: 0;
   border-radius: 0;
   box-shadow: none;
-}
-
-.rfm-shell.dense {
-  --rfm-row: 30px;
-}
-
-.rfm-shell.air {
-  --rfm-row: 42px;
 }
 
 .main-area {

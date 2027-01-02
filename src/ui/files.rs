@@ -957,21 +957,33 @@ const CRUMB_BAR_GAP: f32 = 2.0;
 pub(crate) const BREADCRUMB_RIGHT_GAP: f32 = 12.0;
 
 /// Which trailing breadcrumbs remain visible after width-based truncation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BreadcrumbLayout {
     /// Index of the first visible crumb in the original [`breadcrumbs`] list.
     pub start: usize,
-    /// Whether a leading `…` segment is shown before `crumbs[start]`.
+    /// Whether a leading `…` segment is shown before `crumbs[start]`. Only set
+    /// when at least one real ancestor is omitted.
     pub ellipsis: bool,
+    /// Whether the last visible crumb is too wide for the remaining budget and
+    /// its label must be ellipsized.
+    pub last_truncated: bool,
+    /// Maximum label width for the last crumb when `last_truncated`.
+    pub last_text_width: Option<f32>,
+    /// Maximum total width for the last crumb when `last_truncated`.
+    pub last_max_width: Option<f32>,
 }
 
-fn crumb_width(crumb: &Breadcrumb, measure: &impl Fn(&str) -> f32) -> f32 {
+fn crumb_fixed_width(crumb: &Breadcrumb) -> f32 {
     let icon = if crumb.kind == CrumbKind::Segment {
         0.0
     } else {
         CRUMB_ICON_AND_GAP
     };
-    CRUMB_PADDING_X * 2.0 + icon + measure(&crumb.label)
+    CRUMB_PADDING_X * 2.0 + icon
+}
+
+fn crumb_width(crumb: &Breadcrumb, measure: &impl Fn(&str) -> f32) -> f32 {
+    crumb_fixed_width(crumb) + measure(&crumb.label).max(0.0)
 }
 
 fn crumbs_total_width(widths: &[f32], ellipsis_width: f32, ellipsis: bool) -> f32 {
@@ -989,9 +1001,11 @@ fn crumbs_total_width(widths: &[f32], ellipsis_width: f32, ellipsis: bool) -> f3
 
 /// Chooses the trailing breadcrumbs that fit in `content_width` (the path
 /// bar's inner width, before the trailing blank click area). When the full
-/// trail does not fit, the prefix is replaced by a leading `…` item and the
-/// rightmost (current directory) crumbs are kept; [`BREADCRUMB_RIGHT_GAP`] is
-/// always reserved on the right so the last crumb never touches the border.
+/// trail does not fit, whole leading crumbs are omitted and replaced by a
+/// leading `…` only if at least one real ancestor is hidden. If even the last
+/// crumb is too wide, its label is ellipsized without showing a redundant
+/// leading `…`; [`BREADCRUMB_RIGHT_GAP`] is always reserved on the right so
+/// the last crumb never touches the border.
 pub fn layout_breadcrumbs(
     crumbs: &[Breadcrumb],
     content_width: f32,
@@ -1000,6 +1014,9 @@ pub fn layout_breadcrumbs(
     let full = BreadcrumbLayout {
         start: 0,
         ellipsis: false,
+        last_truncated: false,
+        last_text_width: None,
+        last_max_width: None,
     };
     if crumbs.is_empty() {
         return full;
@@ -1012,8 +1029,29 @@ pub fn layout_breadcrumbs(
     if crumbs_total_width(&widths, 0.0, false) <= budget {
         return full;
     }
-    let ellipsis_width = CRUMB_PADDING_X * 2.0 + measure("…");
-    let mut start = crumbs.len() - 1;
+    let ellipsis_width = CRUMB_PADDING_X * 2.0 + measure("…").max(0.0);
+    let last_index = crumbs.len() - 1;
+    let last_fixed = crumb_fixed_width(&crumbs[last_index]);
+    let truncated_last = |with_ellipsis: bool| {
+        let chrome = if with_ellipsis {
+            ellipsis_width + CRUMB_SEPARATOR_WIDTH + CRUMB_BAR_GAP * 2.0 + last_fixed
+        } else {
+            last_fixed
+        };
+        let text_width = (budget - chrome).max(0.0).floor();
+        BreadcrumbLayout {
+            start: last_index,
+            ellipsis: with_ellipsis,
+            last_truncated: true,
+            last_text_width: Some(text_width),
+            last_max_width: Some(last_fixed + text_width),
+        }
+    };
+    if last_index == 0 {
+        return truncated_last(false);
+    }
+
+    let mut start = last_index;
     while start > 0 {
         let candidate = start - 1;
         if crumbs_total_width(&widths[candidate..], ellipsis_width, true) <= budget {
@@ -1022,10 +1060,18 @@ pub fn layout_breadcrumbs(
             break;
         }
     }
-    BreadcrumbLayout {
-        start,
-        ellipsis: true,
+    if crumbs_total_width(&widths[start..], ellipsis_width, true) <= budget {
+        return BreadcrumbLayout {
+            start,
+            ellipsis: true,
+            last_truncated: false,
+            last_text_width: None,
+            last_max_width: None,
+        };
     }
+    let ellipsis_and_last_chrome =
+        ellipsis_width + CRUMB_SEPARATOR_WIDTH + CRUMB_BAR_GAP * 2.0 + last_fixed;
+    truncated_last(budget >= ellipsis_and_last_chrome)
 }
 
 /// Formats a size in bytes with B / KB / MB / GB / TB (1 decimal for >= KB).
@@ -1665,6 +1711,29 @@ mod tests {
     }
 
     #[test]
+    fn table_specs_keep_column_labels_permission_formats_and_kinds() {
+        let labels: Vec<&str> = Column::ALL.into_iter().map(Column::label).collect();
+        assert_eq!(labels, vec!["名称", "大小", "修改时间", "权限", "类型"]);
+
+        let mut folder = entry("docs", EntryKind::Directory, None, None);
+        folder.mode = Some(0o040_755);
+        assert_eq!(
+            format_entry_mode(&folder, PermissionFormat::Rwx),
+            "drwxr-xr-x"
+        );
+        assert_eq!(
+            format_entry_mode(&folder, PermissionFormat::Numeric),
+            "0755"
+        );
+        assert_eq!(format_entry_size(&folder), "—");
+
+        assert_eq!(EntryKind::Directory.label(), "文件夹");
+        assert_eq!(EntryKind::File.label(), "文件");
+        assert_eq!(EntryKind::Symlink.label(), "符号链接");
+        assert_eq!(EntryKind::Other.label(), "其他");
+    }
+
+    #[test]
     fn rename_updates_row_selection_and_anchor() {
         let mut b = browser();
         listed(
@@ -1761,6 +1830,20 @@ mod tests {
             BreadcrumbLayout {
                 start: 0,
                 ellipsis: false,
+                last_truncated: false,
+                last_text_width: None,
+                last_max_width: None,
+            }
+        );
+        let empty = layout_breadcrumbs(&[], 100.0, |label| label.chars().count() as f32 * 10.0);
+        assert_eq!(
+            empty,
+            BreadcrumbLayout {
+                start: 0,
+                ellipsis: false,
+                last_truncated: false,
+                last_text_width: None,
+                last_max_width: None,
             }
         );
     }
@@ -1775,6 +1858,9 @@ mod tests {
         let narrow = layout_breadcrumbs(&crumbs, 220.0, measure);
         assert!(narrow.ellipsis);
         assert!(narrow.start > 0);
+        assert!(!narrow.last_truncated);
+        assert_eq!(narrow.last_text_width, None);
+        assert_eq!(narrow.last_max_width, None);
         assert_eq!(crumbs.last().unwrap().label, "current");
         assert_eq!(
             crumbs.last().unwrap().label,
@@ -1797,6 +1883,130 @@ mod tests {
     }
 
     #[test]
+    fn breadcrumb_layout_truncates_a_single_overlong_crumb_without_ellipsis() {
+        let measure = |label: &str| label.chars().count() as f32 * 10.0;
+        let crumbs = vec![Breadcrumb {
+            label: "very-long-directory-name".to_string(),
+            path: "/very-long-directory-name".to_string(),
+            kind: CrumbKind::Segment,
+        }];
+        // 24 chars = 240 plus 16 px padding = 256 total; budget is width - 12.
+        let fits = layout_breadcrumbs(&crumbs, 268.0, measure);
+        assert_eq!(
+            fits,
+            BreadcrumbLayout {
+                start: 0,
+                ellipsis: false,
+                last_truncated: false,
+                last_text_width: None,
+                last_max_width: None,
+            }
+        );
+        let truncated = layout_breadcrumbs(&crumbs, 267.0, measure);
+        assert_eq!(
+            truncated,
+            BreadcrumbLayout {
+                start: 0,
+                ellipsis: false,
+                last_truncated: true,
+                last_text_width: Some(239.0),
+                last_max_width: Some(255.0),
+            }
+        );
+    }
+
+    #[test]
+    fn breadcrumb_layout_truncates_a_single_home_crumb_without_ellipsis() {
+        let measure = |label: &str| label.chars().count() as f32 * 10.0;
+        let home = breadcrumbs("/home/user", "/home/user");
+        assert_eq!(home.len(), 1);
+        // 主目录: 16 padding + 21 icon/gap + 30 text = 67; budget is width - 12.
+        let fits = layout_breadcrumbs(&home, 79.0, measure);
+        assert!(!fits.ellipsis);
+        assert!(!fits.last_truncated);
+        let narrow = layout_breadcrumbs(&home, 78.0, measure);
+        assert_eq!(
+            narrow,
+            BreadcrumbLayout {
+                start: 0,
+                ellipsis: false,
+                last_truncated: true,
+                last_text_width: Some(29.0),
+                last_max_width: Some(66.0),
+            }
+        );
+    }
+
+    #[test]
+    fn breadcrumb_layout_keeps_ancestor_ellipsis_until_no_room_for_its_chrome() {
+        let crumbs = breadcrumbs("/home/user/penpot/exports", "/home/user");
+        let measure = |label: &str| label.chars().count() as f32 * 10.0;
+        // Full trail 257; width 232 gives budget 220, exactly fitting `… + penpot + exports`.
+        let at_232 = layout_breadcrumbs(&crumbs, 232.0, measure);
+        assert_eq!(
+            at_232,
+            BreadcrumbLayout {
+                start: 1,
+                ellipsis: true,
+                last_truncated: false,
+                last_text_width: None,
+                last_max_width: None,
+            }
+        );
+        // One pixel narrower drops penpot but still keeps the leading ancestor menu.
+        let at_231 = layout_breadcrumbs(&crumbs, 231.0, measure);
+        assert_eq!(
+            at_231,
+            BreadcrumbLayout {
+                start: 2,
+                ellipsis: true,
+                last_truncated: false,
+                last_text_width: None,
+                last_max_width: None,
+            }
+        );
+        // Budget 128 (width 140) fits `… + exports` exactly; one pixel less truncates only exports.
+        let at_140 = layout_breadcrumbs(&crumbs, 140.0, measure);
+        assert!(!at_140.last_truncated);
+        assert!(at_140.ellipsis);
+        let at_139 = layout_breadcrumbs(&crumbs, 139.0, measure);
+        assert_eq!(
+            at_139,
+            BreadcrumbLayout {
+                start: 2,
+                ellipsis: true,
+                last_truncated: true,
+                last_text_width: Some(69.0),
+                last_max_width: Some(85.0),
+            }
+        );
+        // Budget 58 (width 70) fits the ellipsis chrome plus the last crumb's fixed shell.
+        let at_70 = layout_breadcrumbs(&crumbs, 70.0, measure);
+        assert_eq!(
+            at_70,
+            BreadcrumbLayout {
+                start: 2,
+                ellipsis: true,
+                last_truncated: true,
+                last_text_width: Some(0.0),
+                last_max_width: Some(16.0),
+            }
+        );
+        // Budget 57 (width 69) cannot fit `…` anymore: only the truncated last crumb remains.
+        let at_69 = layout_breadcrumbs(&crumbs, 69.0, measure);
+        assert_eq!(
+            at_69,
+            BreadcrumbLayout {
+                start: 2,
+                ellipsis: false,
+                last_truncated: true,
+                last_text_width: Some(41.0),
+                last_max_width: Some(57.0),
+            }
+        );
+    }
+
+    #[test]
     fn breadcrumb_layout_grows_the_visible_suffix_with_width() {
         let crumbs = breadcrumbs(
             "/home/user/projects/markdown/W19-first/module/W19-L8-10/deep/current",
@@ -1806,6 +2016,7 @@ mod tests {
         let narrow = layout_breadcrumbs(&crumbs, 180.0, measure);
         let wide = layout_breadcrumbs(&crumbs, 420.0, measure);
         assert!(narrow.ellipsis && wide.ellipsis);
+        assert!(!narrow.last_truncated && !wide.last_truncated);
         assert!(wide.start <= narrow.start);
         assert!(wide.start < crumbs.len());
     }

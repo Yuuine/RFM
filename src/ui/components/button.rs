@@ -1,10 +1,10 @@
-//! Button styles: primary/secondary/danger filled buttons, "阳印" outlined
-//! text buttons, disabled buttons and square icon buttons.
+//! Button styles: primary/secondary/danger filled buttons, neutral secondary
+//! buttons, disabled buttons and square icon buttons.
 
-use gpui_kit::component::Icon;
 use gpui_kit::*;
 
 use crate::ui::font_scale::font_px;
+use crate::ui::icons::{IconSlot, UiIcon, icon as render_icon};
 use crate::ui::palette::*;
 
 /// Visual variant of a text button.
@@ -37,18 +37,18 @@ pub fn btn(
         .justify_center()
         .h(px(height))
         .px(px(pad_x))
-        .rounded(px(10.))
+        .rounded(px(8.))
         .occlude()
         .whitespace_nowrap()
         .cursor_pointer()
         .text_size(font_px(13.))
+        .font_weight(FontWeight::MEDIUM)
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .child(label);
     match kind {
         BtnKind::Primary => base
             .bg(rgb(PRIMARY))
             .text_color(rgb(WHITE))
-            .font_weight(FontWeight::SEMIBOLD)
             .hover(|s| s.bg(rgb(PRIMARY_HOVER)))
             .active(|s| s.bg(rgb(PRIMARY_ACTIVE))),
         BtnKind::Secondary => base
@@ -61,7 +61,6 @@ pub fn btn(
         BtnKind::Danger => base
             .bg(rgb(DANGER))
             .text_color(rgb(WHITE))
-            .font_weight(FontWeight::SEMIBOLD)
             .hover(|s| s.bg(rgb(DANGER_HOVER)))
             .active(|s| s.bg(rgb(DANGER_ACTIVE))),
         BtnKind::DangerOutline => base
@@ -69,15 +68,13 @@ pub fn btn(
             .border_1()
             .border_color(rgb(DANGER_BORDER))
             .text_color(rgb(DANGER))
-            .font_weight(FontWeight::SEMIBOLD)
             .hover(|s| s.bg(rgb(DANGER_BG)))
             .active(|s| s.bg(rgb(0xFBD5D9))),
     }
 }
 
-/// "阳印" text button: white surface, primary-coloured outline and text.
-/// Low-emphasis companion to the filled (阴印) primary button, used for text
-/// actions and links on the About & Updates / What's New pages.
+/// Secondary neutral button (white surface, hairline outline, medium label):
+/// used for update actions, What's New and modal footer buttons.
 pub fn yang_btn(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -92,7 +89,7 @@ pub fn yang_btn(
         .justify_center()
         .h(px(height))
         .px(px(pad_x))
-        .rounded(px(10.))
+        .rounded(px(8.))
         .occlude()
         .whitespace_nowrap()
         .cursor_pointer()
@@ -100,19 +97,11 @@ pub fn yang_btn(
         .font_weight(FontWeight::MEDIUM)
         .bg(rgb(WHITE))
         .border_1()
-        .border_color(rgb(PRIMARY_BORDER))
-        .text_color(rgb(PRIMARY))
+        .border_color(rgb(BORDER))
+        .text_color(rgb(TEXT))
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .hover(|s| {
-            s.bg(rgb(PRIMARY_SOFT))
-                .border_color(rgb(PRIMARY_HOVER))
-                .text_color(rgb(PRIMARY_HOVER))
-        })
-        .active(|s| {
-            s.bg(rgb(0xD6E8FB))
-                .border_color(rgb(PRIMARY_ACTIVE))
-                .text_color(rgb(PRIMARY_ACTIVE))
-        })
+        .hover(|s| s.bg(rgb(0xF2F7FC)))
+        .active(|s| s.bg(rgb(0xE7F0F9)))
         .child(label)
 }
 
@@ -130,7 +119,7 @@ pub fn btn_disabled(
         .justify_center()
         .h(px(height))
         .px(px(pad_x))
-        .rounded(px(10.))
+        .rounded(px(8.))
         .occlude()
         .whitespace_nowrap()
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -138,16 +127,16 @@ pub fn btn_disabled(
         .border_1()
         .border_color(rgb(BORDER))
         .text_color(rgb(TEXT_DISABLED))
-        .text_size(font_px(14.))
+        .text_size(font_px(13.))
         .child(label.into())
 }
 
 /// Square icon-only button (e.g. "…", close X). No click handler attached.
 pub fn icon_btn(
     id: impl Into<ElementId>,
-    icon: Icon,
+    icon: UiIcon,
     hit_size: f32,
-    icon_size: f32,
+    icon_slot: IconSlot,
     color: u32,
     hover_bg: u32,
 ) -> Stateful<Div> {
@@ -162,5 +151,5 @@ pub fn icon_btn(
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .hover(move |s| s.bg(rgb(hover_bg)))
-        .child(icon.size(px(icon_size)).text_color(rgb(color)))
+        .child(render_icon(icon, icon_slot).text_color(rgb(color)))
 }

@@ -1,12 +1,12 @@
 //! Host-key modals: first-contact confirmation (06) and changed-key warning
 //! (06b), US-104 / US-105.
 //!
-//! 06 (`HostKeyPromptKind::Unknown`, 560×380): Lock icon + 确认主机指纹, the
+//! 06 (`HostKeyPromptKind::Unknown`, 560 px card): Lock icon + 确认主机指纹, the
 //! endpoint sentence, the `SHA256:…` fingerprint in a grey mono box, the
 //! "请与服务器管理员核对指纹后再继续。" note and 取消 / 信任并保存
 //! (`HostKeyDecision::TrustAndSave`). 取消, the close X and Esc send `Cancel`.
 //!
-//! 06b (`HostKeyPromptKind::Changed`, 560×410): red header strip with
+//! 06b (`HostKeyPromptKind::Changed`, 560 px card): red header strip with
 //! TriangleAlert + 主机指纹已变更, the two-line explanation, a card comparing
 //! `已保存` (grey) with `当前` (red) abbreviated fingerprints, "连接已中断。",
 //! the admin hint and 更新指纹并继续 / 断开（推荐）. The update button needs two
@@ -17,14 +17,14 @@
 //! Default focus sits on the safe button (取消 / 断开（推荐）) so Enter always
 //! cancels; the main window underneath is blocked by the modal layer.
 
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::app::AppShell;
-use crate::assets::ExtraIcon;
 use crate::ssh::HostKeyDecision;
 use crate::ssh::HostKeyPromptKind;
 use crate::ui::font_scale::font_px;
+use crate::ui::icons::{IconSlot, UiIcon, icon as render_icon};
 use crate::ui::palette::*;
 use crate::ui::state::{UpdatePress, abbreviate_fingerprint};
 use crate::ui::widgets::*;
@@ -95,12 +95,13 @@ impl AppShell {
         let view_close = view.clone();
         let close = icon_btn(
             "hostkey-close",
-            Icon::new(ExtraIcon::X),
-            24.,
-            12.,
+            UiIcon::Close,
+            28.,
+            IconSlot::Menu,
             TEXT_SECONDARY,
             0xF0F0F0,
         )
+        .rounded(px(8.))
         .on_click(move |_, _window, cx| {
             view_close.update(cx, |this, cx| this.cancel_host_key(cx));
         });
@@ -108,18 +109,14 @@ impl AppShell {
         let header = h_flex()
             .items_center()
             .justify_between()
-            .pt(px(20.))
+            .pt(px(18.))
             .px(px(24.))
             .h(px(44.))
             .child(
                 h_flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(
-                        Icon::new(ExtraIcon::Lock)
-                            .size(px(18.))
-                            .text_color(rgb(PRIMARY)),
-                    )
+                    .child(render_icon(UiIcon::Lock, IconSlot::Navigation).text_color(rgb(PRIMARY)))
                     .child(
                         div()
                             .text_size(font_px(16.))
@@ -134,11 +131,11 @@ impl AppShell {
             .items_center()
             .w_full()
             .h(px(48.))
-            .pl(px(17.))
-            .pr(px(17.))
+            .pl(px(16.))
+            .pr(px(16.))
             .mt(px(7.))
             .rounded(px(9.))
-            .bg(rgb(BAR_BG))
+            .bg(rgb(0xF2F6FB))
             .child(
                 div()
                     .font_family(mono.clone())
@@ -154,7 +151,7 @@ impl AppShell {
             .px(px(24.))
             .child(
                 div()
-                    .mt(px(29.))
+                    .mt(px(24.))
                     .text_size(font_px(14.))
                     .line_height(font_px(22.))
                     .text_color(rgb(TEXT))
@@ -176,12 +173,13 @@ impl AppShell {
                     .line_height(font_px(22.))
                     .text_color(rgb(TEXT_SECONDARY))
                     .child("请与服务器管理员核对指纹后再继续。"),
-            )
-            .child(div().w_full().h(px(1.)).mt(px(74.)).bg(rgb(DIVIDER)));
+            );
 
         let view_cancel = view.clone();
-        let cancel = btn("hostkey-cancel", "取消", BtnKind::Secondary, 36., 28.)
-            .w(px(84.))
+        let cancel = btn("hostkey-cancel", "取消", BtnKind::Secondary, 36., 20.)
+            .min_w(px(84.))
+            .text_size(font_px(14.))
+            .font_weight(FontWeight::MEDIUM)
             .track_focus(&self.active.hostkey_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
@@ -193,18 +191,20 @@ impl AppShell {
                 view_cancel.update(cx, |this, cx| this.cancel_host_key(cx));
             });
         let view_trust = view.clone();
-        let trust = btn("hostkey-trust", "信任并保存", BtnKind::Primary, 36., 24.).on_click(
-            move |_, _window, cx| {
+        let trust = btn("hostkey-trust", "信任并保存", BtnKind::Primary, 36., 20.)
+            .min_w(px(84.))
+            .text_size(font_px(14.))
+            .font_weight(FontWeight::MEDIUM)
+            .on_click(move |_, _window, cx| {
                 view_trust.update(cx, |this, cx| this.press_hostkey_primary(cx));
-            },
-        );
+            });
 
         let footer = h_flex()
             .items_center()
             .justify_end()
             .w_full()
             .px(px(24.))
-            .mt(px(15.))
+            .pt(px(18.))
             .pb(px(24.))
             .gap(px(8.))
             .child(cancel)
@@ -244,12 +244,13 @@ impl AppShell {
         let view_close = view.clone();
         let close = icon_btn(
             "hostkey-close",
-            Icon::new(ExtraIcon::X),
-            24.,
-            12.,
-            TEXT_SECONDARY,
+            UiIcon::Close,
+            28.,
+            IconSlot::Menu,
+            0xA13A30,
             0xF5D2D4,
         )
+        .rounded(px(8.))
         .on_click(move |_, _window, cx| {
             view_close.update(cx, |this, cx| this.cancel_host_key(cx));
         });
@@ -269,9 +270,7 @@ impl AppShell {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        Icon::new(IconName::TriangleAlert)
-                            .size(px(18.))
-                            .text_color(rgb(DANGER)),
+                        render_icon(UiIcon::Warning, IconSlot::Navigation).text_color(rgb(DANGER)),
                     )
                     .child(
                         div()
@@ -285,7 +284,7 @@ impl AppShell {
 
         let fp_label = |text: &'static str, color: u32| -> Div {
             div()
-                .w(px(69.))
+                .w(px(64.))
                 .flex_shrink_0()
                 .text_size(font_px(13.))
                 .text_color(rgb(color))
@@ -313,19 +312,21 @@ impl AppShell {
             .child(
                 h_flex()
                     .items_center()
+                    .gap(px(10.))
                     .h(px(44.))
-                    .pl(px(17.))
-                    .pr(px(17.))
+                    .pl(px(16.))
+                    .pr(px(16.))
                     .child(fp_label("已保存", TEXT_SECONDARY))
                     .child(fp_value(abbreviate_fingerprint(saved_fingerprint), TEXT)),
             )
-            .child(div().mx(px(17.)).h(px(1.)).bg(rgb(DIVIDER)))
+            .child(div().mx(px(16.)).h(px(1.)).bg(rgb(DIVIDER)))
             .child(
                 h_flex()
                     .items_center()
+                    .gap(px(10.))
                     .h(px(44.))
-                    .pl(px(17.))
-                    .pr(px(17.))
+                    .pl(px(16.))
+                    .pr(px(16.))
                     .child(fp_label("当前", DANGER))
                     .child(fp_value(
                         abbreviate_fingerprint(current_fingerprint),
@@ -335,7 +336,7 @@ impl AppShell {
 
         let body = v_flex().w_full().px(px(24.)).child(
             div()
-                .mt(px(20.))
+                .mt(px(24.))
                 .text_size(font_px(14.))
                 .line_height(font_px(23.))
                 .text_color(rgb(TEXT))
@@ -348,12 +349,10 @@ impl AppShell {
             h_flex()
                 .items_center()
                 .gap(px(6.))
-                .mt(px(24.))
+                .mt(px(22.))
                 .h(px(16.))
                 .child(
-                    Icon::new(IconName::CircleX)
-                        .size(px(16.))
-                        .text_color(rgb(DANGER)),
+                    render_icon(UiIcon::Error, IconSlot::Menu).text_color(rgb(DANGER)),
                 )
                 .child(
                     div()
@@ -370,8 +369,7 @@ impl AppShell {
                 .line_height(font_px(16.))
                 .text_color(rgb(TEXT_SECONDARY))
                 .child("如无法确认原因，请先断开连接并联系服务器管理员。"),
-        )
-        .child(div().w_full().h(px(1.)).mt(px(35.)).bg(rgb(DIVIDER)));
+        );
 
         // "更新指纹并继续" → first click arms, label becomes "确认更新并继续".
         let view_update = view.clone();
@@ -380,8 +378,11 @@ impl AppShell {
             primary_label,
             BtnKind::DangerOutline,
             36.,
-            26.,
+            20.,
         )
+        .min_w(px(84.))
+        .text_size(font_px(14.))
+        .font_weight(FontWeight::MEDIUM)
         .on_click(move |_, _window, cx| {
             view_update.update(cx, |this, cx| this.press_hostkey_primary(cx));
         });
@@ -393,8 +394,11 @@ impl AppShell {
             "断开（推荐）",
             BtnKind::Primary,
             36.,
-            22.,
+            20.,
         )
+        .min_w(px(84.))
+        .text_size(font_px(14.))
+        .font_weight(FontWeight::MEDIUM)
         .track_focus(&self.active.hostkey_focus)
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
             if matches!(event.keystroke.key.as_str(), "enter" | "space") {
@@ -411,7 +415,7 @@ impl AppShell {
             .justify_end()
             .w_full()
             .px(px(24.))
-            .mt(px(15.))
+            .pt(px(18.))
             .pb(px(24.))
             .gap(px(8.))
             .child(update)
@@ -421,7 +425,7 @@ impl AppShell {
             .w(px(560.))
             .bg(rgb(WHITE))
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(DANGER_BORDER))
             .rounded(px(18.))
             .shadow_lg()
             .overflow_hidden()

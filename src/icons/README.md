@@ -1,111 +1,109 @@
-# 内嵌 SVG 图标来源
+# 内嵌 SVG 图标
 
-`src/icons/` 下的模板全部取自官方开源图标库，路径数据逐字保留；为适配
-GPUI SVG 单色着色与 RFM 的双色工具栏风格，仅把颜色替换为 `{main}` / `{accent}`
-占位符（由 `src/assets.rs` 拆成两层叠加），未改动任何几何形状。
+RFM 的业务图标全部是编译期静态 SVG，不依赖外链、运行时拼接或 PNG 解码。唯一业务入口是
+`src/ui/icons.rs`，`src/icons/` 只提供静态源码数据，不直接参与渲染。
 
-`src/icons/material_icons.rs` 由 **Material Icon Theme**（MIT）的部分扁平图标生成：
-按原始绘制顺序把同色连续路径拆成单色 `currentColor` 图层并记录原始颜色，由
-`src/ui/file_icons.rs` 按文件名 / 扩展名映射，并在 `src/ui/remote.rs`
-中逐层叠加渲染，保留原版色彩。未打包未使用的图标（仅内嵌 63 个常用图标：44 个文件类型 + 19 个分类文件夹）。
+## 统一入口
 
-未匹配分类的普通文件夹使用传统黄色打开文件夹图标：`classic-folder-back.svg` /
-`classic-folder-front.svg` 取自 **Microsoft Fluent Emoji**（MIT）的
-`Open file folder / Flat`，仅把颜色改为 `currentColor` 占位并在
-`src/ui/file_icons.rs` 叠加为双层黄色（后片 `#FFB02E`、前片 `#FCD53F`）；
-`.git`、`src`、`docs` 等分类文件夹仍使用 Material Icon Theme 对应图标。
+- `UiIcon`：完整语义变体以 `src/ui/icons.rs` 的 `declare_ui_icons!` 单一声明为准；当前登记 55 个语义名、映射 53 份唯一静态图形，编译期生成枚举、穷尽 SVG 映射与测试清单，没有运行时回退，也不再使用旧图标名或直接引用 `ExtraIcon`/`IconName`。
+- `IconSlot`：统一图标槽位，`px()` 返回逻辑边长：`Indicator` 13、`Inline` 14、`Menu` 16、`Toolbar` 17、`Navigation` 18；`Custom(f32)` 仅用于非标准、特殊或随字号缩放的尺寸。
+- `icon(UiIcon, IconSlot) -> gpui_kit::component::Icon`：返回已按槽位设置尺寸的图标，颜色未设置时继承父级文本色，调用方用 `.text_color(rgb(theme_token))` 指定现有主题色。
+- `entry_icon(EntryKind, name, size) -> Div`：统一的条目图标入口；符号链接使用 `UiIcon::Link` 与主题主色，文件、目录与其他条目委托 `src/ui/file_icons.rs`。
+- `app_logo(size) -> Div`：叠放 `src/icons/app.rs` 的三层应用图标。
+- 共享组件使用同一契约：`icon_btn(id, UiIcon, hit_size, IconSlot, color, hover_bg)`、`icon_tile(UiIcon, tile_size, IconSlot, radius, bg, fg)`、`settings_icon_tile(UiIcon)` 与 `SegmentedOption.icon: Option<UiIcon>`。业务页面和共享组件不直接接触 SVG 常量或 `Icon::default`/`data`；GPUI 框架自带控件与 `spinner` 保持原状。
 
-| 文件 | 源图标 | 图标库 | 官方源文件 | 许可 | 分层 |
-|---|---|---|---|---|---|
-| `toolbar-upload-file.svg` | `upload` (outline) | Tabler Icons | https://github.com/tabler/tabler-icons/blob/main/icons/outline/upload.svg | MIT | `{main}` 托盘，`{accent}` 箭头 |
-| `toolbar-upload-folder.svg` | `folder-up` (outline) | Tabler Icons | https://github.com/tabler/tabler-icons/blob/main/icons/outline/folder-up.svg | MIT | `{main}` 文件夹，`{accent}` 箭头 |
-| `toolbar-download.svg` | `download` (outline) | Tabler Icons | https://github.com/tabler/tabler-icons/blob/main/icons/outline/download.svg | MIT | `{main}` 托盘，`{accent}` 箭头 |
-| `toolbar-rename.svg` | `pencil` (outline) | Tabler Icons | https://github.com/tabler/tabler-icons/blob/main/icons/outline/pencil.svg | MIT | `{main}` 笔身，`{accent}` 笔帽线 |
-| `toolbar-delete.svg` | `trash` (outline) | Tabler Icons | https://github.com/tabler/tabler-icons/blob/main/icons/outline/trash.svg | MIT | `{main}` 桶身/盖/提手，`{accent}` 两条内线 |
-| `toolbar-paste.svg` | `clipboard` | Bootstrap Icons | https://icons.getbootstrap.com/icons/clipboard/ | MIT | `{main}` 夹板外框，`{accent}` 顶部夹子 |
-| `plus-circle.svg` | `plus-circle` | Bootstrap Icons | https://icons.getbootstrap.com/icons/plus-circle/ | MIT | 单色 |
-| `chevron-down.svg` | `chevron-down` | Bootstrap Icons | https://icons.getbootstrap.com/icons/chevron-down/ | MIT | 单色 |
-| `menu-new-folder.svg` | `folder-plus` | Bootstrap Icons | https://icons.getbootstrap.com/icons/folder-plus/ | MIT | `{main}` 文件夹，`{accent}` 加号 |
-| `menu-new-file.svg` | `file-earmark-plus` | Bootstrap Icons | https://icons.getbootstrap.com/icons/file-earmark-plus/ | MIT | `{main}` 文件，`{accent}` 加号 |
+## 语义名称
 
-选型说明：
+按用途分组的示例（不是完整名单；完整变体、对应常量与共享关系以 `declare_ui_icons!` 为准）：
 
-- 工具栏 5 个 20 px 图标用 **Tabler Icons**（MIT）：与项目已用的 Lucide 图标同为 24 网格、
-  2 px 圆头描边，风格与右键菜单/顶栏一致；其中 `folder-up` 带居中的上传箭头。
-- 新建按钮与下拉菜单的 16–18 px 小图标用 **Bootstrap Icons**（MIT）：原生 16 网格，
-  在该尺寸下更清晰；其填充轮廓与线框视觉重量接近。
-- 也评估了 Lucide（ISC）、Phosphor（MIT）、Fluent System Icons（MIT）：Bootstrap Icons
-  缺少「上传文件夹」图标且全部为 16 网格填充形，Tabler/Lucide 的文件夹上传图标更贴合工具栏；
-  Fluent 仅少数图标有双色变体，Phosphor 双色为半透明底填充，与设计稿的双色线条不同。
+- 导航与路径：`Back`、`Forward`、`Up`、`Home`、`SearchScope`、`ChevronDown` 等
+- 文件与传输：`NewFile`、`NewFolder`、`UploadFolder`、`Rename`、`Delete`、`Upload`、`Paste`、`FolderOpen`、`Link` 等
+- 连接与状态：`Connect`、`Disconnect`、`Server`、`Lock`、`EyeOff`、`Terminal`、`Warning`、`Success` 等
+- 界面与窗口：`General`、`Appearance`、`Window`、`Details`、`Close`、`More`、`Minimize`、`Maximize`、`Restore`、`Settings` 等
 
-## 许可文本
+`General` 与 `Settings` 共用设置图形，`Window` 与 `Maximize` 共用方形图形；其余变体各对应唯一的静态载荷（测试会约束这一点）。`More` 使用 3.4 描边，其余线性图标为 1.75 描边。
 
-### Tabler Icons — MIT
+## 槽位与用法
 
-Copyright (c) 2020-2026 Paweł Kuna
+| 用例 | 槽位 | 说明 |
+|---|---|---|
+| 行内状态/计数标记 | `IconSlot::Indicator` | 13 px |
+| 行内说明、选择勾选、下拉箭头 | `IconSlot::Inline` | 14 px |
+| 菜单项、小型按钮、常规标签页图标 | `IconSlot::Menu` | 16 px |
+| 工具栏按钮、设置导航项 | `IconSlot::Toolbar` | 17 px |
+| 导航区操作、对话框标题/提示 | `IconSlot::Navigation` | 18 px |
+| 自定义或缩放尺寸 | `IconSlot::Custom(px)` | 仅在非标准/特殊/缩放场景使用，例如 `Custom(22.)` |
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+```rust
+use gpui_kit::*;
+use crate::sftp::EntryKind;
+use crate::ui::icons::{IconSlot, UiIcon, app_logo, entry_icon, icon as render_icon};
+use crate::ui::palette::{DANGER, TEXT};
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+let close = render_icon(UiIcon::Close, IconSlot::Menu).text_color(rgb(TEXT));
+let warning = render_icon(UiIcon::Warning, IconSlot::Custom(22.)).text_color(rgb(DANGER));
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+let entry = entry_icon(EntryKind::Symlink, "report.txt", 20.0);
+let brand = app_logo(52.0);
+```
 
-### Bootstrap Icons — MIT
+## 静态资源与显式例外
 
-Copyright (c) 2019-2024 The Bootstrap Authors
+- `src/icons/web.rs`：静态 SVG 字符串模块，经 `src/assets.rs` 的 `#[path]` 挂载。标准线性图标使用 `24×24` 网格、`fill="none"`、`currentColor` 和圆头/圆角描边（1.75，`More` 为 3.4）；Web 原型未提供的补充图形也在这里以静态路径保存，不在渲染期拼装。
+- `src/icons/app.rs`：由 `assets/app-icon.svg` 拆出的蓝、深蓝、白三层静态路径与品牌色，供 `app_logo` 叠放。
+- `src/ui/file_icons.rs`：移植自 `playground/src/components/FileIcon.vue` 的文件纸张、折角、字形与分层文件夹/特殊目录标签图标；保留文件名/扩展名识别与分类目录映射，半透明图层在编译期预混合为不透明色。它通过 `entry_icon` 统一对外，不放在 `src/icons/`。
+- `src/assets.rs` 的 `AppAssets` 仅转发 GPUI Kit 默认组件资源包，不收录 `web.rs`/`app.rs` 的图标。以下属于显式例外，保持现状：
+  - 只有 `assets/app-icon.ico` 经 `assets/app-icon.rc` 与 `build.rs` 作为 Windows 图标资源嵌入可执行文件；`assets/app-icon.svg` 是 `playground/` 原型和 `src/icons/app.rs` 分层路径的来源，不通过 rc/build.rs 嵌入。
+  - GPUI Kit 框架自带控件、输入框清除/可见性按钮、内置标题栏与 `spinner` 继续使用框架的 `IconName`/默认资源，不迁移到 `UiIcon`，也不复制到 `src/icons/`。
+  - `playground/` 内 Vue 组件保留原型自用的图标实现，并经 Vite 使用 `assets/app-icon.svg`；仅用于原型预览，不参与客户端构建。
+  - `src/icons/` 当前仅保留 `web.rs`、`app.rs` 与本说明；客户端不加载或保留额外第三方模板、生成数据或其他未决资源。
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+## 新增图标步骤
 
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
+1. 先确认 `UiIcon` 没有语义相同的现有变体；确需新增时，在 `src/icons/web.rs` 添加静态 `24×24` SVG 常量（`fill="none"`、`stroke="currentColor"`、圆头/圆角描边、默认 1.75），不使用运行时格式字符串和无占位语义的旧模板。
+2. 在 `src/ui/icons.rs` 的 `declare_ui_icons!` 列表中增加 `Variant => CONSTANT` 一行；宏会同步生成枚举、穷尽映射和测试清单。保持新载荷唯一（只有 `General`/`Settings` 与 `Window`/`Maximize` 允许共享）；若与旧名称同义，直接复用已有变体而不是增加别名。
+3. 在渲染处传入明确的 `IconSlot`，通过 `icon(...).text_color(rgb(theme_token))` 使用现有主题色；共享控件优先扩展 `icon_btn`/`icon_tile`/`settings_icon_tile`，不要在页面散落原始 SVG 或 `Icon::default`。
+4. 文件/目录多色图标先查 `src/ui/file_icons.rs` 的扩展名与分类目录映射；符号链接统一走 `entry_icon`。新增多色图形时使用静态 SVG 图层并按现有 `fill_svg!`/缩放宏保持图层顺序和预混合颜色。
+5. 若新增或改写的图形来自第三方，核对来源并在“许可与归属”保留对应版权与许可原文，确保声明与 `src/icons/web.rs` 中的实际路径一致。
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+## 检查方式
 
+- 图标边界静态检查：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-icon-constraints.ps1`；脚本自身规则自检使用 `-SelfTest`。脚本扫描 `src/ui/**/*.rs` 与 `src/app.rs`，仅允许 `src/ui/icons.rs`（及 `src/ui/icons/`）、`src/ui/file_icons.rs`（图标构造器与原始 SVG）和 `src/ui/components/spinner.rs`（框架 `IconName`/SVG）越过图标入口约束。
+- 模块测试：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-modules.ps1 -Module ui` 会先运行上述图标边界检查，再执行 `ui::`、`theme::`、`assets::` 相关单测；全量模块与测试归属校验使用 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-modules.ps1`。图标相关单测覆盖 `src/ui/icons.rs`（SVG 网格/描边、语义映射、共享载荷限制、槽位、入口与 logo 构造）、`src/assets.rs`（框架资源可加载与索引去重）和 `src/ui/file_icons.rs`（文件/目录映射）。
+- 代码门禁：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked`；发布前运行 `cargo build --release --locked`、`powershell -File scripts/check-exe.ps1 target/release/RFM.exe`，并在界面中按 `playground/` 原型核对颜色、尺寸与对齐。
 
-### Material Icon Theme — MIT
+## 许可与归属
 
-Source: https://github.com/material-extensions/vscode-material-icon-theme
+项目自有图标与代码按仓库根目录的 **MIT OR Apache-2.0** 许可分发。
 
-The MIT License (MIT)
-Copyright (c) 2025 Material Extensions
+`src/icons/web.rs` 中部分补充图形沿用或改写自 Lucide：其中 `MINIMIZE`（与 Lucide `minus` 路径一致）、`CHEVRON_DOWN`（`chevron-down`）、`FOLDER_OPEN`（`folder-open`）和 `LINK`（`link`）与 `gpui-kit-assets` 1.1.0 内置 Lucide 资源的路径一致；`minus`、`chevron-down`、`link` 属于该依赖 `LICENSE-LUCIDE` 列出的 Feather 衍生图标。`src/ui/file_icons.rs` 复用这些本地路径与 Web 原型字形；GPUI Kit 默认资源包内的图标同样由依赖随附许可覆盖。以下版权与许可文本取自 `gpui-kit-assets` 1.1.0 的 `LICENSE-LUCIDE`（Lucide：https://lucide.dev）：
 
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+```text
+ISC License
 
-The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+Copyright (c) 2026 Lucide Icons and Contributors
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
 
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-### Microsoft Fluent Emoji — MIT
+---
 
-Source: https://github.com/microsoft/fluentui-emoji
+The following Lucide icons are derived from the Feather project:
 
-MIT License
+airplay, alert-circle, alert-octagon, alert-triangle, aperture, arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down, arrow-left-circle, arrow-left, arrow-right-circle, arrow-right, arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar, cast, check, chevron-down, chevron-left, chevron-right, chevron-up, chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle, clipboard, clock, code, columns, command, compass, corner-down-left, corner-down-right, corner-left-down, corner-left-up, corner-right-down, corner-right-up, corner-up-left, corner-up-right, crosshair, database, divide-circle, divide-square, dollar-sign, download, external-link, feather, frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy, link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize, minimize-2, minus-circle, minus-square, minus, monitor, moon, more-horizontal, more-vertical, move, music, navigation-2, navigation, octagon, pause-circle, percent, plus-circle, plus-square, plus, power, radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile, square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv, type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out
 
-Copyright (c) Microsoft Corporation.
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -124,3 +122,4 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```

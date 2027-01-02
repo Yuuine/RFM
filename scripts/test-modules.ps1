@@ -15,7 +15,7 @@
     sftp         sftp::         entries, errors, paths and FsService
     transfer     transfer::     pipeline, speed and transfer state
     update       update::       manifest, download/verify and install helpers
-    ui           ui::, theme::  UI state, tabs, widgets and theme tokens
+    ui           ui::, theme::, assets::  UI state, tabs, widgets, theme tokens, embedded assets and icon constraints
     runtime      logging::, launch::, crash_guard::
     cli          cli_tests::   CLI argument parsing and launch options
 
@@ -35,6 +35,13 @@ $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
+
+$iconCheckScript = Join-Path $PSScriptRoot 'check-icon-constraints.ps1'
+if (-not (Test-Path -LiteralPath $iconCheckScript -PathType Leaf)) {
+    throw "Missing icon constraint check: $iconCheckScript"
+}
+# Dot-source exposes Test-IconConstraints without running its main block.
+. $iconCheckScript
 
 $catalog = [ordered]@{
     config = [ordered]@{
@@ -83,10 +90,12 @@ $catalog = [ordered]@{
         )
     }
     ui = [ordered]@{
-        Description = 'UI state, tabs, widgets and theme tokens'
+        Description = 'UI state, tabs, widgets, theme tokens, embedded assets and icon constraints'
         Runs = @(
             @{ Target = '--bin'; TargetArgs = @('RFM'); Filter = 'ui::' },
-            @{ Target = '--bin'; TargetArgs = @('RFM'); Filter = 'theme::' }
+            @{ Target = '--bin'; TargetArgs = @('RFM'); Filter = 'theme::' },
+            # `assets::` covers the embedded icon/widget asset tests in assets.rs.
+            @{ Target = '--bin'; TargetArgs = @('RFM'); Filter = 'assets::' }
         )
     }
     runtime = [ordered]@{
@@ -193,6 +202,16 @@ foreach ($name in $selected) {
     $modulePassed = 0
     $moduleFailed = 0
     $moduleOutput = @()
+
+    # Static anti-bypass guard for ui::icons; runs with the ui module and also
+    # in the default/all run without adding a cargo filter or test owner.
+    if ($name -eq 'ui') {
+        $iconResult = Test-IconConstraints
+        if (-not $iconResult.Ok) {
+            $moduleOk = $false
+            $moduleOutput += @($iconResult.Lines)
+        }
+    }
 
     foreach ($run in $entry.Runs) {
         $cargoArgs = @('test', '--locked', $run.Target)

@@ -1,27 +1,29 @@
-//! Home view: 01-home connection list (below the shared tab bar).
+//! Home view: connection list (below the shared title / tab bar).
 //!
-//! Layout (1120×720): a 640 px column
-//! centred on the page, 76 px connection cards (tile, name + `user@host:port`,
-//! last-used block, primary "连接" button, "…" menu) and a "新建连接" button
-//! below the list. With no saved profiles an empty-state guide is shown
-//! instead (US-101 AC3).
+//! A centred white panel holds the header ("连接" + primary "新建连接"), a
+//! scrollable list of 84 px connection cards (tile, name + `user@host:port`,
+//! last-used block, outlined "连接" action, "…" menu). With no saved profiles
+//! an empty-state guide is shown instead (US-101 AC3).
 //!
 //! Interactions: "连接" / double-click / menu "连接" connect (directly with
 //! the saved credential, or through the dialog when no secret is saved);
 //! "…" and right-click open the card context menu (编辑 / 复制 / 删除).
 
-use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::AppShell;
-use crate::assets::ExtraIcon;
 use crate::config::Profile;
 use crate::ui::connect_dialog::DialogMode;
 use crate::ui::font_scale::font_px;
+use crate::ui::icons::{IconSlot, UiIcon, icon as render_icon};
 use crate::ui::palette::*;
 use crate::ui::state::{PendingConnect, format_last_used, local_offset_secs};
 use crate::ui::widgets::*;
+
+/// Connection / empty pages share the soft workspace canvas background.
+const HOME_PAGE_BG: u32 = 0xF2F6FB;
 
 impl AppShell {
     /// Shown instead of the Home connection list while a `+` / `Ctrl+T` tab
@@ -38,7 +40,7 @@ impl AppShell {
         v_flex()
             .flex_1()
             .w_full()
-            .bg(rgb(BAR_BG))
+            .bg(rgb(HOME_PAGE_BG))
             .items_center()
             .justify_center()
             .child(
@@ -62,16 +64,25 @@ impl AppShell {
         let offset = local_offset_secs();
         let view = cx.entity();
         let viewport = window.viewport_size();
-        let panel_width = (f32::from(viewport.width) * 0.72).clamp(700., 1040.);
-        let panel_height = (f32::from(viewport.height) * 0.64).clamp(380., 560.);
+        let panel_width = (f32::from(viewport.width) * 0.72).clamp(640., 1040.);
 
-        let page = v_flex().flex_1().w_full().bg(rgb(BAR_BG));
+        let page = v_flex()
+            .flex_1()
+            .w_full()
+            .bg(rgb(HOME_PAGE_BG))
+            .px(px(20.))
+            .py(px(14.));
         if profiles.is_empty() {
             return page.items_center().justify_center().child(
                 v_flex()
                     .w(px(panel_width))
-                    .h(px(panel_height))
-                    .p(px(28.))
+                    .max_w_full()
+                    .max_h(px(668.))
+                    .flex_1()
+                    .min_h_0()
+                    .pt(px(20.))
+                    .px(px(28.))
+                    .pb(px(18.))
                     .rounded(px(20.))
                     .bg(rgb(WHITE))
                     .border_1()
@@ -93,8 +104,13 @@ impl AppShell {
         page.items_center().justify_center().child(
             v_flex()
                 .w(px(panel_width))
-                .h(px(panel_height))
-                .p(px(28.))
+                .max_w_full()
+                .max_h(px(668.))
+                .flex_1()
+                .min_h_0()
+                .pt(px(20.))
+                .px(px(28.))
+                .pb(px(18.))
                 .rounded(px(20.))
                 .bg(rgb(WHITE))
                 .border_1()
@@ -114,11 +130,7 @@ impl AppShell {
                                 .text_color(rgb(TEXT))
                                 .child("连接"),
                         )
-                        .child(
-                            div()
-                                .mr(px(62.))
-                                .child(new_connection_button(view.clone(), true)),
-                        ),
+                        .child(new_connection_button(view.clone(), true)),
                 )
                 .child(
                     v_flex()
@@ -126,9 +138,9 @@ impl AppShell {
                         .w_full()
                         .flex_1()
                         .min_h_0()
-                        .mt(px(24.))
+                        .mt(px(16.))
                         .overflow_y_scroll()
-                        .child(v_flex().w_full().gap(px(14.)).pb(px(4.)).children(cards)),
+                        .child(v_flex().w_full().gap(px(10.)).pb(px(4.)).children(cards)),
                 ),
         )
     }
@@ -147,7 +159,7 @@ fn empty_state(view: &Entity<AppShell>) -> Div {
                 .rounded(px(16.))
                 .bg(rgb(PRIMARY_SOFT))
                 .text_color(rgb(PRIMARY))
-                .child(Icon::new(ExtraIcon::Server).size(px(30.))),
+                .child(render_icon(UiIcon::Server, IconSlot::Custom(30.))),
         )
         .child(
             div()
@@ -171,13 +183,14 @@ fn empty_state(view: &Entity<AppShell>) -> Div {
         )
 }
 
-/// "新建连接" button: white outline button on the list (132×36, left-aligned
-/// icon + label) or the filled primary button in the empty state.
+/// "新建连接" button: white outline or filled primary with a leading plus.
 fn new_connection_button(view: Entity<AppShell>, primary: bool) -> Stateful<Div> {
     let base = h_flex()
         .id("new-connection")
         .h(px(36.))
+        .min_w(px(96.))
         .px(px(14.))
+        .gap(px(6.))
         .items_center()
         .justify_center()
         .rounded(px(10.))
@@ -196,22 +209,27 @@ fn new_connection_button(view: Entity<AppShell>, primary: bool) -> Stateful<Div>
             .active(|s| s.bg(rgb(0xE7F0F9)))
     };
     let text_color = if primary { WHITE } else { TEXT };
-    base.w(px(86.))
-        .child(
-            div()
-                .text_size(font_px(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(text_color))
-                .child("新建连接"),
-        )
-        .on_click(move |_, window, cx| {
-            view.update(cx, |this, cx| {
-                this.open_connect_dialog(DialogMode::New, None, window, cx)
-            });
-        })
+    base.child(
+        render_icon(UiIcon::Plus, IconSlot::Menu)
+            .flex_shrink_0()
+            .text_color(rgb(text_color)),
+    )
+    .child(
+        div()
+            .text_size(font_px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(text_color))
+            .whitespace_nowrap()
+            .child("新建连接"),
+    )
+    .on_click(move |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.open_connect_dialog(DialogMode::New, None, window, cx)
+        });
+    })
 }
 
-/// One 640×94 connection card (Airy home design).
+/// One 640×84 connection card.
 fn profile_card(
     profile: &Profile,
     pending: Option<&PendingConnect>,
@@ -254,7 +272,7 @@ fn profile_card(
         .group_hover(tile_group, |s| {
             s.bg(rgb(ICON_TILE_ACTIVE_BG)).text_color(rgb(PRIMARY))
         })
-        .child(Icon::new(ExtraIcon::Server).size(px(21.)));
+        .child(render_icon(UiIcon::Server, IconSlot::Custom(21.)));
 
     let name_block = v_flex()
         .flex_1()
@@ -297,21 +315,28 @@ fn profile_card(
         let click_id = id.clone();
         div()
             .id(connect_id)
-            .w(px(86.))
+            .min_w(px(86.))
             .h(px(36.))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
+            .px(px(14.))
             .rounded(px(10.))
             .occlude()
             .cursor_pointer()
-            .bg(rgb(PRIMARY))
-            .text_color(rgb(WHITE))
+            .bg(rgb(WHITE))
+            .border_1()
+            .border_color(rgb(PRIMARY_BORDER))
+            .text_color(rgb(PRIMARY))
             .text_size(font_px(13.))
             .font_weight(FontWeight::MEDIUM)
-            .hover(|s| s.bg(rgb(PRIMARY_HOVER)))
-            .active(|s| s.bg(rgb(PRIMARY_ACTIVE)))
+            .hover(|s| s.bg(rgb(0xEAF2FB)).border_color(rgb(PRIMARY)))
+            .active(|s| {
+                s.bg(rgb(0xDCEBFA))
+                    .border_color(rgb(PRIMARY_ACTIVE))
+                    .text_color(rgb(PRIMARY_ACTIVE))
+            })
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, window, cx| {
                 view.update(cx, |this, cx| {
@@ -322,16 +347,17 @@ fn profile_card(
     } else {
         div()
             .id(connect_id)
-            .w(px(86.))
+            .min_w(px(86.))
             .h(px(36.))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
+            .px(px(14.))
             .rounded(px(10.))
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .bg(rgb(DISABLED_BG))
+            .bg(rgb(0xF5F8FB))
             .border_1()
             .border_color(rgb(BORDER))
             .text_color(rgb(TEXT_DISABLED))
@@ -345,7 +371,6 @@ fn profile_card(
     let ellipsis = h_flex()
         .id(format!("profile-menu-{key}"))
         .size(px(32.))
-        .ml(px(6.))
         .flex_shrink_0()
         .items_center()
         .justify_center()
@@ -355,11 +380,7 @@ fn profile_card(
         .text_color(rgb(TEXT_SECONDARY))
         .hover(|s| s.bg(rgb(0xE8F1FA)))
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .child(
-            Icon::new(IconName::Ellipsis)
-                .size(px(16.))
-                .text_color(rgb(TEXT_SECONDARY)),
-        )
+        .child(render_icon(UiIcon::More, IconSlot::Menu).text_color(rgb(TEXT_SECONDARY)))
         .on_click(move |event: &ClickEvent, window, cx| {
             let (x, y) = click_position(event);
             let menu_id = menu_id.clone();
@@ -377,7 +398,7 @@ fn profile_card(
         .id(format!("profile-card-{key}"))
         .group(group.clone())
         .w_full()
-        .h(px(94.))
+        .min_h(px(84.))
         .flex_shrink_0()
         .px(px(24.))
         .items_center()
@@ -415,8 +436,15 @@ fn profile_card(
         )
         .child(tile)
         .child(name_block)
-        .child(connect_button)
-        .child(ellipsis)
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .ml(px(12.))
+                .gap(px(6.))
+                .child(connect_button)
+                .child(ellipsis),
+        )
 }
 
 /// Window-space position of a click (used to anchor context menus).

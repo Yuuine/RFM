@@ -26,6 +26,7 @@ pub mod font_picker;
 pub mod font_scale;
 pub mod home;
 pub mod hostkey;
+pub mod icons;
 pub mod log_console;
 pub mod overlays;
 pub mod palette;

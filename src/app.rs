@@ -33,8 +33,9 @@ use gpui_kit::component::{TitleBar, v_flex};
 use gpui_kit::*;
 
 use crate::config::{
-    AuthMethod, AuthMethodKind, MAX_SAVED_TABS, Profile, ProfileId, ProfileStore, SavedTab,
-    SettingsStore, StoreNotice, WindowGeometry, format_endpoint, system_clock,
+    AuthMethod, AuthMethodKind, DrawerPage, ListDensity, MAX_SAVED_TABS, Profile, ProfileId,
+    ProfileStore, SavedTab, SettingsStore, StoreNotice, WindowGeometry, format_endpoint,
+    system_clock,
 };
 use crate::credentials::{CredentialStore, KeyringCredentialStore, MemoryCredentialStore};
 use crate::launch::{AppPaths, AutomationScenario};
@@ -213,6 +214,10 @@ pub(crate) enum MenuKind {
     Blank,
     /// Dropdown opened by the remote toolbar's `新建 ▾` button.
     ToolbarNew,
+    /// Dropdown opened by the remote toolbar's `上传 ▾` button.
+    ToolbarUpload,
+    /// Dropdown opened by the remote toolbar's `视图 ▾` button.
+    ToolbarView,
     /// Omitted leading breadcrumbs opened by the remote path bar's `…`.
     BreadcrumbOverflow { items: Vec<Breadcrumb> },
 }
@@ -223,8 +228,9 @@ pub(crate) struct OpenMenu {
     pub(crate) kind: MenuKind,
     pub(crate) x: Pixels,
     pub(crate) y: Pixels,
-    /// Keyboard-highlighted row for menu kinds that support arrow navigation
-    /// (currently only [`MenuKind::ToolbarNew`]).
+    /// Keyboard-highlighted row for toolbar dropdowns that support arrow
+    /// navigation ([`MenuKind::ToolbarNew`], [`MenuKind::ToolbarUpload`],
+    /// [`MenuKind::ToolbarView`]).
     pub(crate) highlight: usize,
 }
 
@@ -268,6 +274,12 @@ pub(crate) enum MenuAction {
     NewFile,
     /// Remote list blank area: refresh the directory.
     RefreshRemote,
+    /// Toolbar `视图 ▾`: toggle the display of hidden files.
+    ToggleShowHidden,
+    /// Toolbar `视图 ▾`: toggle the 权限 column.
+    TogglePermissionColumn,
+    /// Toolbar `视图 ▾`: switch the remote list row density.
+    SetListDensity(ListDensity),
     /// Breadcrumb overflow: navigate to the omitted crumb at `index`.
     NavigateBreadcrumb(usize),
 }
@@ -329,6 +341,53 @@ impl CloseIntent {
 pub(crate) struct DeleteConfirm {
     pub(crate) profile_id: ProfileId,
     pub(crate) display_name: String,
+}
+
+/// Layers that must keep Ctrl+J for themselves on Home / Settings: focused
+/// text inputs, menus, modal dialogs, the font picker, close guard, transfer
+/// conflict and inline edits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct NonRemoteShortcutGuards {
+    input_focused: bool,
+    menu_open: bool,
+    modal_open: bool,
+    font_picker_open: bool,
+    close_guard_open: bool,
+    transfer_conflict_open: bool,
+    inline_edit_active: bool,
+}
+
+impl NonRemoteShortcutGuards {
+    fn any_open(self) -> bool {
+        self.input_focused
+            || self.menu_open
+            || self.modal_open
+            || self.font_picker_open
+            || self.close_guard_open
+            || self.transfer_conflict_open
+            || self.inline_edit_active
+    }
+}
+
+/// Pure routing for the non-remote drawer shortcut: only exact Ctrl+J on
+/// Home / Settings without an open layer resolves to the Transfer page, which
+/// is then passed to `toggle_drawer_page` (closed opens, Log switches,
+/// Transfer collapses).
+fn non_remote_drawer_shortcut(
+    screen: &Screen,
+    key: &str,
+    modifiers: &Modifiers,
+    guards: NonRemoteShortcutGuards,
+) -> Option<DrawerPage> {
+    if !matches!(screen, Screen::Home | Screen::Settings) || guards.any_open() {
+        return None;
+    }
+    let ctrl_only = modifiers.control
+        && !modifiers.alt
+        && !modifiers.shift
+        && !modifiers.platform
+        && !modifiers.function;
+    (ctrl_only && key.eq_ignore_ascii_case("j")).then_some(DrawerPage::Transfer)
 }
 
 /// Root view of the single application window.
@@ -1099,6 +1158,30 @@ impl AppShell {
         cx.notify();
     }
 
+    /// Changes the remote list row density, persists it immediately and
+    /// repaints so the visible list refreshes at once.
+    pub(crate) fn set_list_density(&mut self, density: ListDensity, cx: &mut Context<Self>) {
+        let previous = self.settings.settings().list_density;
+        if previous != density
+            && let Err(error) = self
+                .settings
+                .update(|settings| settings.list_density = density)
+        {
+            self.toasts.push(
+                ToastKind::Warning,
+                format!("无法保存设置：{}", error.user_message()),
+                Instant::now(),
+            );
+        }
+        // `SettingsStore::update` only installs the new value after a
+        // successful write, so anchor scrolling against the actual value.
+        let applied = self.settings.settings().list_density;
+        if applied != previous {
+            self.remap_remote_scrolls_for_density(previous.row_height(), applied.row_height());
+        }
+        cx.notify();
+    }
+
     /// Toggles the persisted "show what's new after update" preference.
     pub(crate) fn toggle_show_whats_new(&mut self, cx: &mut Context<Self>) {
         let show = !self.settings.settings().show_whats_new;
@@ -1714,13 +1797,13 @@ impl AppShell {
             (MenuAction::DeleteFiles, MenuKind::FileRow { .. }) => {
                 self.request_delete_selected(window, cx);
             }
-            (MenuAction::UploadFile, MenuKind::Blank) => {
+            (MenuAction::UploadFile, MenuKind::Blank | MenuKind::ToolbarUpload) => {
                 self.on_remote_toolbar(RemoteToolbarAction::UploadFile, window, cx);
             }
-            (MenuAction::UploadFolder, MenuKind::Blank) => {
+            (MenuAction::UploadFolder, MenuKind::Blank | MenuKind::ToolbarUpload) => {
                 self.on_remote_toolbar(RemoteToolbarAction::UploadFolder, window, cx);
             }
-            (MenuAction::PasteFromClipboard, MenuKind::Blank) => {
+            (MenuAction::PasteFromClipboard, MenuKind::Blank | MenuKind::ToolbarUpload) => {
                 self.paste_from_clipboard(None, window, cx);
             }
             (MenuAction::PasteToFolder, MenuKind::FileRow { path }) => {
@@ -1734,6 +1817,15 @@ impl AppShell {
             }
             (MenuAction::RefreshRemote, MenuKind::Blank) => {
                 self.remote_refresh(window, cx);
+            }
+            (MenuAction::ToggleShowHidden, MenuKind::ToolbarView) => {
+                self.toggle_show_hidden(window, cx);
+            }
+            (MenuAction::TogglePermissionColumn, MenuKind::ToolbarView) => {
+                self.toggle_show_permission_column(cx);
+            }
+            (MenuAction::SetListDensity(density), MenuKind::ToolbarView) => {
+                self.set_list_density(density, cx);
             }
             (MenuAction::NavigateBreadcrumb(index), MenuKind::BreadcrumbOverflow { items }) => {
                 if let Some(target) = items.get(index).map(|crumb| crumb.path.clone()) {
@@ -1857,7 +1949,9 @@ impl AppShell {
                 return;
             }
         }
-        if self.handle_new_menu_key(event, window, cx) {
+        if self.handle_new_menu_key(event, window, cx)
+            || self.handle_toolbar_menu_key(event, window, cx)
+        {
             cx.stop_propagation();
             return;
         }
@@ -1870,9 +1964,68 @@ impl AppShell {
             cx.stop_propagation();
             return;
         }
-        if self.on_remote_shortcut(event, window, cx) {
+        if self.on_remote_shortcut(event, window, cx)
+            || self.on_non_remote_shortcut(event, window, cx)
+        {
             cx.stop_propagation();
         }
+    }
+
+    /// Non-remote pages (Home / Settings) share the Ctrl+J drawer toggle from
+    /// the Web shortcuts. Remote tabs and reconnect banners are handled by
+    /// `ui/remote.rs`; this returns `false` there so a key is never processed
+    /// twice.
+    fn on_non_remote_shortcut(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !matches!(self.active.ui.screen, Screen::Home | Screen::Settings) {
+            return false;
+        }
+        let focused_input = window
+            .focused(cx)
+            .is_some_and(|focused| !self.non_remote_shortcut_focus_allowed(&focused));
+        let guards = NonRemoteShortcutGuards {
+            input_focused: focused_input,
+            menu_open: self.active.menu.is_some() || self.log_console.filter_menu_open,
+            modal_open: self.active.dialog.is_some()
+                || self.active.ui.host_key.is_some()
+                || self.active.delete_confirm.is_some()
+                || self.active.remote_delete.is_some()
+                || self.active.paste_confirm.is_some(),
+            font_picker_open: self.font_picker.is_some(),
+            close_guard_open: self.pending_close_confirm.is_some(),
+            transfer_conflict_open: self.active.transfer_snapshot.pending_conflict.is_some(),
+            inline_edit_active: self.active.remote.inline_edit.is_some()
+                || self.active.remote.pending_new_folder.is_some()
+                || self.active.remote.pending_new_file.is_some()
+                || self.active.remote_ui.inline_input.is_some()
+                || self.active.remote_ui.path_editing,
+        };
+        let Some(page) = non_remote_drawer_shortcut(
+            &self.active.ui.screen,
+            &event.keystroke.key,
+            &event.keystroke.modifiers,
+            guards,
+        ) else {
+            return false;
+        };
+        self.toggle_drawer_page(page, window, cx);
+        true
+    }
+
+    /// Only the root view and the settings switch rows are non-text focus
+    /// targets on Home / Settings; any other focused handle is treated as an
+    /// input so Ctrl+J never steals typing.
+    fn non_remote_shortcut_focus_allowed(&self, focused: &FocusHandle) -> bool {
+        focused == &self.root_focus
+            || focused == &self.settings_show_hidden_focus
+            || focused == &self.settings_remember_focus
+            || focused == &self.settings_remember_tabs_focus
+            || focused == &self.settings_show_permission_focus
+            || focused == &self.settings_show_whats_new_focus
     }
 
     fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2379,6 +2532,85 @@ impl AppShell {
                 self.log_console.open = true;
                 self.log_console.page = crate::config::DrawerPage::Transfer;
             }
+            AutomationScenario::RemoteFixtures => {
+                self.apply_connected_scenario(window, cx);
+                const BASE: &str = "/home/user/projects/remote-file-manager/design-system/components/navigation/overflow/fixtures/release-candidate-2026-12-31";
+                let file = |name: &str, size: u64, mode: u32, mtime: u64| FsEntry {
+                    name: name.to_string(),
+                    path: format!("{BASE}/{name}"),
+                    kind: EntryKind::File,
+                    size: Some(size),
+                    modified: Some(mtime),
+                    mode: Some(mode),
+                    symlink_target: None,
+                    symlink_resolved: None,
+                    symlink_is_dir: false,
+                };
+                let dir = |name: &str, mtime: u64| FsEntry {
+                    name: name.to_string(),
+                    path: format!("{BASE}/{name}"),
+                    kind: EntryKind::Directory,
+                    size: None,
+                    modified: Some(mtime),
+                    mode: Some(0o040_755),
+                    symlink_target: None,
+                    symlink_resolved: None,
+                    symlink_is_dir: false,
+                };
+                let link =
+                    |name: &str, target: &str, resolved: &str, is_dir: bool, mtime: u64| FsEntry {
+                        name: name.to_string(),
+                        path: format!("{BASE}/{name}"),
+                        kind: EntryKind::Symlink,
+                        size: None,
+                        modified: Some(mtime),
+                        mode: Some(0o120_777),
+                        symlink_target: Some(target.to_string()),
+                        symlink_resolved: Some(format!("{BASE}/{resolved}")),
+                        symlink_is_dir: is_dir,
+                    };
+                let selected_path = format!("{BASE}/latest-release");
+                self.active.remote.home_dir = "/home/user".to_string();
+                self.active.remote.path = BASE.to_string();
+                self.active.remote.entries = vec![
+                    file("README.md", 3_890, 0o100_644, 1_766_345_100),
+                    file(
+                        "archive-2026-12-31.tar.gz",
+                        1_932_735_283,
+                        0o100_644,
+                        1_766_250_300,
+                    ),
+                    file("verification-notes.md", 12_800, 0o100_644, 1_766_401_200),
+                    dir("reports", 1_766_386_500),
+                    dir("src", 1_766_229_000),
+                    link(
+                        "current-readme.md",
+                        "README.md",
+                        "README.md",
+                        false,
+                        1_766_345_100,
+                    ),
+                    link(
+                        "latest-release",
+                        "releases/2026-12-31",
+                        "releases/2026-12-31",
+                        true,
+                        1_766_390_320,
+                    ),
+                ];
+                self.active.remote.filter.clear();
+                self.active.remote.selection.clear();
+                self.active.remote.selection.insert(selected_path.clone());
+                self.active.remote.anchor = Some(selected_path);
+                self.active.remote.loading = false;
+                self.active.remote.load_error = None;
+                self.active.remote.loaded_once = true;
+                self.active.remote.rebuild_visible();
+                self.active.remote_ui.scroll = UniformListScrollHandle::new();
+                self.active.remote_ui.details_open = true;
+                self.demo_transfer_locked = true;
+                self.active.transfer_snapshot = crate::ui::transfer::demo_transfer_snapshot();
+            }
             AutomationScenario::TransferConflict => {
                 self.apply_connected_scenario(window, cx);
                 self.demo_transfer_locked = true;
@@ -2537,13 +2769,13 @@ impl Render for AppShell {
         } else if pending_remote {
             content.push(self.render_pending_remote_page(cx).into_any_element());
         } else {
-            content.push(self.render_remote_top_bar(window, cx).into_any_element());
             content.push(self.render_remote_body(window, cx).into_any_element());
         }
 
         // Persistent bottom status bar (all screens) and the upward log
         // console drawer anchored above it.
-        let drawer_layer = self.render_bottom_drawer(f32::from(window.viewport_size().height), cx);
+        let viewport_height = f32::from(window.viewport_size().height);
+        let drawer_layer = self.render_bottom_drawer(viewport_height, cx);
         content.push(self.render_global_status_bar(window, cx).into_any_element());
 
         // Overlays, bottom to top: floating bottom drawer, file-drop highlight,
@@ -2559,7 +2791,7 @@ impl Render for AppShell {
         if let Some(layer) = self.render_drop_overlay(cx) {
             overlays.push(layer);
         }
-        overlays.push(self.render_toast_layer(cx));
+        overlays.push(self.render_toast_layer(viewport_height, cx));
         if let Some(layer) = self.render_menu_layer(window, cx) {
             overlays.push(layer);
         }
@@ -2653,6 +2885,195 @@ impl Drop for AppShell {
         for entry in &self.tabs {
             if let Some(slot) = &entry.slot {
                 slot.ssh.disconnect();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod ui {
+    use super::{NonRemoteShortcutGuards, non_remote_drawer_shortcut};
+    use crate::config::{DrawerPage, ProfileId};
+    use crate::ui::state::{PendingRemote, RemoteSession, Screen};
+    use gpui_kit::Modifiers;
+
+    fn ctrl() -> Modifiers {
+        Modifiers {
+            control: true,
+            ..Modifiers::default()
+        }
+    }
+
+    fn guards() -> NonRemoteShortcutGuards {
+        NonRemoteShortcutGuards::default()
+    }
+
+    fn remote_screen() -> Screen {
+        Screen::Remote(RemoteSession {
+            profile_id: ProfileId::from("automation-connected"),
+            display_name: "linux-lab".to_string(),
+            host: "192.0.2.10".to_string(),
+            port: 22,
+            username: "user".to_string(),
+            home_dir: "/home/user".to_string(),
+        })
+    }
+
+    fn pending_remote_screen() -> Screen {
+        Screen::RemotePending(PendingRemote {
+            profile_id: ProfileId::from("automation-connected"),
+            display_name: "linux-lab".to_string(),
+            endpoint: "192.0.2.10:22".to_string(),
+        })
+    }
+
+    #[test]
+    fn non_remote_ctrl_j_targets_transfer_drawer_on_home_and_settings() {
+        for screen in [Screen::Home, Screen::Settings] {
+            assert_eq!(
+                non_remote_drawer_shortcut(&screen, "j", &ctrl(), guards()),
+                Some(DrawerPage::Transfer)
+            );
+            assert_eq!(
+                non_remote_drawer_shortcut(&screen, "J", &ctrl(), guards()),
+                Some(DrawerPage::Transfer)
+            );
+        }
+    }
+
+    #[test]
+    fn non_remote_ctrl_j_requires_exact_control_modifier() {
+        let screens = [Screen::Home, Screen::Settings];
+        let blocked_modifiers = [
+            Modifiers::default(),
+            Modifiers {
+                alt: true,
+                ..Modifiers::default()
+            },
+            Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+            Modifiers {
+                platform: true,
+                ..Modifiers::default()
+            },
+            Modifiers {
+                function: true,
+                ..Modifiers::default()
+            },
+            Modifiers {
+                alt: true,
+                ..ctrl()
+            },
+            Modifiers {
+                shift: true,
+                ..ctrl()
+            },
+            Modifiers {
+                platform: true,
+                ..ctrl()
+            },
+            Modifiers {
+                function: true,
+                ..ctrl()
+            },
+            Modifiers::command(),
+        ];
+        for screen in &screens {
+            for modifiers in &blocked_modifiers {
+                assert_eq!(
+                    non_remote_drawer_shortcut(screen, "j", modifiers, guards()),
+                    None,
+                    "{screen:?} {modifiers:?}"
+                );
+            }
+            for key in ["k", "f", "enter", "escape"] {
+                assert_eq!(
+                    non_remote_drawer_shortcut(screen, key, &ctrl(), guards()),
+                    None,
+                    "Ctrl+{key} must not toggle the transfer drawer"
+                );
+            }
+            assert_eq!(
+                non_remote_drawer_shortcut(screen, "escape", &Modifiers::default(), guards()),
+                None,
+                "Esc stays available to the root escape handler"
+            );
+        }
+    }
+
+    #[test]
+    fn non_remote_ctrl_j_is_ignored_on_remote_and_other_pages() {
+        for screen in [remote_screen(), pending_remote_screen(), Screen::WhatsNew] {
+            assert_eq!(
+                non_remote_drawer_shortcut(&screen, "j", &ctrl(), guards()),
+                None,
+                "{screen:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_remote_ctrl_j_yields_to_inputs_menus_modals_and_protection() {
+        let flags = [
+            (
+                "input",
+                NonRemoteShortcutGuards {
+                    input_focused: true,
+                    ..guards()
+                },
+            ),
+            (
+                "menu",
+                NonRemoteShortcutGuards {
+                    menu_open: true,
+                    ..guards()
+                },
+            ),
+            (
+                "modal",
+                NonRemoteShortcutGuards {
+                    modal_open: true,
+                    ..guards()
+                },
+            ),
+            (
+                "font picker",
+                NonRemoteShortcutGuards {
+                    font_picker_open: true,
+                    ..guards()
+                },
+            ),
+            (
+                "close guard",
+                NonRemoteShortcutGuards {
+                    close_guard_open: true,
+                    ..guards()
+                },
+            ),
+            (
+                "transfer conflict",
+                NonRemoteShortcutGuards {
+                    transfer_conflict_open: true,
+                    ..guards()
+                },
+            ),
+            (
+                "inline edit",
+                NonRemoteShortcutGuards {
+                    inline_edit_active: true,
+                    ..guards()
+                },
+            ),
+        ];
+        for screen in [Screen::Home, Screen::Settings] {
+            for (name, blocked) in flags {
+                assert_eq!(
+                    non_remote_drawer_shortcut(&screen, "j", &ctrl(), blocked),
+                    None,
+                    "{name} must keep Ctrl+J"
+                );
             }
         }
     }

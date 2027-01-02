@@ -4,7 +4,8 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
-use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::app::AppShell;
@@ -13,7 +14,8 @@ use crate::transfer::{
     ConflictChoice, TransferDirection, TransferStatus, TransferTask, format_bytes, format_eta,
     format_speed,
 };
-use crate::ui::font_scale::font_px;
+use crate::ui::font_scale::{current_scale, font_px};
+use crate::ui::icons::{IconSlot, UiIcon, icon as render_icon};
 use crate::ui::palette::*;
 use crate::ui::state::{Screen, ToastKind, format_local_minute, local_offset_secs};
 use crate::ui::widgets::{BtnKind, btn, checkbox, modal_layer};
@@ -21,9 +23,38 @@ use crate::ui::widgets::{BtnKind, btn, checkbox, modal_layer};
 /// Height of one root transfer row (uniform list row height).
 pub(crate) const TRANSFER_ROOT_ROW_HEIGHT: f32 = 46.0;
 /// Height of the transfer list header row.
-const TRANSFER_HEADER_HEIGHT: f32 = 28.0;
-/// Progress bar width.
-const PROGRESS_BAR_WIDTH: f32 = 120.0;
+const TRANSFER_HEADER_HEIGHT: f32 = 32.0;
+/// Table columns mirror the ActivityDrawer grid: two flexible columns
+/// (name/target at a 1.5:1.1 ratio) followed by fixed progress/speed/ETA/
+/// status/actions columns.
+const TRANSFER_COLUMN_GAP: f32 = 8.0;
+const TRANSFER_NAME_MIN_W: f32 = 110.0;
+const TRANSFER_NAME_GROW: f32 = 1.5;
+const TRANSFER_TARGET_MIN_W: f32 = 100.0;
+const TRANSFER_TARGET_GROW: f32 = 1.1;
+const TRANSFER_PROGRESS_W: f32 = 140.0;
+const TRANSFER_SPEED_W: f32 = 80.0;
+const TRANSFER_ETA_W: f32 = 72.0;
+const TRANSFER_STATUS_W: f32 = 100.0;
+const TRANSFER_ACTIONS_W: f32 = 128.0;
+/// Short failure label that the status column must fit at every font level.
+const TRANSFER_STATUS_SHORT_TEXT: &str = "失败：权限不足";
+
+/// Status column width: 100 px baseline, growing with the active font scale so
+/// common short failure labels stay fully readable at the minimum window.
+fn transfer_status_width(scale: f32) -> f32 {
+    let text_width = TRANSFER_STATUS_SHORT_TEXT
+        .chars()
+        .map(|ch| if ch.is_ascii() { 0.62 } else { 1.0 })
+        .sum::<f32>()
+        * 12.0
+        * scale;
+    TRANSFER_STATUS_W.max((text_width + 4.0).ceil())
+}
+/// Hairline divider between transfer rows (matches the Web job table).
+const TRANSFER_ROW_BORDER: u32 = 0xEFF2F7;
+/// Indent of child rows so item names line up under the root task name.
+const TRANSFER_ITEM_INDENT: f32 = 52.0;
 
 /// GPUI-side transfer page state (belongs to a tab; the drawer itself is global).
 pub(crate) struct TransferUi {
@@ -222,16 +253,18 @@ fn status_label(status: &TransferStatus, note: Option<&str>, error: Option<&str>
 }
 
 fn progress_bar(percent: u8, color: u32) -> impl IntoElement {
-    let width = PROGRESS_BAR_WIDTH * (f32::from(percent) / 100.0);
+    let fraction = (f32::from(percent) / 100.0).clamp(0., 1.);
     div()
-        .w(px(PROGRESS_BAR_WIDTH))
+        .flex_1()
+        .min_w(px(36.))
         .h(px(6.))
         .rounded(px(3.))
         .bg(rgb(BORDER))
         .overflow_hidden()
         .child(
             div()
-                .w(px(width.max(if percent > 0 { 2.0 } else { 0.0 })))
+                .w(relative(fraction))
+                .min_w(px(if percent > 0 { 2. } else { 0. }))
                 .h_full()
                 .rounded(px(3.))
                 .bg(rgb(color)),
@@ -247,12 +280,15 @@ fn action_button(
     let mut el = div()
         .id(id)
         .h(px(24.))
-        .w(px(60.))
+        .min_w(px(44.))
+        .flex_shrink_0()
+        .px(px(6.))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4.))
+        .rounded(px(5.))
         .text_size(font_px(12.))
+        .whitespace_nowrap()
         .child(label);
     if enabled {
         el = el
@@ -260,6 +296,7 @@ fn action_button(
             .cursor_pointer()
             .text_color(rgb(PRIMARY))
             .hover(|s| s.bg(rgb(PRIMARY_SOFT)))
+            .active(|s| s.bg(rgb(0xD6E7FB)))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(on_click);
     } else {
@@ -281,6 +318,11 @@ impl AppShell {
                 .min_h_0()
                 .items_center()
                 .justify_center()
+                .gap(px(10.))
+                .child(
+                    render_icon(UiIcon::Transfer, IconSlot::Custom(26.))
+                        .text_color(rgb(TEXT_DISABLED)),
+                )
                 .child(
                     div()
                         .text_size(font_px(12.))
@@ -295,17 +337,53 @@ impl AppShell {
             .h(px(TRANSFER_HEADER_HEIGHT))
             .flex_shrink_0()
             .px(px(16.))
+            .gap(px(TRANSFER_COLUMN_GAP))
             .border_b_1()
-            .border_color(rgb(DIVIDER))
+            .border_color(rgb(BORDER))
             .text_size(font_px(12.))
             .text_color(rgb(TEXT_SECONDARY))
-            .child(div().flex_1().min_w(px(180.)).child("名称"))
-            .child(div().w(px(170.)).flex_shrink_0().child("目标"))
-            .child(div().w(px(170.)).flex_shrink_0().child("进度"))
-            .child(div().w(px(90.)).flex_shrink_0().child("速度"))
-            .child(div().w(px(84.)).flex_shrink_0().child("剩余时间"))
-            .child(div().w(px(160.)).flex_shrink_0().child("状态"))
-            .child(div().w(px(132.)).flex_shrink_0().text_right().child("操作"));
+            .child(
+                div()
+                    .flex_grow(TRANSFER_NAME_GROW)
+                    .flex_basis(px(0.))
+                    .flex_shrink(1.)
+                    .min_w(px(TRANSFER_NAME_MIN_W))
+                    .child("名称"),
+            )
+            .child(
+                div()
+                    .flex_grow(TRANSFER_TARGET_GROW)
+                    .flex_basis(px(0.))
+                    .flex_shrink(1.)
+                    .min_w(px(TRANSFER_TARGET_MIN_W))
+                    .child("目标"),
+            )
+            .child(
+                div()
+                    .w(px(TRANSFER_PROGRESS_W))
+                    .flex_shrink_0()
+                    .child("进度"),
+            )
+            .child(div().w(px(TRANSFER_SPEED_W)).flex_shrink_0().child("速度"))
+            .child(
+                div()
+                    .w(px(TRANSFER_ETA_W))
+                    .flex_shrink_0()
+                    .child("剩余时间"),
+            )
+            .child(
+                div()
+                    .w(px(transfer_status_width(current_scale())))
+                    .flex_shrink_0()
+                    .child("状态"),
+            )
+            .child(
+                div()
+                    .w(px(TRANSFER_ACTIONS_W))
+                    .flex_shrink_0()
+                    .text_right()
+                    .child("操作"),
+            );
 
         let rows = flatten_rows(&tasks, &self.active.transfer_ui.expanded);
         let count = rows.len();
@@ -345,6 +423,7 @@ impl AppShell {
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .pb(px(12.))
                     .child(list),
             )
             .into_any_element()
@@ -449,8 +528,7 @@ impl AppShell {
                                 });
                             })
                             .child(
-                                Icon::new(IconName::CircleX)
-                                    .size(px(14.))
+                                render_icon(UiIcon::Close, IconSlot::Inline)
                                     .text_color(rgb(TEXT_SECONDARY)),
                             ),
                     ),
@@ -629,12 +707,14 @@ impl AppShell {
                         .border_1()
                         .border_color(rgb(if connected { PRIMARY } else { DANGER }))
                         .child(
-                            Icon::new(if connected {
-                                IconName::ArrowUp
-                            } else {
-                                IconName::TriangleAlert
-                            })
-                            .size(px(24.))
+                            render_icon(
+                                if connected {
+                                    UiIcon::Up
+                                } else {
+                                    UiIcon::Warning
+                                },
+                                IconSlot::Custom(24.),
+                            )
                             .text_color(rgb(if connected {
                                 PRIMARY
                             } else {
@@ -754,9 +834,9 @@ fn build_transfer_row(
 
 fn action_cell(buttons: Vec<AnyElement>) -> AnyElement {
     let mut cell = h_flex()
-        .w(px(132.))
+        .w(px(TRANSFER_ACTIONS_W))
         .flex_shrink_0()
-        .gap(px(4.))
+        .gap(px(2.))
         .justify_end()
         .items_center();
     for button in buttons {
@@ -769,16 +849,17 @@ fn build_root_row(task: &TransferTask, view: &Entity<AppShell>, expanded: bool) 
     let root_id = task.id;
     let status = task.status.clone();
     let color = status_color(&status);
-    let arrow = match task.direction {
-        TransferDirection::Upload => "↑",
-        TransferDirection::Download => "↓",
+    let direction_icon = match task.direction {
+        TransferDirection::Upload => UiIcon::Upload,
+        TransferDirection::Download => UiIcon::Download,
     };
     let mut name_cell = h_flex()
-        .flex_1()
-        .min_w(px(180.))
-        .gap(px(6.))
-        .items_center()
-        .min_w_0();
+        .flex_grow(TRANSFER_NAME_GROW)
+        .flex_basis(px(0.))
+        .flex_shrink(1.)
+        .min_w(px(TRANSFER_NAME_MIN_W))
+        .gap(px(7.))
+        .items_center();
     if task.is_folder {
         let view_toggle = view.clone();
         name_cell = name_cell.child(
@@ -788,9 +869,9 @@ fn build_root_row(task: &TransferTask, view: &Entity<AppShell>, expanded: bool) 
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(3.))
+                .rounded(px(4.))
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(0xE8E8E8)))
+                .hover(|s| s.bg(rgb(0xE8F1FA)))
                 .on_click(move |_, _, cx| {
                     view_toggle.update(cx, |this, cx| {
                         this.active.transfer_ui.toggle_expanded(root_id);
@@ -798,25 +879,29 @@ fn build_root_row(task: &TransferTask, view: &Entity<AppShell>, expanded: bool) 
                     });
                 })
                 .child(
-                    Icon::new(if expanded {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    })
-                    .size(px(12.))
+                    render_icon(
+                        if expanded {
+                            UiIcon::ChevronDown
+                        } else {
+                            UiIcon::ChevronRight
+                        },
+                        IconSlot::Custom(12.),
+                    )
                     .text_color(rgb(TEXT_SECONDARY)),
                 ),
         );
     } else {
-        name_cell = name_cell.child(div().w(px(16.)));
+        name_cell = name_cell.child(div().w(px(16.)).flex_shrink_0());
     }
     name_cell = name_cell
         .child(
             div()
-                .text_size(font_px(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(color))
-                .child(arrow),
+                .w(px(22.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(render_icon(direction_icon, IconSlot::Toolbar).text_color(rgb(PRIMARY))),
         )
         .child(
             v_flex()
@@ -825,6 +910,7 @@ fn build_root_row(task: &TransferTask, view: &Entity<AppShell>, expanded: bool) 
                 .child(
                     div()
                         .text_size(font_px(13.))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(TEXT))
                         .whitespace_nowrap()
                         .truncate()
@@ -833,7 +919,7 @@ fn build_root_row(task: &TransferTask, view: &Entity<AppShell>, expanded: bool) 
                 .child(
                     div()
                         .text_size(font_px(11.))
-                        .text_color(rgb(TEXT_MUTED))
+                        .text_color(rgb(TEXT_SECONDARY))
                         .whitespace_nowrap()
                         .truncate()
                         .child(root_subline(task)),
@@ -841,36 +927,33 @@ fn build_root_row(task: &TransferTask, view: &Entity<AppShell>, expanded: bool) 
         );
 
     let percent = task.percent();
-    let progress_cell = if matches!(status, TransferStatus::Queued | TransferStatus::Preparing) {
-        h_flex()
-            .w(px(170.))
-            .flex_shrink_0()
-            .gap(px(8.))
-            .items_center()
-            .child(
-                div()
-                    .text_size(font_px(12.))
-                    .text_color(rgb(TEXT_MUTED))
-                    .child(if status == TransferStatus::Preparing {
-                        "准备中…"
-                    } else {
-                        "—"
-                    }),
-            )
+    let mut progress_cell = h_flex()
+        .w(px(TRANSFER_PROGRESS_W))
+        .flex_shrink_0()
+        .gap(px(8.))
+        .items_center();
+    if matches!(status, TransferStatus::Queued | TransferStatus::Preparing) {
+        progress_cell = progress_cell.child(
+            div()
+                .text_size(font_px(12.))
+                .text_color(rgb(TEXT_DISABLED))
+                .child(if status == TransferStatus::Preparing {
+                    "准备中…"
+                } else {
+                    "—"
+                }),
+        );
     } else {
-        h_flex()
-            .w(px(170.))
-            .flex_shrink_0()
-            .gap(px(8.))
-            .items_center()
-            .child(progress_bar(percent, color))
-            .child(
-                div()
-                    .text_size(font_px(12.))
-                    .text_color(rgb(TEXT_SECONDARY))
-                    .child(format!("{percent}%")),
-            )
-    };
+        progress_cell = progress_cell.child(progress_bar(percent, color)).child(
+            div()
+                .flex_shrink_0()
+                .min_w(px(34.))
+                .text_right()
+                .text_size(font_px(12.))
+                .text_color(rgb(TEXT_SECONDARY))
+                .child(format!("{percent}%")),
+        );
+    }
 
     let speed_text = if status == TransferStatus::Running {
         format_speed(task.speed_bps)
@@ -884,6 +967,7 @@ fn build_root_row(task: &TransferTask, view: &Entity<AppShell>, expanded: bool) 
     };
     let error_text = task.error.as_ref().map(|error| error.user_message());
     let state_text = status_label(&status, task.note.as_deref(), error_text.as_deref());
+    let status_tooltip = state_text.clone();
 
     // Actions.
     let mut actions: Vec<AnyElement> = Vec::new();
@@ -978,17 +1062,19 @@ fn build_root_row(task: &TransferTask, view: &Entity<AppShell>, expanded: bool) 
         .w_full()
         .h(px(TRANSFER_ROOT_ROW_HEIGHT))
         .px(px(16.))
-        .gap(px(4.))
+        .gap(px(TRANSFER_COLUMN_GAP))
         .items_center()
         .border_b_1()
-        .border_color(rgb(DIVIDER))
-        .hover(|s| s.bg(rgb(0xF7F7F7)))
+        .border_color(rgb(TRANSFER_ROW_BORDER))
+        .hover(|s| s.bg(rgb(SECONDARY_BG)))
         .block_mouse_except_scroll()
         .child(name_cell)
         .child(
             div()
-                .w(px(170.))
-                .flex_shrink_0()
+                .flex_grow(TRANSFER_TARGET_GROW)
+                .flex_basis(px(0.))
+                .flex_shrink(1.)
+                .min_w(px(TRANSFER_TARGET_MIN_W))
                 .text_size(font_px(12.))
                 .text_color(rgb(TEXT_SECONDARY))
                 .whitespace_nowrap()
@@ -998,38 +1084,40 @@ fn build_root_row(task: &TransferTask, view: &Entity<AppShell>, expanded: bool) 
         .child(progress_cell)
         .child(
             div()
-                .w(px(90.))
+                .w(px(TRANSFER_SPEED_W))
                 .flex_shrink_0()
                 .text_size(font_px(12.))
                 .text_color(rgb(if status == TransferStatus::Running {
                     TEXT
                 } else {
-                    TEXT_MUTED
+                    TEXT_DISABLED
                 }))
                 .whitespace_nowrap()
                 .child(speed_text),
         )
         .child(
             div()
-                .w(px(84.))
+                .w(px(TRANSFER_ETA_W))
                 .flex_shrink_0()
                 .text_size(font_px(12.))
                 .text_color(rgb(if status == TransferStatus::Running {
                     TEXT_SECONDARY
                 } else {
-                    TEXT_MUTED
+                    TEXT_DISABLED
                 }))
                 .whitespace_nowrap()
                 .child(eta_text),
         )
         .child(
             div()
-                .w(px(160.))
+                .id(("transfer-status", root_id))
+                .w(px(transfer_status_width(current_scale())))
                 .flex_shrink_0()
                 .text_size(font_px(12.))
                 .text_color(rgb(color))
                 .whitespace_nowrap()
                 .truncate()
+                .tooltip(move |window, cx| Tooltip::new(status_tooltip.clone()).build(window, cx))
                 .child(state_text),
         )
         .child(action_cell(actions))
@@ -1073,6 +1161,7 @@ fn build_item_row(
     let color = status_color(&status);
     let error_text = item.error.as_ref().map(|error| error.user_message());
     let state_text = status_label(&status, item.note.as_deref(), error_text.as_deref());
+    let status_tooltip = state_text.clone();
     let percent = item.percent();
     let speed_text = if status == TransferStatus::Running {
         format_speed(item.speed_bps)
@@ -1130,20 +1219,21 @@ fn build_item_row(
         .w_full()
         .h(px(TRANSFER_ROOT_ROW_HEIGHT))
         .px(px(16.))
-        .gap(px(4.))
+        .gap(px(TRANSFER_COLUMN_GAP))
         .items_center()
         .border_b_1()
-        .border_color(rgb(DIVIDER))
+        .border_color(rgb(TRANSFER_ROW_BORDER))
         .bg(rgb(SECONDARY_BG))
-        .hover(|s| s.bg(rgb(0xF0F0F0)))
+        .hover(|s| s.bg(rgb(0xEFF6FD)))
         .block_mouse_except_scroll()
         .child(
             h_flex()
-                .flex_1()
-                .min_w(px(180.))
-                .min_w_0()
-                .pl(px(20.))
-                .gap(px(6.))
+                .flex_grow(TRANSFER_NAME_GROW)
+                .flex_basis(px(0.))
+                .flex_shrink(1.)
+                .min_w(px(TRANSFER_NAME_MIN_W))
+                .pl(px(TRANSFER_ITEM_INDENT))
+                .gap(px(7.))
                 .items_center()
                 .child(
                     v_flex()
@@ -1160,7 +1250,7 @@ fn build_item_row(
                         .child(
                             div()
                                 .text_size(font_px(11.))
-                                .text_color(rgb(TEXT_MUTED))
+                                .text_color(rgb(TEXT_SECONDARY))
                                 .whitespace_nowrap()
                                 .truncate()
                                 .child(format!(
@@ -1173,8 +1263,10 @@ fn build_item_row(
         )
         .child(
             div()
-                .w(px(170.))
-                .flex_shrink_0()
+                .flex_grow(TRANSFER_TARGET_GROW)
+                .flex_basis(px(0.))
+                .flex_shrink(1.)
+                .min_w(px(TRANSFER_TARGET_MIN_W))
                 .text_size(font_px(12.))
                 .text_color(rgb(TEXT_SECONDARY))
                 .whitespace_nowrap()
@@ -1183,13 +1275,16 @@ fn build_item_row(
         )
         .child(
             h_flex()
-                .w(px(170.))
+                .w(px(TRANSFER_PROGRESS_W))
                 .flex_shrink_0()
                 .gap(px(8.))
                 .items_center()
                 .child(progress_bar(percent, color))
                 .child(
                     div()
+                        .flex_shrink_0()
+                        .min_w(px(34.))
+                        .text_right()
                         .text_size(font_px(12.))
                         .text_color(rgb(TEXT_SECONDARY))
                         .child(format!("{percent}%")),
@@ -1197,30 +1292,40 @@ fn build_item_row(
         )
         .child(
             div()
-                .w(px(90.))
+                .w(px(TRANSFER_SPEED_W))
                 .flex_shrink_0()
                 .text_size(font_px(12.))
-                .text_color(rgb(TEXT_MUTED))
+                .text_color(rgb(if status == TransferStatus::Running {
+                    TEXT
+                } else {
+                    TEXT_DISABLED
+                }))
                 .whitespace_nowrap()
                 .child(speed_text),
         )
         .child(
             div()
-                .w(px(84.))
+                .w(px(TRANSFER_ETA_W))
                 .flex_shrink_0()
                 .text_size(font_px(12.))
-                .text_color(rgb(TEXT_MUTED))
+                .text_color(rgb(if status == TransferStatus::Running {
+                    TEXT_SECONDARY
+                } else {
+                    TEXT_DISABLED
+                }))
                 .whitespace_nowrap()
                 .child(eta_text),
         )
         .child(
             div()
-                .w(px(160.))
+                .id(("transfer-item-status", item_id))
+                .w(px(transfer_status_width(current_scale())))
                 .flex_shrink_0()
                 .text_size(font_px(12.))
                 .text_color(rgb(color))
                 .whitespace_nowrap()
                 .truncate()
+                .tooltip(move |window, cx| Tooltip::new(status_tooltip.clone()).build(window, cx))
                 .child(state_text),
         )
         .child(action_cell(actions))
@@ -1415,7 +1520,11 @@ pub(crate) fn demo_conflict_snapshot() -> crate::transfer::TransferSnapshot {
 
 #[cfg(test)]
 mod tests {
-    use super::{TRANSFER_ROOT_ROW_HEIGHT, flatten_rows, transfer_summary};
+    use super::{
+        TRANSFER_ACTIONS_W, TRANSFER_COLUMN_GAP, TRANSFER_ETA_W, TRANSFER_NAME_MIN_W,
+        TRANSFER_PROGRESS_W, TRANSFER_ROOT_ROW_HEIGHT, TRANSFER_SPEED_W, TRANSFER_STATUS_W,
+        TRANSFER_TARGET_MIN_W, flatten_rows, transfer_status_width, transfer_summary,
+    };
     use crate::transfer::model::{TransferItem, TransferTask};
     use crate::transfer::{TransferDirection, TransferStatus};
     use std::collections::HashSet;
@@ -1476,6 +1585,39 @@ mod tests {
             transfer_summary(&[conflict]).unwrap(),
             ("等待确认冲突".to_string(), false)
         );
+    }
+
+    #[test]
+    fn transfer_columns_fit_the_minimum_window_and_action_slots() {
+        let row_padding = 32.0;
+        let drawer_insets = 20.0;
+        let gaps = TRANSFER_COLUMN_GAP * 6.0;
+        let minimum_width = |status_width: f32| {
+            TRANSFER_NAME_MIN_W
+                + TRANSFER_TARGET_MIN_W
+                + TRANSFER_PROGRESS_W
+                + TRANSFER_SPEED_W
+                + TRANSFER_ETA_W
+                + status_width
+                + TRANSFER_ACTIONS_W
+                + gaps
+                + row_padding
+                + drawer_insets
+        };
+        assert_eq!(transfer_status_width(1.0), TRANSFER_STATUS_W);
+        assert!(minimum_width(TRANSFER_STATUS_W) <= crate::ui::palette::MIN_WINDOW_WIDTH);
+
+        let max_scale = 16.0 / 13.0;
+        let max_status_width = transfer_status_width(max_scale);
+        assert!(
+            max_status_width >= 7.0 * 12.0 * max_scale,
+            "failure label must fit the status column at font level 5"
+        );
+        assert!(minimum_width(max_status_width) <= crate::ui::palette::MIN_WINDOW_WIDTH);
+        // The status column grows without touching the action column.
+        const {
+            assert!(44.0 * 2.0 + 2.0 <= TRANSFER_ACTIONS_W);
+        }
     }
 
     #[test]

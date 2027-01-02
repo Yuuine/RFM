@@ -4,6 +4,7 @@ import FileIcon from '../FileIcon.vue';
 import Icon from '../Icon.vue';
 import { fileType, formatPermission, formatSize } from '../../model/files';
 import type { Entry, InlineEditKind, PermissionFormat, SortKey } from '../../model/files';
+import visual from '../../../../themes/rfm-visual.json';
 import {
   DEFAULT_COLUMN_WIDTHS,
   clampColumnWidth,
@@ -48,6 +49,11 @@ const emit = defineEmits<{
 const tableEl = ref<HTMLElement | null>(null);
 const rowsEl = ref<HTMLElement | null>(null);
 const selectedSet = computed(() => new Set(props.selected));
+const fileIconSize = visual.file_icon_size;
+const fileTableStyle = {
+  '--rfm-file-gap': `${visual.file_gap}px`,
+  '--rfm-row-fallback': `${visual.row_heights[1]}px`,
+};
 
 const widths = reactive<ColumnWidths>({ ...DEFAULT_COLUMN_WIDTHS });
 const nameFixed = ref(false);
@@ -261,7 +267,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="tableEl" class="file-table" :class="{ resizing }">
+  <div ref="tableEl" class="file-table" :class="{ resizing }" :style="fileTableStyle">
     <div class="head" role="row" :style="gridStyle">
       <div
         v-for="col in layout.columns"
@@ -320,7 +326,7 @@ onBeforeUnmount(() => {
               <FileIcon
                 :name="editingKind === 'mkdir' ? 'folder' : 'file'"
                 :dir="editingKind === 'mkdir'"
-                :size="20"
+                :size="fileIconSize"
               />
               <input
                 :ref="setEditInput"
@@ -382,7 +388,7 @@ onBeforeUnmount(() => {
                 />
               </template>
               <template v-else>
-                <FileIcon :name="displayName(d)" :dir="d.dir" :size="20" />
+                <FileIcon :name="displayName(d)" :dir="d.dir" :size="fileIconSize" />
                 <span class="cut" :title="d.name">
                   <template v-for="(part, pi) in parts(displayName(d))" :key="pi">
                     <mark v-if="part.mark">{{ part.text }}</mark>
@@ -557,7 +563,7 @@ onBeforeUnmount(() => {
 }
 
 .data {
-  height: var(--rfm-row, 35px);
+  height: var(--rfm-row, var(--rfm-row-fallback, 35px));
   position: relative;
   z-index: 0;
   cursor: default;
@@ -598,7 +604,7 @@ onBeforeUnmount(() => {
   font-size: var(--rfm-s);
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--rfm-file-gap, 10px);
   color: var(--ink, #1b2639);
 }
 

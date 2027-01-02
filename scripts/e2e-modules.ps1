@@ -82,7 +82,8 @@ $catalog = [ordered]@{
             'paste-confirm',
             'new-menu',
             'remote-rename',
-            'console-suggest'
+            'console-suggest',
+            'remote-fixtures'
         )
     }
     transfer = [ordered]@{

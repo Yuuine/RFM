@@ -1,4 +1,4 @@
-//! Animated toggle switch visual (36×20 track, 16 px knob, focus halo).
+//! Animated toggle switch visual (40×22 track, 18 px knob, focus halo).
 
 use std::time::Duration;
 
@@ -17,16 +17,21 @@ fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
     channel(16) | channel(8) | channel(0)
 }
 
-/// Visual toggle switch (36×20 track, 16 px white knob, 2 px focus halo).
+/// Visual toggle switch (40×22 track, 18 px white knob, focus halo).
 /// The surrounding settings row owns the click / keyboard handling; this
 /// element only renders the current state and animates between off and on
 /// (about 140 ms ease-out) when `checked` changes.
 pub fn switch(id: &'static str, checked: bool, focused: bool) -> impl IntoElement {
-    const TRACK_OFF: u32 = 0xD6D6D6;
+    const TRACK_OFF: u32 = 0xC9D5E3;
+    const TRACK_W: f32 = 40.0;
+    const TRACK_H: f32 = 22.0;
+    const KNOB: f32 = 18.0;
+    const KNOB_INSET: f32 = 2.0;
+    let knob_on = TRACK_W - KNOB - KNOB_INSET;
     let (from_left, to_left) = if checked {
-        (2.0_f32, 18.0_f32)
+        (KNOB_INSET, knob_on)
     } else {
-        (18.0_f32, 2.0_f32)
+        (knob_on, KNOB_INSET)
     };
     let (from_bg, to_bg) = if checked {
         (TRACK_OFF, PRIMARY)
@@ -35,8 +40,8 @@ pub fn switch(id: &'static str, checked: bool, focused: bool) -> impl IntoElemen
     };
     let track = div()
         .relative()
-        .w(px(36.))
-        .h(px(20.))
+        .w(px(TRACK_W))
+        .h(px(TRACK_H))
         .rounded_full()
         .with_animation(
             format!("switch-{id}-{checked}"),
@@ -47,10 +52,11 @@ pub fn switch(id: &'static str, checked: bool, focused: bool) -> impl IntoElemen
                     div()
                         .absolute()
                         .left(px(from_left + (to_left - from_left) * t))
-                        .top(px(2.))
-                        .size(px(16.))
+                        .top(px(KNOB_INSET))
+                        .size(px(KNOB))
                         .rounded_full()
-                        .bg(rgb(WHITE)),
+                        .bg(rgb(WHITE))
+                        .shadow_sm(),
                 )
             },
         );
@@ -59,8 +65,8 @@ pub fn switch(id: &'static str, checked: bool, focused: bool) -> impl IntoElemen
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .w(px(40.))
-        .h(px(24.))
+        .w(px(TRACK_W + 4.0))
+        .h(px(TRACK_H + 4.0))
         .rounded_full()
         .when(focused, |el| {
             el.bg(rgb(PRIMARY_SOFT))

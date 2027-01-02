@@ -46,6 +46,13 @@ pub const MIN_DRAWER_HEIGHT: f32 = 140.0;
 /// live viewport before use).
 pub const MAX_DRAWER_HEIGHT: f32 = 1200.0;
 
+/// Preferred width of the remote details sidebar (px).
+pub const DEFAULT_DETAILS_WIDTH: f32 = 242.0;
+/// Smallest persisted preferred width of the remote details sidebar (px).
+pub const MIN_DETAILS_WIDTH: f32 = 220.0;
+/// Largest persisted preferred width of the remote details sidebar (px).
+pub const MAX_DETAILS_WIDTH: f32 = 480.0;
+
 /// Active page of the shared bottom drawer (transfer panel / log console).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -87,6 +94,31 @@ where
 {
     let value = Option::<String>::deserialize(deserializer)?;
     Ok(value.as_deref().map(DrawerPage::parse).unwrap_or_default())
+}
+
+fn deserialize_list_density<'de, D>(deserializer: D) -> Result<ListDensity, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_str().map(ListDensity::parse).unwrap_or_default())
+}
+
+fn default_details_width() -> f32 {
+    DEFAULT_DETAILS_WIDTH
+}
+
+fn deserialize_details_width<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value.as_f64() {
+        Some(width) if width.is_finite() && width > 0.0 => {
+            width.clamp(MIN_DETAILS_WIDTH as f64, MAX_DETAILS_WIDTH as f64) as f32
+        }
+        _ => DEFAULT_DETAILS_WIDTH,
+    })
 }
 
 fn sanitize_window(window: Option<WindowGeometry>) -> Option<WindowGeometry> {
@@ -284,6 +316,14 @@ pub(crate) fn sanitize_drawer_height(height: f32) -> f32 {
     }
 }
 
+pub(crate) fn sanitize_details_width(width: f32) -> f32 {
+    if !width.is_finite() || width <= 0.0 {
+        DEFAULT_DETAILS_WIDTH
+    } else {
+        width.clamp(MIN_DETAILS_WIDTH, MAX_DETAILS_WIDTH)
+    }
+}
+
 /// Column used to sort the remote file list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -440,6 +480,58 @@ impl PermissionFormat {
     }
 }
 
+/// Row density of the remote file list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListDensity {
+    /// Compact rows (30 px).
+    Compact,
+    /// Standard rows (35 px, default).
+    #[default]
+    Standard,
+    /// Comfortable rows (42 px).
+    Comfortable,
+}
+
+impl ListDensity {
+    /// Stable identifier persisted in `settings.json`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Standard => "standard",
+            Self::Comfortable => "comfortable",
+        }
+    }
+
+    /// Chinese menu label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Compact => "紧凑",
+            Self::Standard => "标准",
+            Self::Comfortable => "宽松",
+        }
+    }
+
+    /// Parses a persisted key, falling back to `standard` for unknown values.
+    pub fn parse(value: &str) -> Self {
+        match value.trim() {
+            "compact" => Self::Compact,
+            "comfortable" => Self::Comfortable,
+            _ => Self::Standard,
+        }
+    }
+
+    /// Row height in pixels from the desktop visual tokens (30 / 35 / 42).
+    pub fn row_height(self) -> f32 {
+        let heights = crate::theme::visual().row_heights;
+        match self {
+            Self::Compact => heights[0],
+            Self::Standard => heights[1],
+            Self::Comfortable => heights[2],
+        }
+    }
+}
+
 /// Widths of the remote-list columns in logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -581,6 +673,9 @@ pub struct Settings {
     pub show_permission_column: bool,
     /// How permission bits are formatted in the remote list.
     pub permission_format: PermissionFormat,
+    /// Row density of the remote file list.
+    #[serde(default, deserialize_with = "deserialize_list_density")]
+    pub list_density: ListDensity,
     /// Remote directories pinned to the left sidebar 快捷访问 section.
     pub pinned_paths: Vec<PinnedRemotePath>,
     /// Saved open tabs and active tab (`None` = start with a fresh Home tab).
@@ -603,6 +698,13 @@ pub struct Settings {
     /// Active page of the shared bottom drawer (`transfer` / `log`).
     #[serde(default, deserialize_with = "deserialize_drawer_page")]
     pub bottom_drawer_page: DrawerPage,
+    /// Preferred width of the remote details sidebar (px); viewport limits
+    /// are applied when laying out the window, not persisted here.
+    #[serde(
+        default = "default_details_width",
+        deserialize_with = "deserialize_details_width"
+    )]
+    pub details_width: f32,
     /// Whether the main window restores its last position/size/maximized
     /// state on startup and keeps writing it to `window`.
     pub remember_window_geometry: bool,
@@ -626,6 +728,7 @@ impl Default for Settings {
             mono_font_family: None,
             show_permission_column: true,
             permission_format: PermissionFormat::default(),
+            list_density: ListDensity::Standard,
             pinned_paths: Vec::new(),
             tabs: None,
             last_shown_version: None,
@@ -635,6 +738,7 @@ impl Default for Settings {
             last_download_dir: None,
             bottom_drawer_height: DEFAULT_DRAWER_HEIGHT,
             bottom_drawer_page: DrawerPage::Transfer,
+            details_width: DEFAULT_DETAILS_WIDTH,
             remember_window_geometry: true,
             remember_tabs: true,
             window: None,
@@ -726,6 +830,7 @@ impl SettingsStore {
                     .filter(|dir| !dir.trim().is_empty());
                 settings.bottom_drawer_height =
                     sanitize_drawer_height(settings.bottom_drawer_height);
+                settings.details_width = sanitize_details_width(settings.details_width);
                 settings.window = sanitize_window(settings.window);
                 if !settings.remember_window_geometry {
                     settings.window = None;
@@ -822,6 +927,7 @@ impl SettingsStore {
             .take()
             .filter(|dir| !dir.trim().is_empty());
         next.bottom_drawer_height = sanitize_drawer_height(next.bottom_drawer_height);
+        next.details_width = sanitize_details_width(next.details_width);
         next.window = sanitize_window(next.window);
         if !next.remember_window_geometry {
             next.window = None;
@@ -970,6 +1076,7 @@ mod tests {
         assert_eq!(settings.mono_font_family, None);
         assert!(settings.show_permission_column);
         assert_eq!(settings.permission_format, PermissionFormat::Rwx);
+        assert_eq!(settings.list_density, ListDensity::Standard);
         assert!(settings.pinned_paths.is_empty());
         assert_eq!(settings.tabs, None);
         assert!(settings.remember_tabs);
@@ -999,6 +1106,7 @@ mod tests {
                 settings.mono_font_family = Some("JetBrains Mono".to_string());
                 settings.show_permission_column = false;
                 settings.permission_format = PermissionFormat::Numeric;
+                settings.list_density = ListDensity::Comfortable;
                 settings.pinned_paths = vec![PinnedRemotePath {
                     profile_id: "p1".to_string(),
                     path: "/home/user/project".to_string(),
@@ -1035,6 +1143,7 @@ mod tests {
             store.settings().permission_format,
             PermissionFormat::Numeric
         );
+        assert_eq!(store.settings().list_density, ListDensity::Comfortable);
         assert_eq!(store.settings().pinned_paths.len(), 1);
         assert_eq!(
             store.settings().last_shown_version.as_deref(),
@@ -1127,6 +1236,109 @@ mod tests {
         assert_eq!(settings.column_widths.modified, 200.0);
         assert_eq!(settings.column_widths.permission, d.permission);
         assert_eq!(settings.column_widths.kind, 90.0);
+        assert_eq!(settings.list_density, ListDensity::Standard);
+    }
+
+    #[test]
+    fn list_density_defaults_to_standard_and_maps_row_heights() {
+        assert_eq!(ListDensity::default(), ListDensity::Standard);
+        assert_eq!(ListDensity::Compact.key(), "compact");
+        assert_eq!(ListDensity::Standard.key(), "standard");
+        assert_eq!(ListDensity::Comfortable.key(), "comfortable");
+        assert_eq!(ListDensity::Compact.label(), "紧凑");
+        assert_eq!(ListDensity::Standard.label(), "标准");
+        assert_eq!(ListDensity::Comfortable.label(), "宽松");
+        assert_eq!(ListDensity::parse("compact"), ListDensity::Compact);
+        assert_eq!(ListDensity::parse("standard"), ListDensity::Standard);
+        assert_eq!(ListDensity::parse("comfortable"), ListDensity::Comfortable);
+        assert_eq!(ListDensity::parse("dense"), ListDensity::Standard);
+        assert_eq!(ListDensity::Compact.row_height(), 30.0);
+        assert_eq!(ListDensity::Standard.row_height(), 35.0);
+        assert_eq!(ListDensity::Comfortable.row_height(), 42.0);
+    }
+
+    #[test]
+    fn legacy_settings_without_list_density_keep_other_preferences() {
+        let dir = TempDir::new("legacy-density");
+        fs::write(
+            dir.path(),
+            br#"{"version":1,"show_permission_column":false,"permission_format":"numeric","font_level":4,"show_hidden":false}"#,
+        )
+        .unwrap();
+        let (store, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        let settings = store.settings();
+        assert!(notice.is_none());
+        assert_eq!(settings.list_density, ListDensity::Standard);
+        assert!(!settings.show_permission_column);
+        assert_eq!(settings.permission_format, PermissionFormat::Numeric);
+        assert_eq!(settings.font_level, 4);
+        assert!(!settings.show_hidden);
+    }
+
+    #[test]
+    fn unknown_list_density_falls_back_to_standard_without_resetting_settings() {
+        let dir = TempDir::new("unknown-density");
+        fs::write(
+            dir.path(),
+            br#"{"version":1,"list_density":"huge","show_permission_column":false,"permission_format":"numeric","font_level":4}"#,
+        )
+        .unwrap();
+        let (store, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        let settings = store.settings();
+        assert!(notice.is_none());
+        assert_eq!(settings.list_density, ListDensity::Standard);
+        assert!(!settings.show_permission_column);
+        assert_eq!(settings.permission_format, PermissionFormat::Numeric);
+        assert_eq!(settings.font_level, 4);
+
+        let malformed = TempDir::new("malformed-density");
+        fs::write(
+            malformed.path(),
+            br#"{"version":1,"list_density":2,"show_permission_column":false,"permission_format":"numeric"}"#,
+        )
+        .unwrap();
+        let (store, notice) = SettingsStore::open(malformed.path(), fixed_clock());
+        let settings = store.settings();
+        assert!(notice.is_none());
+        assert_eq!(settings.list_density, ListDensity::Standard);
+        assert!(!settings.show_permission_column);
+        assert_eq!(settings.permission_format, PermissionFormat::Numeric);
+    }
+
+    #[test]
+    fn switching_list_density_persists_and_keeps_permission_settings() {
+        let dir = TempDir::new("density-persist");
+        let (mut store, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        store
+            .update(|settings| {
+                settings.show_permission_column = false;
+                settings.permission_format = PermissionFormat::Numeric;
+                settings.font_level = 4;
+            })
+            .unwrap();
+        store
+            .update(|settings| settings.list_density = ListDensity::Compact)
+            .unwrap();
+        assert_eq!(store.settings().list_density, ListDensity::Compact);
+        assert!(!store.settings().show_permission_column);
+        assert_eq!(
+            store.settings().permission_format,
+            PermissionFormat::Numeric
+        );
+        assert_eq!(store.settings().font_level, 4);
+        let raw = fs::read_to_string(dir.path()).unwrap();
+        assert!(raw.contains("\"list_density\": \"compact\""), "{raw}");
+
+        let (reopened, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        assert_eq!(reopened.settings().list_density, ListDensity::Compact);
+        assert!(!reopened.settings().show_permission_column);
+        assert_eq!(
+            reopened.settings().permission_format,
+            PermissionFormat::Numeric
+        );
+        assert_eq!(reopened.settings().font_level, 4);
     }
 
     #[test]
@@ -1194,6 +1406,114 @@ mod tests {
         assert!(notice.is_none());
         assert_eq!(store.settings().bottom_drawer_height, DEFAULT_DRAWER_HEIGHT);
         assert_eq!(store.settings().bottom_drawer_page, DrawerPage::Transfer);
+    }
+
+    #[test]
+    fn details_width_constants_and_legacy_missing_field_keep_other_settings() {
+        assert_eq!(DEFAULT_DETAILS_WIDTH, 242.0);
+        assert_eq!(MIN_DETAILS_WIDTH, 220.0);
+        assert_eq!(MAX_DETAILS_WIDTH, 480.0);
+        assert_eq!(Settings::default().details_width, DEFAULT_DETAILS_WIDTH);
+
+        let dir = TempDir::new("details-legacy");
+        fs::write(
+            dir.path(),
+            br#"{"version":1,"show_hidden":false,"font_level":4,"column_widths":{"name":320}}"#,
+        )
+        .unwrap();
+        let (store, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        let settings = store.settings();
+        assert_eq!(settings.details_width, DEFAULT_DETAILS_WIDTH);
+        assert!(!settings.show_hidden);
+        assert_eq!(settings.font_level, 4);
+        assert_eq!(settings.column_widths.name, 320.0);
+    }
+
+    #[test]
+    fn details_width_update_persists_reopens_and_keeps_other_settings() {
+        let dir = TempDir::new("details-roundtrip");
+        let (mut store, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        assert_eq!(store.settings().details_width, DEFAULT_DETAILS_WIDTH);
+        store
+            .update(|settings| {
+                settings.details_width = 336.0;
+                settings.show_hidden = false;
+                settings.font_level = 4;
+                settings.bottom_drawer_height = 360.0;
+            })
+            .unwrap();
+        assert_eq!(store.settings().details_width, 336.0);
+        let raw = fs::read_to_string(dir.path()).unwrap();
+        assert!(raw.contains("\"details_width\": 336.0"), "{raw}");
+        let (reopened, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        assert_eq!(reopened.settings().details_width, 336.0);
+        assert!(!reopened.settings().show_hidden);
+        assert_eq!(reopened.settings().font_level, 4);
+        assert_eq!(reopened.settings().bottom_drawer_height, 360.0);
+    }
+
+    #[test]
+    fn details_width_clamps_bounds_and_handles_non_finite_values() {
+        let dir = TempDir::new("details-bounds");
+        let (mut store, notice) = SettingsStore::open(dir.path(), fixed_clock());
+        assert!(notice.is_none());
+        for (input, expected) in [
+            (100.0, MIN_DETAILS_WIDTH),
+            (MAX_DETAILS_WIDTH + 500.0, MAX_DETAILS_WIDTH),
+            (MIN_DETAILS_WIDTH, MIN_DETAILS_WIDTH),
+            (MAX_DETAILS_WIDTH, MAX_DETAILS_WIDTH),
+            (0.0, DEFAULT_DETAILS_WIDTH),
+            (-20.0, DEFAULT_DETAILS_WIDTH),
+            (f32::NAN, DEFAULT_DETAILS_WIDTH),
+            (f32::INFINITY, DEFAULT_DETAILS_WIDTH),
+            (f32::NEG_INFINITY, DEFAULT_DETAILS_WIDTH),
+        ] {
+            store
+                .update(|settings| settings.details_width = input)
+                .unwrap();
+            assert_eq!(
+                store.settings().details_width,
+                expected,
+                "sanitized input {input}"
+            );
+            let (reopened, notice) = SettingsStore::open(dir.path(), fixed_clock());
+            assert!(notice.is_none());
+            assert_eq!(
+                reopened.settings().details_width,
+                expected,
+                "reopened input {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn bad_persisted_details_width_falls_back_without_losing_other_settings() {
+        let cases = [
+            ("too-small", "100.0", MIN_DETAILS_WIDTH),
+            ("too-large", "999.0", MAX_DETAILS_WIDTH),
+            ("huge", "1e300", MAX_DETAILS_WIDTH),
+            ("wrong-type", "\"wide\"", DEFAULT_DETAILS_WIDTH),
+            ("null", "null", DEFAULT_DETAILS_WIDTH),
+            ("negative", "-10.0", DEFAULT_DETAILS_WIDTH),
+        ];
+        for (tag, value, expected) in cases {
+            let dir = TempDir::new(tag);
+            let json = format!(
+                r#"{{"version":1,"show_hidden":false,"font_level":4,"details_width":{value},"column_widths":{{"name":321}},"bottom_drawer_height":333.0}}"#
+            );
+            fs::write(dir.path(), json).unwrap();
+            let (store, notice) = SettingsStore::open(dir.path(), fixed_clock());
+            assert!(notice.is_none(), "{tag}");
+            let settings = store.settings();
+            assert_eq!(settings.details_width, expected, "{tag}");
+            assert!(!settings.show_hidden, "{tag}");
+            assert_eq!(settings.font_level, 4, "{tag}");
+            assert_eq!(settings.column_widths.name, 321.0, "{tag}");
+            assert_eq!(settings.bottom_drawer_height, 333.0, "{tag}");
+        }
     }
 
     #[test]

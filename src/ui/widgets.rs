@@ -2,53 +2,18 @@
 //! compatibility re-exports of the reusable component layer in
 //! [`crate::ui::components`].
 
-use gpui_kit::component::IconName;
-use gpui_kit::component::{Icon, h_flex};
+use gpui_kit::component::h_flex;
 use gpui_kit::*;
 
 use super::palette::*;
 use crate::ui::font_scale::font_px;
+use crate::ui::icons::{IconSlot, UiIcon, icon as render_icon};
 
 // Keep existing `crate::ui::widgets::*` imports working; new code should
 // prefer `crate::ui::components::*`.
 pub(crate) use crate::ui::components::{
     BtnKind, btn, btn_disabled, icon_btn, modal_layer, spinner, switch, yang_btn,
 };
-
-/// Renders a two-colour glyph (main + accent SVG layers) as one sized box.
-pub fn layered_glyph(icon: &crate::assets::LayeredIcon, size: f32) -> Div {
-    div()
-        .relative()
-        .w(px(size))
-        .h(px(size))
-        .flex_shrink_0()
-        .child(icon.main.clone().size(px(size)))
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .child(icon.accent.clone().size(px(size))),
-        )
-}
-
-/// Stacked three-colour RFM application icon (used in window title bars).
-pub(crate) fn app_icon_logo(size: f32) -> Div {
-    let [blue, navy, white] = crate::assets::app_icon_layers();
-    div()
-        .relative()
-        .size(px(size))
-        .flex_shrink_0()
-        .child(blue.size(px(size)))
-        .child(div().absolute().top_0().left_0().child(navy.size(px(size))))
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .child(white.size(px(size))),
-        )
-}
 
 /// Design checkbox: 13×13 rounded 3, #0067C0 with a white check when on,
 /// 1 px #C8C8C8 outline when off. Attach `.on_click(...)` to toggle.
@@ -62,8 +27,8 @@ pub fn checkbox(id: impl Into<ElementId>, label: &'static str, checked: bool) ->
             .rounded(px(3.))
             .bg(rgb(PRIMARY))
             .child(
-                Icon::new(IconName::Check)
-                    .size(px(11.))
+                render_icon(UiIcon::Check, IconSlot::Indicator)
+                    .flex_shrink_0()
                     .text_color(rgb(WHITE)),
             )
     } else {

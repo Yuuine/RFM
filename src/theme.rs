@@ -13,32 +13,75 @@
 //! global theme with explicit families before `gpui_kit::init` also skips the
 //! library's ~0.3 s missing-font probe (see docs/architecture.md, §4).
 
+use std::sync::OnceLock;
+
 use gpui_kit::component::theme::{Theme, ThemeColor, ThemeMode, ThemeRegistry};
 use gpui_kit::*;
+use serde::Deserialize;
 
 /// Product name and main-window title (design 01-home).
 pub const APP_NAME: &str = "RFM";
 
 pub const RFM_THEME_NAME: &str = "RFM Light";
 pub const RFM_THEME_JSON: &str = include_str!("../themes/rfm-light.json");
+/// Shared visual values read by both the native UI and the Web prototype.
+pub const RFM_VISUAL_JSON: &str = include_str!("../themes/rfm-visual.json");
 
-/// UI family preference from the design spec: Microsoft YaHei UI, then Segoe UI,
-/// then Noto Sans SC.
-pub const UI_FONT_CANDIDATES: [&str; 3] = ["Microsoft YaHei UI", "Segoe UI", "Noto Sans SC"];
-/// Monospace preference from the design spec: Cascadia Mono, then Consolas.
-pub const MONO_FONT_CANDIDATES: [&str; 2] = ["Cascadia Mono", "Consolas"];
+/// Shared visual values from `themes/rfm-visual.json`: list row heights,
+/// file icon/gap metrics and body/meta text sizes.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+pub struct VisualTokens {
+    /// Row heights for compact, standard and comfortable density (30/35/42).
+    pub row_heights: [f32; 3],
+    /// File-list icon edge in pixels (20).
+    pub file_icon_size: f32,
+    /// Gap between a file icon and its name in pixels (10).
+    pub file_gap: f32,
+    /// Default body text size in pixels at font level 2 (14).
+    pub body_size: f32,
+    /// Secondary / meta text size in pixels at font level 2 (13).
+    pub meta_size: f32,
+}
+
+/// Returns the shared visual values parsed once from the embedded JSON.
+/// Render code reads this cached reference; the JSON is never re-parsed on
+/// the render hot path.
+pub fn visual() -> &'static VisualTokens {
+    static VISUAL: OnceLock<VisualTokens> = OnceLock::new();
+    VISUAL.get_or_init(|| {
+        serde_json::from_str(RFM_VISUAL_JSON).expect("embedded themes/rfm-visual.json is valid")
+    })
+}
+
+/// UI family preference matching the Web prototype: Segoe UI Variable Text,
+/// Segoe UI, Microsoft YaHei UI, then the CJK/system fallbacks.
+pub const UI_FONT_CANDIDATES: [&str; 5] = [
+    "Segoe UI Variable Text",
+    "Segoe UI",
+    "Microsoft YaHei UI",
+    "Microsoft YaHei",
+    "Noto Sans SC",
+];
+/// Monospace preference matching the Web prototype: Consolas, then
+/// Cascadia Mono.
+pub const MONO_FONT_CANDIDATES: [&str; 2] = ["Consolas", "Cascadia Mono"];
 /// Family GPUI falls back to when none of the preferred families is installed.
 pub const SYSTEM_FONT_FAMILY: &str = ".SystemUIFont";
 
 /// Curated UI font presets shown in Settings → 外观.
-pub const UI_FONT_PRESETS: [&str; 4] =
-    ["Microsoft YaHei UI", "Noto Sans SC", "DengXian", "Segoe UI"];
+pub const UI_FONT_PRESETS: [&str; 5] = [
+    "Segoe UI Variable Text",
+    "Segoe UI",
+    "Microsoft YaHei UI",
+    "Noto Sans SC",
+    "DengXian",
+];
 
 /// Curated monospace font presets shown in Settings → 外观.
 pub const MONO_FONT_PRESETS: [&str; 5] = [
+    "Consolas",
     "Cascadia Mono",
     "JetBrains Mono",
-    "Consolas",
     "Cascadia Code",
     "Lucida Console",
 ];
@@ -64,14 +107,17 @@ pub struct FontState {
 /// Test oracle only: the UI reads colors from the applied theme, and the tests
 /// assert that every token here is present in `themes/rfm-light.json`.
 #[cfg(test)]
-pub const DESIGN_TOKENS: [(&str, &str); 18] = [
+pub const DESIGN_TOKENS: [(&str, &str); 22] = [
     ("主色", "#1676D2"),
     ("强调悬停", "#1266B8"),
     ("选中底", "#E3F0FD"),
     ("白卡片", "#FFFFFF"),
     ("次背景", "#F7FAFD"),
-    ("页面背景", "#F7FAFD"),
-    ("顶栏底", "#F2F6FB"),
+    ("标题栏底", "#EDF2F8"),
+    ("左栏底", "#F5F8FC"),
+    ("左栏描边", "#D6E0EC"),
+    ("状态栏底", "#F8FAFD"),
+    ("标题栏线", "#D9E2EF"),
     ("边框", "#DCE5EF"),
     ("输入描边", "#D5DFEB"),
     ("分割线", "#E9EFF5"),
@@ -83,6 +129,7 @@ pub const DESIGN_TOKENS: [(&str, &str); 18] = [
     ("警告底", "#FFF6E8"),
     ("危险", "#C0392B"),
     ("危险底", "#FDECEC"),
+    ("选中行描边", "#8BB8F4"),
 ];
 
 #[derive(Clone, Debug, Default)]
@@ -229,7 +276,7 @@ pub fn preseed_theme(cx: &mut App, choice: &FontChoice) -> bool {
 
 /// Applies the current app-level font scale to the gpui-kit base font sizes.
 pub fn apply_font_scale(cx: &mut App) {
-    let ui_size = crate::ui::font_scale::font_px(14.);
+    let ui_size = crate::ui::font_scale::font_px(visual().body_size);
     let mono_size = crate::ui::font_scale::font_px(12.);
     Theme::update(cx, move |theme| {
         theme.font_size = ui_size;
@@ -275,7 +322,7 @@ pub fn apply_rfm_theme(cx: &mut App, choice: &FontChoice) -> ThemeInfo {
         Theme::update(cx, |theme| {
             theme.font_family = choice.ui_font.clone().into();
             theme.mono_font_family = choice.mono_font.clone().into();
-            theme.font_size = px(14.);
+            theme.font_size = px(visual().body_size);
             theme.mono_font_size = px(12.);
             theme.radius = px(4.);
             theme.radius_lg = px(8.);
@@ -291,12 +338,35 @@ mod tests {
     // `gpui_kit::*`) never shadows the built-in `#[test]` attribute.
     use super::{
         DESIGN_TOKENS, MONO_FONT_CANDIDATES, MONO_FONT_PRESETS, RFM_THEME_JSON, RFM_THEME_NAME,
-        SYSTEM_FONT_FAMILY, UI_FONT_CANDIDATES, UI_FONT_PRESETS, choose_font_family,
-        resolve_requested_font,
+        RFM_VISUAL_JSON, SYSTEM_FONT_FAMILY, UI_FONT_CANDIDATES, UI_FONT_PRESETS,
+        choose_font_family, resolve_requested_font, visual,
     };
 
     fn parsed_theme() -> serde_json::Value {
         serde_json::from_str(RFM_THEME_JSON).expect("embedded RFM Light theme is valid JSON")
+    }
+
+    #[test]
+    fn embedded_visual_json_parses_with_the_shared_contract_values() {
+        let root: serde_json::Value =
+            serde_json::from_str(RFM_VISUAL_JSON).expect("embedded rfm-visual.json is valid JSON");
+        assert_eq!(root["row_heights"], serde_json::json!([30, 35, 42]));
+        assert_eq!(root["file_icon_size"], 20);
+        assert_eq!(root["file_gap"], 10);
+        assert_eq!(root["body_size"], 14);
+        assert_eq!(root["meta_size"], 13);
+    }
+
+    #[test]
+    fn visual_tokens_are_parsed_once_and_expose_the_shared_values() {
+        let tokens = visual();
+        assert_eq!(tokens.row_heights, [30.0, 35.0, 42.0]);
+        assert_eq!(tokens.file_icon_size, 20.0);
+        assert_eq!(tokens.file_gap, 10.0);
+        assert_eq!(tokens.body_size, 14.0);
+        assert_eq!(tokens.meta_size, 13.0);
+        // Cached: repeated render-path reads return the same static reference.
+        assert!(std::ptr::eq(tokens, visual()));
     }
 
     #[test]
@@ -335,6 +405,31 @@ mod tests {
         assert_eq!(theme["font.size"], 14);
         assert_eq!(theme["mono_font.size"], 12);
 
+        // Workspace surfaces and selection outline stay in sync with palette.rs.
+        let expected_colors = [
+            ("title_bar.background", "#EDF2F8"),
+            ("title_bar.border", "#D9E2EF"),
+            ("tab_bar.background", "#EDF2F8"),
+            ("tab_bar.segmented.background", "#EDF2F8"),
+            ("sidebar.background", "#F5F8FC"),
+            ("sidebar.border", "#D6E0EC"),
+            ("status_bar.background", "#F8FAFD"),
+            ("status_bar.border", "#DFE5EE"),
+            ("muted.background", "#EDF2F8"),
+            ("tab.foreground", "#546783"),
+            ("tab.active.background", "#FFFFFF"),
+            ("tab.active.foreground", "#15263C"),
+            ("list.active.border", "#8BB8F4"),
+            ("table.active.border", "#8BB8F4"),
+        ];
+        for (key, hex) in expected_colors {
+            assert_eq!(
+                colors.get(key).and_then(|value| value.as_str()),
+                Some(hex),
+                "theme color {key} must be {hex}"
+            );
+        }
+
         // Every documented design token exists as a color in the palette.
         let palette: Vec<String> = colors
             .values()
@@ -352,33 +447,48 @@ mod tests {
     #[test]
     fn injected_font_families_produce_a_valid_theme_json() {
         let json = RFM_THEME_JSON
-            .replace("__UI_FONT__", "Microsoft YaHei UI")
-            .replace("__MONO_FONT__", "Cascadia Mono");
+            .replace("__UI_FONT__", "Segoe UI Variable Text")
+            .replace("__MONO_FONT__", "Consolas");
         assert!(!json.contains("__UI_FONT__"));
         assert!(!json.contains("__MONO_FONT__"));
         let root: serde_json::Value =
             serde_json::from_str(&json).expect("valid JSON after font injection");
-        assert_eq!(root["themes"][0]["font.family"], "Microsoft YaHei UI");
-        assert_eq!(root["themes"][0]["mono_font.family"], "Cascadia Mono");
+        assert_eq!(root["themes"][0]["font.family"], "Segoe UI Variable Text");
+        assert_eq!(root["themes"][0]["mono_font.family"], "Consolas");
     }
 
     #[test]
     fn font_choice_takes_the_first_installed_candidate_in_preference_order() {
         assert_eq!(
             choose_font_family(&UI_FONT_CANDIDATES, |_| true),
+            ("Segoe UI Variable Text".to_string(), false)
+        );
+        assert_eq!(
+            choose_font_family(&UI_FONT_CANDIDATES, |family| family
+                != "Segoe UI Variable Text"),
+            ("Segoe UI".to_string(), false)
+        );
+        assert_eq!(
+            choose_font_family(&UI_FONT_CANDIDATES, |family| family
+                != "Segoe UI Variable Text"
+                && family != "Segoe UI"),
             ("Microsoft YaHei UI".to_string(), false)
         );
         assert_eq!(
-            choose_font_family(&UI_FONT_CANDIDATES, |family| family != "Microsoft YaHei UI"),
-            ("Segoe UI".to_string(), false)
+            choose_font_family(&UI_FONT_CANDIDATES, |family| family == "Microsoft YaHei"),
+            ("Microsoft YaHei".to_string(), false)
         );
         assert_eq!(
             choose_font_family(&UI_FONT_CANDIDATES, |family| family == "Noto Sans SC"),
             ("Noto Sans SC".to_string(), false)
         );
         assert_eq!(
-            choose_font_family(&MONO_FONT_CANDIDATES, |family| family == "Consolas"),
+            choose_font_family(&MONO_FONT_CANDIDATES, |_| true),
             ("Consolas".to_string(), false)
+        );
+        assert_eq!(
+            choose_font_family(&MONO_FONT_CANDIDATES, |family| family == "Cascadia Mono"),
+            ("Cascadia Mono".to_string(), false)
         );
     }
 
@@ -398,13 +508,17 @@ mod tests {
     fn font_presets_cover_defaults_and_jetbrains_mono() {
         assert!(UI_FONT_PRESETS.contains(&UI_FONT_CANDIDATES[0]));
         assert!(MONO_FONT_PRESETS.contains(&MONO_FONT_CANDIDATES[0]));
+        // Fallback families and the existing picker choices stay available.
+        assert!(UI_FONT_PRESETS.contains(&"Microsoft YaHei UI"));
+        assert!(UI_FONT_PRESETS.contains(&"Noto Sans SC"));
+        assert!(MONO_FONT_PRESETS.contains(&"Cascadia Mono"));
         assert!(MONO_FONT_PRESETS.contains(&"JetBrains Mono"));
         assert!(!UI_FONT_PRESETS.contains(&"JetBrains Mono"));
     }
 
     #[test]
     fn requested_font_falls_back_when_missing() {
-        let default = "Microsoft YaHei UI";
+        let default = "Segoe UI Variable Text";
         assert_eq!(
             resolve_requested_font(default, None, |_| false),
             (default.to_string(), None)

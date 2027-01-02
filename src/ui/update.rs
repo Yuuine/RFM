@@ -8,11 +8,11 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::app::{AppShell, CloseIntent};
-use crate::assets::ExtraIcon;
 use crate::logging::{LogLevel, raw_event};
 use crate::transfer::format_bytes;
 use crate::ui::components::{settings_icon_tile, surface_card};
 use crate::ui::font_scale::font_px;
+use crate::ui::icons::UiIcon;
 use crate::ui::palette::*;
 use crate::ui::state::ToastKind;
 use crate::ui::widgets::*;
@@ -587,7 +587,7 @@ impl AppShell {
                 .py(px(14.))
                 .px(px(20.))
                 .items_center()
-                .child(settings_icon_tile(ExtraIcon::Download))
+                .child(settings_icon_tile(UiIcon::Download))
                 .child(
                     v_flex()
                         .flex_1()

@@ -12,42 +12,52 @@
 //! outside click or Esc.
 
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::{AppShell, CloseIntent, MenuAction, MenuKind, PendingCloseConfirm};
-use crate::assets::{ExtraIcon, menu_new_file, menu_new_folder};
 use crate::sftp::EntryKind;
 use crate::ui::components::modal_card;
 use crate::ui::files::{Breadcrumb, CrumbKind};
 use crate::ui::font_scale::font_px;
+use crate::ui::icons::{IconSlot, UiIcon, entry_icon, icon as render_icon};
 use crate::ui::log_console::{DRAWER_BOTTOM_GAP, DRAWER_HEADER_HEIGHT};
 use crate::ui::palette::*;
-use crate::ui::remote::REMOTE_TOOLBAR_HEIGHT;
+use crate::ui::remote::toolbar_menu::{
+    TOOLBAR_MENU_ITEM_HEIGHT, TOOLBAR_MENU_LABEL_SIZE, TOOLBAR_MENU_META_SIZE,
+    TOOLBAR_MENU_SECTION_HEIGHT, TOOLBAR_MENU_WIDTH, TOOLBAR_NEW_MENU_HEIGHT, ToolbarMenuRow,
+    breadcrumb_menu_top, toolbar_menu_anchor, toolbar_menu_height, toolbar_menu_width,
+};
 use crate::ui::state::ToastKind;
-use crate::ui::tabs::TAB_BAR_HEIGHT;
 use crate::ui::widgets::*;
 
 impl AppShell {
     /// Bottom-right toast stack. Returns an empty element when there is
     /// nothing to show.
-    pub(crate) fn render_toast_layer(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_toast_layer(
+        &self,
+        viewport_height: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if self.toasts.is_empty() {
             return div().into_any_element();
         }
         let view = cx.entity();
         let bottom = if self.log_console.open {
-            STATUS_BAR_HEIGHT + DRAWER_BOTTOM_GAP + DRAWER_HEADER_HEIGHT + self.log_console.height
+            STATUS_BAR_HEIGHT
+                + DRAWER_BOTTOM_GAP
+                + DRAWER_HEADER_HEIGHT
+                + self.effective_drawer_height(viewport_height)
         } else {
             STATUS_BAR_HEIGHT
         } + 12.0;
         let toasts = self.toasts.items().iter().map(|toast| {
             let (icon, color) = match toast.kind {
-                ToastKind::Success => (IconName::CircleCheck, SUCCESS),
-                ToastKind::Info => (IconName::Info, PRIMARY),
-                ToastKind::Warning => (IconName::TriangleAlert, WARNING),
-                ToastKind::Error => (IconName::CircleX, DANGER),
+                ToastKind::Success => (UiIcon::Success, SUCCESS),
+                ToastKind::Info => (UiIcon::Info, PRIMARY),
+                ToastKind::Warning => (UiIcon::Warning, WARNING),
+                ToastKind::Error => (UiIcon::Error, DANGER),
             };
             let mut row = h_flex()
                 .id(format!("toast-{}", toast.id))
@@ -63,8 +73,7 @@ impl AppShell {
                 .shadow_md()
                 .occlude()
                 .child(
-                    Icon::new(icon)
-                        .size(px(18.))
+                    render_icon(icon, IconSlot::Navigation)
                         .flex_shrink_0()
                         .text_color(rgb(color)),
                 )
@@ -82,9 +91,9 @@ impl AppShell {
                 row = row.child(
                     icon_btn(
                         format!("toast-close-{id}"),
-                        Icon::new(ExtraIcon::X),
+                        UiIcon::Close,
                         20.,
-                        12.,
+                        IconSlot::Custom(12.),
                         TEXT_SECONDARY,
                         0xF0F0F0,
                     )
@@ -116,9 +125,12 @@ impl AppShell {
     ) -> Option<AnyElement> {
         let menu = self.active.menu.as_ref()?;
         let viewport = window.viewport_size();
+        let viewport_width = f32::from(viewport.width);
+        let viewport_height = f32::from(viewport.height);
         let view = cx.entity();
 
-        // 6 px padding top/bottom, 32 px per item, 9 px per separator.
+        // 6 px padding top/bottom, 32 px per item, 9 px per separator; the
+        // compact toolbar dropdowns use 4 px vertical padding.
         let searching = self.recursive_search_active();
         let file_row_is_dir = match &menu.kind {
             MenuKind::FileRow { path } => {
@@ -136,36 +148,66 @@ impl AppShell {
             }
             _ => false,
         };
+        let toolbar_upload_rows = if menu.kind == MenuKind::ToolbarUpload {
+            self.toolbar_menu_rows(&menu.kind)
+        } else {
+            Vec::new()
+        };
+        let toolbar_view_rows = if menu.kind == MenuKind::ToolbarView {
+            self.toolbar_menu_rows(&menu.kind)
+        } else {
+            Vec::new()
+        };
+        let ui_font = font(cx.theme().font_family.clone());
+        let measure_window: &Window = window;
+        let menu_width = |rows: &[ToolbarMenuRow]| {
+            toolbar_menu_width(rows, |text: &str, base_size: f32| {
+                toolbar_menu_text_width(measure_window, &ui_font, text, base_size)
+            })
+        };
         let (width, height) = match &menu.kind {
             MenuKind::Pill => (200.0_f32, 85.0_f32),
             MenuKind::Profile(_) => (200.0, 149.0),
             MenuKind::FileRow { .. } => (240.0, if file_row_is_dir { 213.0 } else { 149.0 }),
             MenuKind::Blank => (240.0, 286.0),
-            MenuKind::ToolbarNew => (216.0, 74.0),
+            MenuKind::ToolbarNew => (TOOLBAR_MENU_WIDTH, TOOLBAR_NEW_MENU_HEIGHT),
+            MenuKind::ToolbarUpload => (
+                menu_width(&toolbar_upload_rows),
+                toolbar_menu_height(&toolbar_upload_rows),
+            ),
+            MenuKind::ToolbarView => (
+                menu_width(&toolbar_view_rows),
+                toolbar_menu_height(&toolbar_view_rows),
+            ),
             MenuKind::BreadcrumbOverflow { items } => (240.0, 12.0 + 32.0 * items.len() as f32),
         };
         let toolbar_new = menu.kind == MenuKind::ToolbarNew;
+        let toolbar_menu =
+            toolbar_new || matches!(&menu.kind, MenuKind::ToolbarUpload | MenuKind::ToolbarView);
         let breadcrumb_overflow = matches!(&menu.kind, MenuKind::BreadcrumbOverflow { .. });
-        // The `新建 ▾` dropdown is anchored right below its toolbar button;
-        // the breadcrumb overflow dropdown is anchored below the remote path
-        // bar while keeping its horizontal position under the clicked `…`.
-        let (x, y) = if toolbar_new {
-            let x = NAV_WIDTH + 16.0;
-            let y = TAB_BAR_HEIGHT
-                + REMOTE_TOP_BAR_HEIGHT
-                + (REMOTE_TOOLBAR_HEIGHT - 32.0) / 2.0
-                + 32.0
-                + 4.0;
+        // Toolbar dropdowns open directly below their trigger: measured
+        // trigger coordinates (needed when the reconnect banner shifts the
+        // toolbar down) win, while `新建` and anchors without a click position
+        // fall back to the layout-derived left/top edge. The breadcrumb
+        // overflow dropdown follows the 34 px path field and keeps its
+        // horizontal position under the clicked `…`.
+        let (x, y) = if toolbar_menu {
+            let (menu_x, menu_y) = if toolbar_new {
+                (0.0, 0.0)
+            } else {
+                (f32::from(menu.x), f32::from(menu.y))
+            };
+            let (anchor_x, anchor_y) = toolbar_menu_anchor(viewport_width, menu_x, menu_y);
+            let x = anchor_x.clamp(8.0, (viewport_width - width - 8.0).max(8.0));
+            let y = anchor_y.clamp(8.0, (viewport_height - height - 8.0).max(8.0));
             (x, y)
         } else if breadcrumb_overflow {
-            let y = TAB_BAR_HEIGHT + REMOTE_TOP_BAR_HEIGHT + 4.0;
-            let x =
-                f32::from(menu.x).clamp(8.0, (f32::from(viewport.width) - width - 8.0).max(8.0));
-            (x, y)
+            let x = f32::from(menu.x).clamp(8.0, (viewport_width - width - 8.0).max(8.0));
+            (x, breadcrumb_menu_top())
         } else {
             (
-                f32::from(menu.x).clamp(8.0, (f32::from(viewport.width) - width - 8.0).max(8.0)),
-                f32::from(menu.y).clamp(8.0, (f32::from(viewport.height) - height - 8.0).max(8.0)),
+                f32::from(menu.x).clamp(8.0, (viewport_width - width - 8.0).max(8.0)),
+                f32::from(menu.y).clamp(8.0, (viewport_height - height - 8.0).max(8.0)),
             )
         };
 
@@ -194,7 +236,6 @@ impl AppShell {
                         "new-connection",
                         MenuAction::NewConnection,
                         "新建连接",
-                        Icon::new(IconName::Plus),
                         false,
                     )
                     .into_any_element(),
@@ -206,7 +247,6 @@ impl AppShell {
                         "disconnect",
                         MenuAction::Disconnect,
                         "断开连接",
-                        Icon::new(ExtraIcon::LogOut),
                         false,
                     )
                     .into_any_element(),
@@ -214,49 +254,21 @@ impl AppShell {
             }
             MenuKind::Profile(_) => {
                 children.push(
-                    menu_item(
-                        &view,
-                        "connect",
-                        MenuAction::Connect,
-                        "连接",
-                        Icon::new(ExtraIcon::Plug),
-                        false,
-                    )
-                    .into_any_element(),
+                    menu_item(&view, "connect", MenuAction::Connect, "连接", false)
+                        .into_any_element(),
                 );
                 children.push(
-                    menu_item(
-                        &view,
-                        "edit",
-                        MenuAction::Edit,
-                        "编辑连接",
-                        Icon::new(ExtraIcon::Pencil),
-                        false,
-                    )
-                    .into_any_element(),
+                    menu_item(&view, "edit", MenuAction::Edit, "编辑连接", false)
+                        .into_any_element(),
                 );
                 children.push(
-                    menu_item(
-                        &view,
-                        "duplicate",
-                        MenuAction::Duplicate,
-                        "复制配置",
-                        Icon::new(IconName::Copy),
-                        false,
-                    )
-                    .into_any_element(),
+                    menu_item(&view, "duplicate", MenuAction::Duplicate, "复制配置", false)
+                        .into_any_element(),
                 );
                 children.push(menu_separator().into_any_element());
                 children.push(
-                    menu_item(
-                        &view,
-                        "delete",
-                        MenuAction::Delete,
-                        "删除连接",
-                        Icon::new(ExtraIcon::Trash),
-                        true,
-                    )
-                    .into_any_element(),
+                    menu_item(&view, "delete", MenuAction::Delete, "删除连接", true)
+                        .into_any_element(),
                 );
             }
             MenuKind::FileRow { path } => {
@@ -268,7 +280,6 @@ impl AppShell {
                         "file-download",
                         MenuAction::DownloadTo,
                         "下载到…",
-                        Icon::new(ExtraIcon::Download),
                         false,
                         selected >= 1,
                         Some("Ctrl+D"),
@@ -283,7 +294,6 @@ impl AppShell {
                             "file-paste-folder",
                             MenuAction::PasteToFolder,
                             "粘贴到此文件夹",
-                            crate::assets::paste_icon(TEXT),
                             false,
                             !self.active.remote_ui.file_dialog_pending,
                             None,
@@ -300,7 +310,6 @@ impl AppShell {
                             } else {
                                 "固定到快捷访问"
                             },
-                            Icon::new(IconName::Star),
                             false,
                             true,
                             None,
@@ -314,7 +323,6 @@ impl AppShell {
                         "file-copy-path",
                         MenuAction::CopyRemotePath,
                         "复制远程路径",
-                        Icon::new(IconName::Copy),
                         false,
                         true,
                         Some("Ctrl+Shift+C"),
@@ -327,7 +335,6 @@ impl AppShell {
                         "file-rename",
                         MenuAction::RenameFile,
                         "重命名",
-                        Icon::new(ExtraIcon::Pencil),
                         false,
                         selected == 1 && !searching,
                         Some("F2"),
@@ -340,7 +347,6 @@ impl AppShell {
                         "file-delete",
                         MenuAction::DeleteFiles,
                         "删除",
-                        Icon::new(ExtraIcon::Trash),
                         true,
                         selected >= 1,
                         Some("Del"),
@@ -360,7 +366,6 @@ impl AppShell {
                         "new-folder",
                         MenuAction::NewFolder,
                         "新建文件夹",
-                        menu_new_folder(can_create),
                         can_create,
                         Some("Ctrl+Shift+N"),
                         can_create && highlight == 0,
@@ -373,13 +378,55 @@ impl AppShell {
                         "new-file",
                         MenuAction::NewFile,
                         "新建文件",
-                        menu_new_file(can_create),
                         can_create,
                         None,
                         can_create && highlight == 1,
                     )
                     .into_any_element(),
                 );
+            }
+            MenuKind::ToolbarUpload | MenuKind::ToolbarView => {
+                let (menu_key, rows) = match &menu.kind {
+                    MenuKind::ToolbarUpload => ("upload-menu", &toolbar_upload_rows),
+                    _ => ("view-menu", &toolbar_view_rows),
+                };
+                let highlight = menu.highlight;
+                let menu_kind = menu.kind.clone();
+                for (index, row) in rows.iter().enumerate() {
+                    match *row {
+                        ToolbarMenuRow::Separator => {
+                            children.push(menu_separator().into_any_element());
+                        }
+                        ToolbarMenuRow::Section(label) => {
+                            children.push(toolbar_menu_section(label).into_any_element());
+                        }
+                        ToolbarMenuRow::Item {
+                            key,
+                            label,
+                            shortcut,
+                            action,
+                            enabled,
+                            checked,
+                        } => {
+                            children.push(
+                                toolbar_menu_item(
+                                    &view,
+                                    menu_kind.clone(),
+                                    menu_key,
+                                    index,
+                                    key,
+                                    action,
+                                    label,
+                                    enabled,
+                                    shortcut,
+                                    checked,
+                                    enabled && highlight == index,
+                                )
+                                .into_any_element(),
+                            );
+                        }
+                    }
+                }
             }
             MenuKind::BreadcrumbOverflow { items } => {
                 for (index, crumb) in items.iter().enumerate() {
@@ -396,7 +443,6 @@ impl AppShell {
                         "blank-upload-file",
                         MenuAction::UploadFile,
                         "上传文件…",
-                        Icon::new(ExtraIcon::Upload),
                         false,
                         !self.active.remote_ui.file_dialog_pending,
                         Some("Ctrl+U"),
@@ -409,7 +455,6 @@ impl AppShell {
                         "blank-upload-folder",
                         MenuAction::UploadFolder,
                         "上传文件夹…",
-                        Icon::new(ExtraIcon::FolderUp),
                         false,
                         !self.active.remote_ui.file_dialog_pending,
                         Some("Ctrl+Shift+U"),
@@ -422,7 +467,6 @@ impl AppShell {
                         "blank-paste",
                         MenuAction::PasteFromClipboard,
                         "粘贴",
-                        crate::assets::paste_icon(TEXT),
                         false,
                         !self.active.remote_ui.file_dialog_pending,
                         Some("Ctrl+V"),
@@ -435,7 +479,6 @@ impl AppShell {
                         "blank-new-folder",
                         MenuAction::NewFolder,
                         "新建文件夹",
-                        Icon::new(ExtraIcon::FolderPlus),
                         false,
                         can_create,
                         Some("Ctrl+Shift+N"),
@@ -448,7 +491,6 @@ impl AppShell {
                         "blank-new-file",
                         MenuAction::NewFile,
                         "新建文件",
-                        Icon::new(ExtraIcon::FilePlus),
                         false,
                         can_create,
                         None,
@@ -467,7 +509,6 @@ impl AppShell {
                         } else {
                             "固定当前文件夹到快捷访问"
                         },
-                        Icon::new(IconName::Star),
                         false,
                         true,
                         None,
@@ -481,7 +522,6 @@ impl AppShell {
                         "blank-refresh",
                         MenuAction::RefreshRemote,
                         "刷新",
-                        Icon::new(IconName::RefreshCw),
                         false,
                         true,
                         Some("F5"),
@@ -491,27 +531,27 @@ impl AppShell {
             }
         }
 
-        let breadcrumb_max_height = (f32::from(viewport.height) - y - 8.0).max(80.0);
+        let breadcrumb_max_height = (viewport_height - y - 8.0).max(80.0);
         let menu_box = v_flex()
-            .id(if toolbar_new {
-                "new-menu"
-            } else if breadcrumb_overflow {
-                "breadcrumb-menu"
-            } else {
-                "context-menu"
+            .id(match &menu.kind {
+                MenuKind::ToolbarNew => "new-menu",
+                MenuKind::ToolbarUpload => "upload-menu",
+                MenuKind::ToolbarView => "view-menu",
+                MenuKind::BreadcrumbOverflow { .. } => "breadcrumb-menu",
+                _ => "context-menu",
             })
             .absolute()
             .left(px(x))
             .top(px(y))
             .w(px(width))
-            .py(px(if toolbar_new { 4. } else { 6. }))
+            .py(px(if toolbar_menu { 4. } else { 6. }))
             .when(breadcrumb_overflow, |el| {
                 el.max_h(px(breadcrumb_max_height)).overflow_y_scroll()
             })
             .bg(rgb(WHITE))
             .border_1()
             .border_color(rgb(BORDER))
-            .rounded(px(if toolbar_new { 10. } else { 14. }))
+            .rounded(px(if toolbar_menu { 10. } else { 14. }))
             .shadow_md()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -562,9 +602,7 @@ impl AppShell {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        Icon::new(ExtraIcon::Trash)
-                            .size(px(18.))
-                            .text_color(rgb(DANGER)),
+                        render_icon(UiIcon::Delete, IconSlot::Navigation).text_color(rgb(DANGER)),
                     )
                     .child(
                         div()
@@ -577,9 +615,9 @@ impl AppShell {
             .child(
                 icon_btn(
                     "delete-close",
-                    Icon::new(ExtraIcon::X),
+                    UiIcon::Close,
                     24.,
-                    12.,
+                    IconSlot::Custom(12.),
                     TEXT_SECONDARY,
                     0xF0F0F0,
                 )
@@ -611,8 +649,7 @@ impl AppShell {
                     .border_1()
                     .border_color(rgb(0xF1D08A))
                     .child(
-                        Icon::new(IconName::TriangleAlert)
-                            .size(px(16.))
+                        render_icon(UiIcon::Warning, IconSlot::Menu)
                             .flex_shrink_0()
                             .text_color(rgb(WARNING)),
                     )
@@ -712,9 +749,7 @@ impl AppShell {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        Icon::new(IconName::TriangleAlert)
-                            .size(px(18.))
-                            .text_color(rgb(DANGER)),
+                        render_icon(UiIcon::Warning, IconSlot::Navigation).text_color(rgb(DANGER)),
                     )
                     .child(
                         div()
@@ -727,9 +762,9 @@ impl AppShell {
             .child(
                 icon_btn(
                     "remote-delete-close",
-                    Icon::new(ExtraIcon::X),
+                    UiIcon::Close,
                     24.,
-                    12.,
+                    IconSlot::Custom(12.),
                     TEXT_SECONDARY,
                     0xF0F0F0,
                 )
@@ -741,12 +776,7 @@ impl AppShell {
         let visible_count = count.min(5);
         let mut list_rows: Vec<AnyElement> = Vec::new();
         for entry in entries.iter().take(visible_count) {
-            let (icon, color) = match entry.kind {
-                crate::sftp::EntryKind::Directory => (Icon::new(ExtraIcon::Folder), 0xE5A11C),
-                crate::sftp::EntryKind::Symlink => (Icon::new(ExtraIcon::Link), PRIMARY),
-                _ => (Icon::new(IconName::File), 0x7A7A7A),
-            };
-            let suffix = if entry.kind == crate::sftp::EntryKind::Directory {
+            let suffix = if entry.kind == EntryKind::Directory {
                 " (文件夹)"
             } else {
                 ""
@@ -755,7 +785,7 @@ impl AppShell {
                 .h(px(24.))
                 .gap(px(6.))
                 .items_center()
-                .child(icon.size(px(15.)).text_color(rgb(color)))
+                .child(entry_icon(entry.kind, &entry.name, 15.))
                 .child(
                     div()
                         .text_size(font_px(13.))
@@ -824,8 +854,7 @@ impl AppShell {
                     .border_1()
                     .border_color(rgb(0xF1D08A))
                     .child(
-                        Icon::new(IconName::TriangleAlert)
-                            .size(px(16.))
+                        render_icon(UiIcon::Warning, IconSlot::Menu)
                             .flex_shrink_0()
                             .text_color(rgb(WARNING)),
                     )
@@ -941,11 +970,7 @@ impl AppShell {
             .pt(px(20.))
             .px(px(24.))
             .h(px(44.))
-            .child(
-                Icon::new(IconName::TriangleAlert)
-                    .size(px(18.))
-                    .text_color(rgb(WARNING)),
-            )
+            .child(render_icon(UiIcon::Warning, IconSlot::Navigation).text_color(rgb(WARNING)))
             .child(
                 div()
                     .text_size(font_px(16.))
@@ -965,8 +990,7 @@ impl AppShell {
             .border_1()
             .border_color(rgb(0xF1D08A))
             .child(
-                Icon::new(IconName::TriangleAlert)
-                    .size(px(16.))
+                render_icon(UiIcon::Warning, IconSlot::Menu)
                     .flex_shrink_0()
                     .text_color(rgb(WARNING)),
             )
@@ -1017,18 +1041,21 @@ impl AppShell {
 
 /// One 32 px row of the toolbar `新建 ▾` dropdown (icon 16 + label 13,
 /// right-aligned 12 px shortcut; 4 px side margin, #F0F0F0 hover/highlight).
-#[allow(clippy::too_many_arguments)]
 fn new_menu_item(
     view: &Entity<AppShell>,
     key: &'static str,
     action: MenuAction,
     label: &'static str,
-    icon: crate::assets::LayeredIcon,
     enabled: bool,
     shortcut: Option<&'static str>,
     highlighted: bool,
 ) -> Stateful<Div> {
     let color = if enabled { TEXT } else { TEXT_DISABLED };
+    let icon_color = if enabled {
+        TOOLBAR_ICON
+    } else {
+        TOOLBAR_DISABLED
+    };
     let view = view.clone();
     let mut row = h_flex()
         .id(format!("new-menu-{key}"))
@@ -1038,7 +1065,11 @@ fn new_menu_item(
         .gap(px(8.))
         .items_center()
         .rounded(px(8.))
-        .child(layered_glyph(&icon, 16.0))
+        .child(
+            render_icon(menu_action_icon(action), IconSlot::Menu)
+                .flex_shrink_0()
+                .text_color(rgb(icon_color)),
+        )
         .child(
             div()
                 .flex_1()
@@ -1077,6 +1108,153 @@ fn new_menu_item(
     row
 }
 
+/// Shared action-to-glyph mapping for toolbar dropdowns and context menus so
+/// the same action renders the same icon everywhere.
+fn menu_action_icon(action: MenuAction) -> UiIcon {
+    match action {
+        MenuAction::Connect => UiIcon::Connect,
+        MenuAction::Edit | MenuAction::RenameFile => UiIcon::Rename,
+        MenuAction::Duplicate | MenuAction::CopyRemotePath => UiIcon::Copy,
+        MenuAction::Delete | MenuAction::DeleteFiles => UiIcon::Delete,
+        MenuAction::NewConnection => UiIcon::Plus,
+        MenuAction::Disconnect => UiIcon::Disconnect,
+        MenuAction::DownloadTo => UiIcon::Download,
+        MenuAction::TogglePinFolder => UiIcon::Star,
+        MenuAction::UploadFile => UiIcon::Upload,
+        MenuAction::UploadFolder => UiIcon::UploadFolder,
+        MenuAction::PasteFromClipboard | MenuAction::PasteToFolder => UiIcon::Paste,
+        MenuAction::NewFolder => UiIcon::NewFolder,
+        MenuAction::NewFile => UiIcon::NewFile,
+        MenuAction::RefreshRemote => UiIcon::Refresh,
+        MenuAction::ToggleShowHidden => UiIcon::Eye,
+        MenuAction::TogglePermissionColumn => UiIcon::Shield,
+        MenuAction::SetListDensity(_) => UiIcon::List,
+        MenuAction::NavigateBreadcrumb(_) => UiIcon::Folder,
+    }
+}
+
+/// Measured rendered width of toolbar dropdown text at the current font
+/// scale, using the same base size and font as [`toolbar_menu_item`].
+fn toolbar_menu_text_width(window: &Window, font: &Font, text: &str, base_size: f32) -> f32 {
+    let run = TextRun {
+        len: text.len(),
+        font: font.clone(),
+        ..Default::default()
+    };
+    f32::from(
+        window
+            .text_system()
+            .layout_line(text, font_px(base_size), &[run], None)
+            .width,
+    )
+}
+
+/// 27 px section heading inside a toolbar dropdown (`列表密度`), aligned with
+/// the item labels.
+fn toolbar_menu_section(label: &'static str) -> Div {
+    h_flex()
+        .h(px(TOOLBAR_MENU_SECTION_HEIGHT))
+        .mx(px(4.))
+        .pl(px(32.))
+        .pr(px(8.))
+        .items_center()
+        .text_size(font_px(TOOLBAR_MENU_META_SIZE))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(TEXT_MUTED))
+        .whitespace_nowrap()
+        .child(label)
+}
+
+/// One 32 px row of the toolbar `上传 ▾` / `视图 ▾` dropdowns: icon 16, label
+/// 13, right-aligned shortcut or check mark; 4 px side margin, #F0F0F0
+/// hover/highlight.
+#[allow(clippy::too_many_arguments)]
+fn toolbar_menu_item(
+    view: &Entity<AppShell>,
+    menu_kind: MenuKind,
+    menu_key: &'static str,
+    index: usize,
+    key: &'static str,
+    action: MenuAction,
+    label: &'static str,
+    enabled: bool,
+    shortcut: Option<&'static str>,
+    checked: bool,
+    highlighted: bool,
+) -> Stateful<Div> {
+    let color = if enabled { TEXT } else { TEXT_DISABLED };
+    let icon_color = if !enabled {
+        TOOLBAR_DISABLED
+    } else if checked {
+        PRIMARY
+    } else {
+        TOOLBAR_ICON
+    };
+    let view = view.clone();
+    let hover_view = view.clone();
+    let mut row = h_flex()
+        .id(format!("{menu_key}-{key}"))
+        .h(px(TOOLBAR_MENU_ITEM_HEIGHT))
+        .mx(px(4.))
+        .px(px(8.))
+        .gap(px(8.))
+        .items_center()
+        .rounded(px(8.))
+        .child(
+            render_icon(menu_action_icon(action), IconSlot::Menu)
+                .flex_shrink_0()
+                .text_color(rgb(icon_color)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .text_size(font_px(TOOLBAR_MENU_LABEL_SIZE))
+                .text_color(rgb(color))
+                .whitespace_nowrap()
+                .child(label),
+        );
+    if let Some(shortcut) = shortcut {
+        row = row.child(
+            div()
+                .flex_shrink_0()
+                .ml(px(10.))
+                .text_size(font_px(TOOLBAR_MENU_META_SIZE))
+                .text_color(rgb(if enabled { TEXT_MUTED } else { TEXT_DISABLED }))
+                .whitespace_nowrap()
+                .child(shortcut),
+        );
+    } else if checked {
+        row = row.child(
+            render_icon(UiIcon::Check, IconSlot::Menu)
+                .flex_shrink_0()
+                .text_color(rgb(if enabled { PRIMARY } else { TOOLBAR_DISABLED })),
+        );
+    }
+    if enabled {
+        if highlighted {
+            row = row.bg(rgb(0xF0F0F0));
+        }
+        row = row
+            .occlude()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(0xF0F0F0)))
+            .on_mouse_move(move |_, _, cx| {
+                hover_view.update(cx, |this, cx| {
+                    this.hover_toolbar_menu_row(&menu_kind, index, cx);
+                });
+            })
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_, window, cx| {
+                view.update(cx, |this, cx| this.on_menu_action(action, window, cx));
+            });
+    }
+    row
+}
+
 /// One 32 px row of the breadcrumb overflow dropdown: an omitted leading
 /// crumb (home / root / folder icon + label), tooltip with its full path.
 fn breadcrumb_overflow_item(
@@ -1085,17 +1263,14 @@ fn breadcrumb_overflow_item(
     crumb: &Breadcrumb,
 ) -> Stateful<Div> {
     let icon: AnyElement = match crumb.kind {
-        CrumbKind::Home => Icon::new(ExtraIcon::House)
-            .size(px(16.))
+        CrumbKind::Home => render_icon(UiIcon::Home, IconSlot::Menu)
             .text_color(rgb(TEXT))
             .into_any_element(),
-        CrumbKind::Root => Icon::new(IconName::HardDrive)
-            .size(px(16.))
+        CrumbKind::Root => render_icon(UiIcon::Root, IconSlot::Menu)
             .text_color(rgb(TEXT))
             .into_any_element(),
         CrumbKind::Segment => {
-            crate::ui::file_icons::entry_icon(EntryKind::Directory, &crumb.label, 16.)
-                .into_any_element()
+            entry_icon(EntryKind::Directory, &crumb.label, 16.).into_any_element()
         }
     };
     let view = view.clone();
@@ -1135,26 +1310,23 @@ fn breadcrumb_overflow_item(
         )
 }
 
-/// One 32 px context-menu row (icon 15 + label 14; danger rows in red).
+/// One 32 px context-menu row (icon 16 + label 14; danger rows in red).
 fn menu_item(
     view: &Entity<AppShell>,
     key: &'static str,
     action: MenuAction,
     label: &'static str,
-    icon: Icon,
     danger: bool,
 ) -> Stateful<Div> {
-    menu_item_full(view, key, action, label, icon, danger, true, None)
+    menu_item_full(view, key, action, label, danger, true, None)
 }
 
 /// Context-menu row with optional disabled state and right-aligned shortcut.
-#[allow(clippy::too_many_arguments)]
 fn menu_item_full(
     view: &Entity<AppShell>,
     key: &'static str,
     action: MenuAction,
     label: &'static str,
-    icon: Icon,
     danger: bool,
     enabled: bool,
     shortcut: Option<&'static str>,
@@ -1175,7 +1347,11 @@ fn menu_item_full(
         .gap(px(8.))
         .items_center()
         .rounded(px(8.))
-        .child(icon.size(px(15.)).flex_shrink_0().text_color(rgb(color)))
+        .child(
+            render_icon(menu_action_icon(action), IconSlot::Menu)
+                .flex_shrink_0()
+                .text_color(rgb(color)),
+        )
         .child(
             div()
                 .flex_1()

@@ -8,7 +8,7 @@
 
 use std::ffi::OsString;
 
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, TitleBar, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::app::{AppServices, AppShell, window_options_with_geometry as main_window_options};
@@ -16,6 +16,7 @@ use crate::config::ConfigProblem;
 use crate::launch::{AppPaths, AutomationScenario};
 use crate::theme::APP_NAME;
 use crate::ui::font_scale::font_px;
+use crate::ui::icons::{IconSlot, UiIcon, icon as render_icon};
 use crate::ui::palette::*;
 use crate::ui::widgets::*;
 
@@ -232,11 +233,7 @@ impl Render for RecoveryView {
             .items_center()
             .gap(px(8.))
             .h(px(24.))
-            .child(
-                Icon::new(IconName::TriangleAlert)
-                    .size(px(18.))
-                    .text_color(rgb(WARNING)),
-            )
+            .child(render_icon(UiIcon::Warning, IconSlot::Navigation).text_color(rgb(WARNING)))
             .child(
                 div()
                     .text_size(font_px(16.))
@@ -293,8 +290,7 @@ impl Render for RecoveryView {
             .border_1()
             .border_color(rgb(0xF1D08A))
             .child(
-                Icon::new(IconName::TriangleAlert)
-                    .size(px(15.))
+                render_icon(UiIcon::Warning, IconSlot::Custom(15.))
                     .flex_shrink_0()
                     .text_color(rgb(WARNING)),
             )

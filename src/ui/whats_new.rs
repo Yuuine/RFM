@@ -2,14 +2,14 @@
 //! Settings → 关于与更新).
 #![allow(clippy::collapsible_if)]
 
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::app::AppShell;
-use crate::assets::ExtraIcon;
 use crate::logging::{LogLevel, raw_event};
 use crate::ui::components::{badge, surface_card};
 use crate::ui::font_scale::font_px;
+use crate::ui::icons::{IconSlot, UiIcon, icon as render_icon};
 use crate::ui::palette::*;
 use crate::ui::state::Screen;
 use crate::ui::widgets::*;
@@ -259,8 +259,7 @@ impl AppShell {
                         .border_1()
                         .border_color(rgb(BORDER))
                         .child(
-                            Icon::new(ExtraIcon::Info)
-                                .size(px(20.))
+                            render_icon(UiIcon::Info, IconSlot::Custom(20.))
                                 .text_color(rgb(TEXT_DISABLED)),
                         ),
                 )

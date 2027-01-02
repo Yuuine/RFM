@@ -17,6 +17,7 @@ export default defineConfig({
       allow: [
         rootDir,
         path.join(repoRoot, 'themes', 'rfm-light.json'),
+        path.join(repoRoot, 'themes', 'rfm-visual.json'),
         path.join(repoRoot, 'assets', 'app-icon.svg'),
       ],
     },

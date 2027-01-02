@@ -8,12 +8,13 @@
 
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::crash_guard::{CrashReport, open_log_directory, restart_main_process};
 use crate::theme::APP_NAME;
 use crate::ui::font_scale::font_px;
+use crate::ui::icons::{IconSlot, UiIcon, app_logo, icon as render_icon};
 use crate::ui::palette::*;
 use crate::ui::recovery::abbreviate_path;
 use crate::ui::state::{ToastKind, ToastQueue, format_local_datetime, local_offset_secs};
@@ -122,10 +123,10 @@ fn toast_layer(toasts: &ToastQueue) -> AnyElement {
     }
     let items = toasts.items().iter().map(|toast| {
         let (icon, color) = match toast.kind {
-            ToastKind::Success => (IconName::CircleCheck, SUCCESS),
-            ToastKind::Info => (IconName::Info, PRIMARY),
-            ToastKind::Warning => (IconName::TriangleAlert, WARNING),
-            ToastKind::Error => (IconName::CircleX, DANGER),
+            ToastKind::Success => (UiIcon::Success, SUCCESS),
+            ToastKind::Info => (UiIcon::Info, PRIMARY),
+            ToastKind::Warning => (UiIcon::Warning, WARNING),
+            ToastKind::Error => (UiIcon::Error, DANGER),
         };
         h_flex()
             .id(format!("crash-toast-{}", toast.id))
@@ -140,7 +141,7 @@ fn toast_layer(toasts: &ToastQueue) -> AnyElement {
             .border_color(rgb(DIVIDER))
             .shadow_md()
             .occlude()
-            .child(Icon::new(icon).size(px(18.)).text_color(rgb(color)))
+            .child(render_icon(icon, IconSlot::Navigation).text_color(rgb(color)))
             .child(
                 div()
                     .text_size(font_px(13.))
@@ -184,7 +185,7 @@ impl Render for CrashView {
             .on_mouse_down(MouseButton::Left, |_, window, _| {
                 window.start_window_move();
             })
-            .child(app_icon_logo(28.))
+            .child(app_logo(28.))
             .child(
                 div()
                     .text_size(font_px(18.))
@@ -205,9 +206,7 @@ impl Render for CrashView {
                     .rounded_full()
                     .bg(rgb(DANGER_BG))
                     .child(
-                        Icon::new(IconName::TriangleAlert)
-                            .size(px(22.))
-                            .text_color(rgb(DANGER)),
+                        render_icon(UiIcon::Warning, IconSlot::Custom(22.)).text_color(rgb(DANGER)),
                     ),
             )
             .child(
