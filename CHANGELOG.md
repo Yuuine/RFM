@@ -9,21 +9,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.1.5](https://github.com/Yuuine/RFM/compare/v0.1.4...v0.1.5) - 2027-01-02
 
-### Added
+### 新增
 
-- add automatic update checks and prompts
-- redesign the native file workspace
-- add an interactive RFM playground
-- open remote console from the path bar
+- 在路径栏输入 `cmd` 或 `powershell` 后按回车，或点击「控制台」，即可复用当前标签页的 SSH 连接，在当前远程目录打开终端。仍有控制台运行时，断开连接、关闭标签页、退出或安装更新前会提示确认。
+- 点击工具栏「详细信息」，可查看所选文件或文件夹的路径和修改时间。文件还会显示大小，开启「显示权限列」后可查看权限。拖动详情栏左缘可调整宽度，双击可恢复默认宽度。所有标签页共享宽度，重启后保留。
+- 在「视图」中可切换紧凑、标准和宽松三档列表密度。
+- 默认每天自动检查更新。发现新版本时可选择「明天提醒」，或打开详情查看更新说明、跳过该版本。按 `Ctrl+,` 打开设置，可在「关于与更新」中调整自动检查或手动检查。
+- 仓库新增 `playground/` 交互原型，可在浏览器中使用示例数据体验文件管理操作，无需连接远程服务器。
 
-### Fixed
+### 变更
 
-- *(deps)* update zbus and zgvariant for security advisories
+- 重新设计标签栏、导航、工具栏和文件列表，统一图标与选中样式。侧栏显示连接和传输状态，底栏可打开传输与日志面板。
+- 减少窗口移动和缩放期间的重复计算，停止调整后再保存窗口位置与尺寸。
+- 根据 RustSec 公告更新锁文件中的 `zbus`、`zgvariant` 及相关依赖。
 
-### Other
+### 修复
 
-- reduce work during window redraws
-- organize native UI modules by feature
+- 修复更新检查或下载意外中断后可能一直显示进行中的问题。
+- 修复关闭弹窗或切换设置分区后键盘焦点可能丢失的问题。
+
+### English
+
+**Added**
+
+- Enter `cmd` or `powershell` in the path bar and press Enter, or select Console to open a terminal in the current remote directory over the active SSH connection. RFM asks for confirmation before disconnecting, closing the tab, quitting, or installing an update while a console is running.
+- Select Details on the toolbar to see the path and modification time of a file or folder. The pane also shows file sizes and, when the permissions column is enabled, permissions. Drag the left edge to resize the pane or double-click to reset its width. The width is shared across tabs and saved between sessions.
+- Choose Compact, Standard, or Comfortable list density from the View menu.
+- RFM checks for updates daily by default. Ask for a reminder tomorrow, or open the update details to read the release notes or skip that version. Press `Ctrl+,` to open Settings and go to About & Updates to manage automatic checks or check manually.
+- Try file management in the browser with sample data using the new `playground/` project in the repository. No remote server is needed.
+
+**Changed**
+
+- Redesigned the tabs, navigation, toolbar, and file list with consistent icons and selection styles. The sidebar shows connection and transfer status. Open transfers and logs from the status bar.
+- Reduced repeated work while moving or resizing the window. RFM saves the window position and size once the adjustment ends.
+- Updated `zbus`, `zgvariant`, and related dependencies in the lockfile in response to RustSec advisories.
+
+**Fixed**
+
+- Interrupted update checks and downloads no longer leave the progress indicator running indefinitely.
+- Fixed keyboard focus loss after dismissing dialogs or switching settings sections.
 
 ## [0.1.4](https://github.com/Yuuine/RFM/compare/v0.1.3...v0.1.4) - 2026-12-30
 
